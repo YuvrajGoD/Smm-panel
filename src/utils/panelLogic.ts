@@ -41,6 +41,11 @@ export function calculateOrderCharge(ratePer1kInr: number, quantity: number, run
   return Math.round(total * 10000) / 10000;
 }
 
+export function orderChargeInrToPaise(chargeInr: number): number {
+  if (!Number.isFinite(chargeInr) || chargeInr <= 0) return 0;
+  return Math.max(1, Math.round(chargeInr * 100));
+}
+
 export type ServiceSortKey = 'default' | 'price_asc' | 'price_desc' | 'min_asc' | 'max_desc';
 
 export interface ServiceFilterOptions {

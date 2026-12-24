@@ -10,6 +10,12 @@ import {
   handlePaymentsConfig,
   handleWalletSummary,
 } from './lib/server/famgatewayHandlers.ts';
+import {
+  handleApiV2,
+  handleChildPanels,
+  handleOrders,
+  handleTickets,
+} from './lib/server/commerceHandlers.ts';
 import type { ApiRequest, ApiResponse } from './lib/server/security.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -54,6 +60,7 @@ app.post(
 );
 
 app.use(express.json({ limit: '64kb' }));
+app.use(express.urlencoded({ extended: false, limit: '64kb' }));
 
 app.get('/api/health', (req: Request, res: Response) => {
   handleHealth(req as unknown as ApiRequest, res as unknown as ApiResponse);
@@ -76,7 +83,44 @@ app.get('/api/wallet/summary', (req: Request, res: Response) => {
   void handleWalletSummary(req as unknown as ApiRequest, res as unknown as ApiResponse);
 });
 
-app.use('/api', (_req: Request, res: Response) => {
+app.post('/api/wallet/summary', (req: Request, res: Response) => {
+  void handleWalletSummary(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.get('/api/orders', (req: Request, res: Response) => {
+  void handleOrders(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.post('/api/orders', (req: Request, res: Response) => {
+  void handleOrders(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.get('/api/tickets', (req: Request, res: Response) => {
+  void handleTickets(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.post('/api/tickets', (req: Request, res: Response) => {
+  void handleTickets(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.get('/api/child-panels', (req: Request, res: Response) => {
+  void handleChildPanels(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.post('/api/child-panels', (req: Request, res: Response) => {
+  void handleChildPanels(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.post('/api/v2', (req: Request, res: Response) => {
+  void handleApiV2(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+  const pathOnly = req.originalUrl.split('?')[0];
+  if (req.method === 'GET' && (pathOnly === '/api' || pathOnly === '/api/')) {
+    next();
+    return;
+  }
   res.status(404).json({ error: 'API route not found.' });
 });
 

@@ -77,7 +77,7 @@ export const TermsPolicyPage: React.FC<{ heading?: string }> = ({ heading = 'Ter
         <section id="privacy-policy" className="rounded-2xl border border-slate-200 bg-white p-6 space-y-3">
           <h2 className="text-xl font-extrabold text-slate-900">04. Privacy &amp; Data Protection</h2>
           <p className="text-sm text-slate-600 leading-relaxed">
-            Account sign-in is handled through Firebase Authentication (Google Sign-In); payment credentials, UPI PINs, and card numbers are processed solely by external payment gateways (such as FamGateway or Razorpay) and never stored by PulseSMM. We retain only necessary profile identifiers, deposit references, and submitted public links, and never request social media passwords or 2FA codes. Customer data is not sold. Under India&apos;s Digital Personal Data Protection (DPDP) Act 2023 principles, users may request access to or deletion of personal account data via our support desk, subject to mandatory financial record retention requirements.
+            Account sign-in is handled through Firebase Authentication (Google Sign-In); payment credentials and UPI PINs are processed solely by FamGateway and never stored by PulseSMM. We retain only necessary profile identifiers, deposit references, and submitted public links, and never request social media passwords or 2FA codes. Customer data is not sold. Under India&apos;s Digital Personal Data Protection (DPDP) Act 2023 principles, users may request access to or deletion of personal account data via our support desk, subject to mandatory financial record retention requirements.
           </p>
         </section>
 

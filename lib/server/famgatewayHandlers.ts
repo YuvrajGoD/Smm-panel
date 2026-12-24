@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import {
-  buildUpiDeepLink,
   calculateDepositBonusInr,
   evaluateFamGatewayStatusPayload,
   inrToPaise,
@@ -21,7 +20,6 @@ import {
 import {
   auditLog,
   enforceRateLimit,
-  getDirectUpiConfig,
   getFamGatewayConfig,
   getSingleHeader,
   isAllowedBrowserOrigin,
@@ -104,19 +102,17 @@ export function handlePaymentsConfig(req: ApiRequest, res: ApiResponse, store: P
   }
   if (!enforceRateLimit(req, res, 'pay_config', 60, 60_000)) return;
   const fg = getFamGatewayConfig();
-  const upi = getDirectUpiConfig();
-  const qrMode = fg ? 'famgateway' : upi ? 'direct_upi' : 'unconfigured';
+  const qrMode = fg ? 'famgateway' : 'unconfigured';
   sendJson(res, 200, {
     famgatewayConfigured: Boolean(fg),
     databaseConfigured: isDatabaseConfigured(),
-    upiConfigured: Boolean(upi),
     appCheckConfigured: isAppCheckConfigured(),
     authVerificationMode: 'jwks_rs256_no_revocation',
     walletPersistenceMode: store.persistenceMode,
     durableWalletPersistence: store.durable,
     qrMode,
     qrTtlSeconds: QR_SESSION_TTL_SECONDS,
-    provider: fg ? 'famgateway' : upi ? 'direct_upi' : 'unconfigured',
+    provider: fg ? 'famgateway' : 'unconfigured',
     currency: 'INR',
     minAmountInr: MIN_DEPOSIT_INR,
     maxAmountInr: MAX_DEPOSIT_INR,
@@ -146,8 +142,7 @@ export async function handleCreateQrOrder(
   }
 
   const fg = getFamGatewayConfig();
-  const upi = getDirectUpiConfig();
-  if (!fg && !upi) {
+  if (!fg) {
     sendJson(res, 503, {
       error:
         'FamGateway is not configured yet. Add FAMGATEWAY_API_KEY in server environment variables for automatic UPI QR balance credits.',
@@ -187,127 +182,80 @@ export async function handleCreateQrOrder(
   const expiresAt = nowMs + QR_SESSION_TTL_SECONDS * 1000;
   const sessionId = `QR${nowMs.toString(36).toUpperCase()}${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
 
-  if (fg) {
-    try {
-      const customerName = (user.email.split('@')[0] || 'PulseSMM User').slice(0, 60);
-      const fgResp = await fetchFn(`${fg.baseUrl}/api/create-order`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Api-Key': fg.apiKey,
-        },
-        body: JSON.stringify({
-          amount: breakdown.amountInr,
-          customer_name: customerName,
-          note: `PulseSMM ${sessionId}`,
-        }),
-        signal: AbortSignal.timeout(10000),
-      });
+  try {
+    const customerName = (user.email.split('@')[0] || 'PulseSMM User').slice(0, 60);
+    const fgResp = await fetchFn(`${fg.baseUrl}/api/create-order`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Api-Key': fg.apiKey,
+      },
+      body: JSON.stringify({
+        amount: breakdown.amountInr,
+        customer_name: customerName,
+        note: `PulseSMM ${sessionId}`,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
 
-      if (!fgResp.ok) {
-        auditLog('gateway_create_order_failed', { provider: 'famgateway', httpStatus: fgResp.status });
-        sendJson(res, 502, { error: 'Could not create payment QR order with FamGateway.' });
-        return;
-      }
-
-      const rawJson = (await fgResp.json()) as unknown;
-      const parsed = parseFamGatewayOrderResponse(rawJson, breakdown.amountInr);
-      if (!parsed || (!parsed.qrUrl && !parsed.upiIntent && !parsed.checkoutUrl)) {
-        sendJson(res, 502, { error: 'FamGateway returned an incomplete QR order response.' });
-        return;
-      }
-
-      const record: QrSessionRecord = {
-        sessionId,
-        uid: user.uid,
-        email: user.email,
-        mode: 'famgateway',
-        externalOrderId: parsed.orderId,
-        payableAmountInr: parsed.payableAmountInr,
-        payableAmountPaise: parsed.payableAmountPaise,
-        amountInr: breakdown.amountInr,
-        amountPaise,
-        bonusRate: breakdown.bonusRate,
-        bonusInr: breakdown.bonusInr,
-        bonusPaise,
-        totalCreditInr: breakdown.totalCreditInr,
-        totalCreditPaise,
-        status: 'pending',
-        createdAt: nowMs,
-        expiresAt,
-      };
-      try {
-        await store.saveSession(record);
-      } catch {
-        auditLog('database_write_failed', { route: 'qr_create' });
-        sendJson(res, 503, { error: 'Unable to save payment session right now. Please try again.' });
-        return;
-      }
-
-      sendJson(res, 200, {
-        sessionId,
-        mode: 'famgateway',
-        qrImageUrl: parsed.qrUrl,
-        upiDeepLink: parsed.upiIntent,
-        checkoutUrl: parsed.checkoutUrl,
-        payableAmountInr: parsed.payableAmountInr,
-        payableAmountPaise: parsed.payableAmountPaise,
-        amountInr: breakdown.amountInr,
-        bonusRate: breakdown.bonusRate,
-        bonusInr: breakdown.bonusInr,
-        totalCreditInr: breakdown.totalCreditInr,
-        expiresAt: record.expiresAt,
-      });
-      return;
-    } catch {
-      auditLog('gateway_create_order_error', { provider: 'famgateway' });
-      sendJson(res, 502, { error: 'FamGateway is temporarily unreachable. Please try again.' });
+    if (!fgResp.ok) {
+      auditLog('gateway_create_order_failed', { provider: 'famgateway', httpStatus: fgResp.status });
+      sendJson(res, 502, { error: 'Could not create payment QR order with FamGateway.' });
       return;
     }
+
+    const rawJson = (await fgResp.json()) as unknown;
+    const parsed = parseFamGatewayOrderResponse(rawJson, breakdown.amountInr);
+    if (!parsed || (!parsed.qrUrl && !parsed.upiIntent && !parsed.checkoutUrl)) {
+      sendJson(res, 502, { error: 'FamGateway returned an incomplete QR order response.' });
+      return;
+    }
+
+    const record: QrSessionRecord = {
+      sessionId,
+      uid: user.uid,
+      email: user.email,
+      mode: 'famgateway',
+      externalOrderId: parsed.orderId,
+      payableAmountInr: parsed.payableAmountInr,
+      payableAmountPaise: parsed.payableAmountPaise,
+      amountInr: breakdown.amountInr,
+      amountPaise,
+      bonusRate: breakdown.bonusRate,
+      bonusInr: breakdown.bonusInr,
+      bonusPaise,
+      totalCreditInr: breakdown.totalCreditInr,
+      totalCreditPaise,
+      status: 'pending',
+      createdAt: nowMs,
+      expiresAt,
+    };
+    try {
+      await store.saveSession(record);
+    } catch {
+      auditLog('database_write_failed', { route: 'qr_create' });
+      sendJson(res, 503, { error: 'Unable to save payment session right now. Please try again.' });
+      return;
+    }
+
+    sendJson(res, 200, {
+      sessionId,
+      mode: 'famgateway',
+      qrImageUrl: parsed.qrUrl,
+      upiDeepLink: parsed.upiIntent,
+      checkoutUrl: parsed.checkoutUrl,
+      payableAmountInr: parsed.payableAmountInr,
+      payableAmountPaise: parsed.payableAmountPaise,
+      amountInr: breakdown.amountInr,
+      bonusRate: breakdown.bonusRate,
+      bonusInr: breakdown.bonusInr,
+      totalCreditInr: breakdown.totalCreditInr,
+      expiresAt: record.expiresAt,
+    });
+  } catch {
+    auditLog('gateway_create_order_error', { provider: 'famgateway' });
+    sendJson(res, 502, { error: 'FamGateway is temporarily unreachable. Please try again.' });
   }
-
-  // Direct UPI fallback (honest UTR review — never auto-credits without bank verification)
-  const upiDeepLink = buildUpiDeepLink({
-    upiId: upi!.upiId,
-    payeeName: upi!.payeeName,
-    amountInr: breakdown.amountInr,
-    note: `PulseSMM ${sessionId}`,
-    refId: sessionId,
-  });
-
-  const record: QrSessionRecord = {
-    sessionId,
-    uid: user.uid,
-    email: user.email,
-    mode: 'direct_upi',
-    payableAmountInr: breakdown.amountInr,
-    payableAmountPaise: amountPaise,
-    amountInr: breakdown.amountInr,
-    amountPaise,
-    bonusRate: breakdown.bonusRate,
-    bonusInr: breakdown.bonusInr,
-    bonusPaise,
-    totalCreditInr: breakdown.totalCreditInr,
-    totalCreditPaise,
-    status: 'pending',
-    createdAt: nowMs,
-    expiresAt,
-  };
-  await store.saveSession(record);
-  auditLog('qr_created', { mode: 'direct_upi', amountPaise });
-
-  sendJson(res, 200, {
-    sessionId,
-    mode: 'direct_upi',
-    upiDeepLink,
-    payeeName: upi!.payeeName,
-    payableAmountInr: breakdown.amountInr,
-    amountInr: breakdown.amountInr,
-    bonusRate: breakdown.bonusRate,
-    bonusInr: breakdown.bonusInr,
-    totalCreditInr: breakdown.totalCreditInr,
-    expiresAt,
-  });
 }
 
 export async function handleCheckQrStatus(
@@ -752,11 +700,11 @@ export async function handleWalletSummary(
   res: ApiResponse,
   deps?: { store?: PaymentStore; verifyUser?: typeof verifyFirebaseBearerToken }
 ): Promise<void> {
-  if (req.method !== 'GET') {
+  if (req.method !== 'GET' && req.method !== 'POST') {
     sendJson(res, 405, { error: 'Method not allowed.' });
     return;
   }
-  if (!enforceRateLimit(req, res, 'wallet_summary', 30, 60_000)) return;
+  if (!enforceRateLimit(req, res, 'wallet_summary', 40, 60_000)) return;
 
   const verifyUserFn = deps?.verifyUser ?? verifyFirebaseBearerToken;
   const user = await verifyUserFn(req);
@@ -765,7 +713,7 @@ export async function handleWalletSummary(
     sendJson(res, 401, { error: 'Authentication required.' });
     return;
   }
-  if (!enforceRateLimit(req, res, 'wallet_summary_user', 20, 60_000, user.uid)) return;
+  if (!enforceRateLimit(req, res, 'wallet_summary_user', 30, 60_000, user.uid)) return;
 
   if (!deps?.store && isProductionDatabaseMissing()) {
     auditLog('database_missing_blocked', { route: 'wallet_summary' });
@@ -774,6 +722,32 @@ export async function handleWalletSummary(
   }
 
   const store = deps?.store ?? getPaymentStore();
+
+  if (req.method === 'POST') {
+    if (!isAllowedBrowserOrigin(req)) {
+      sendJson(res, 403, { error: 'Cross-origin request blocked.' });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!body || typeof body.apiKey !== 'string') {
+      sendJson(res, 400, { error: 'Missing apiKey parameter.' });
+      return;
+    }
+    const cleanKey = body.apiKey.trim();
+    if (!/^psm_live_[a-f0-9]{32}$/.test(cleanKey)) {
+      sendJson(res, 400, { error: 'Invalid API key format.' });
+      return;
+    }
+    try {
+      await store.syncUserApiKey(user.uid, cleanKey);
+      sendJson(res, 200, { ok: true });
+    } catch {
+      auditLog('database_write_failed', { route: 'wallet_summary_sync_key' });
+      sendJson(res, 503, { error: 'Wallet database temporarily unavailable.' });
+    }
+    return;
+  }
+
   try {
     const summary = await store.getWalletSummary(user.uid);
     sendJson(res, 200, summary);

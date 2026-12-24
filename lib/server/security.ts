@@ -253,13 +253,6 @@ export function getFamGatewayConfig(): { apiKey: string; baseUrl: string } | nul
   return { apiKey, baseUrl };
 }
 
-export function getDirectUpiConfig(): { upiId: string; payeeName: string } | null {
-  const upiId = (process.env.UPI_ID || '').trim();
-  if (!upiId || !upiId.includes('@')) return null;
-  const payeeName = (process.env.UPI_PAYEE_NAME || 'PulseSMM').trim().slice(0, 60);
-  return { upiId, payeeName };
-}
-
 export async function verifyFirebaseBearerToken(req: ApiRequest): Promise<VerifiedUser | null> {
   const authHeader = getSingleHeader(req, 'authorization');
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;

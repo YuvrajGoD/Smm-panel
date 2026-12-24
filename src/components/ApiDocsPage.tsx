@@ -11,6 +11,12 @@ export const ApiDocsPage: React.FC = () => {
   const [lang, setLang] = useState<LangKey>('curl');
 
   const activeEndpoint = API_ENDPOINTS.find((e) => e.id === selectedId) ?? API_ENDPOINTS[0];
+  const apiBaseUrl =
+    typeof window !== 'undefined' && window.location?.origin
+      ? `${window.location.origin}/api/v2`
+      : '/api/v2';
+  const activeSnippet = activeEndpoint.snippets[lang].replaceAll('https://pulsesmm.com/api/v2', apiBaseUrl);
+  const activePhpSdk = PHP_SDK_CLASS.replaceAll('https://pulsesmm.com/api/v2', apiBaseUrl);
 
   const copy = (text: string, label: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});
@@ -73,11 +79,11 @@ export const ApiDocsPage: React.FC = () => {
             <h4 className="text-xs font-extrabold text-slate-900">Base Endpoint URL</h4>
             <div className="flex items-center gap-2 mt-1">
               <code className="text-xs font-mono font-semibold text-violet-700 truncate">
-                https://pulsesmm.com/api/v2
+                {apiBaseUrl}
               </code>
               <button
                 type="button"
-                onClick={() => copy('https://pulsesmm.com/api/v2', 'Base URL')}
+                onClick={() => copy(apiBaseUrl, 'Base URL')}
                 className="text-slate-400 hover:text-violet-700 cursor-pointer shrink-0"
                 aria-label="Copy base endpoint URL"
               >
@@ -216,7 +222,7 @@ export const ApiDocsPage: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => copy(activeEndpoint.snippets[lang], `${lang.toUpperCase()} snippet`)}
+                onClick={() => copy(activeSnippet, `${lang.toUpperCase()} snippet`)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
                 <Copy className="h-3.5 w-3.5" />
@@ -225,7 +231,7 @@ export const ApiDocsPage: React.FC = () => {
             </div>
 
             <pre className="rounded-xl bg-slate-950 text-slate-100 p-4 text-xs font-mono overflow-x-auto leading-relaxed">
-              <code>{activeEndpoint.snippets[lang]}</code>
+              <code>{activeSnippet}</code>
             </pre>
           </div>
 
@@ -265,7 +271,7 @@ export const ApiDocsPage: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={() => copy(PHP_SDK_CLASS, 'PHP SDK class')}
+            onClick={() => copy(activePhpSdk, 'PHP SDK class')}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-violet-600 transition-colors cursor-pointer shrink-0"
           >
             <Copy className="h-3.5 w-3.5" />
@@ -273,7 +279,7 @@ export const ApiDocsPage: React.FC = () => {
           </button>
         </div>
         <pre className="bg-slate-950 text-slate-200 p-6 text-xs font-mono overflow-x-auto leading-relaxed max-h-[420px]">
-          <code>{PHP_SDK_CLASS}</code>
+          <code>{activePhpSdk}</code>
         </pre>
       </div>
     </div>

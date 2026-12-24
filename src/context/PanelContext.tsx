@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -20,30 +20,25 @@ import type {
   SmmService,
   SupportTicket,
   UserAccount,
-  WalletDeposit,
 } from '../types/smm';
-import { calculateOrderCharge, generateApiKey, normalizePath } from '../utils/panelLogic';
-import { calculateDepositBonusInr } from '../utils/paymentLogic';
+import { generateApiKey, normalizePath } from '../utils/panelLogic';
 
-interface PersistedState {
-  currency: CurrencyCode;
-  user: UserAccount | null;
-  orders: SmmOrder[];
-  deposits: WalletDeposit[];
-  tickets: SupportTicket[];
-  childPanels: ChildPanelOrder[];
+const CURRENCY_STORAGE_KEY = 'pulsesmm_currency_v1';
+const LEGACY_STORAGE_KEY = 'pulsesmm_panel_state_v1';
+
+function loadSavedCurrency(): CurrencyCode {
+  try {
+    const saved = localStorage.getItem(CURRENCY_STORAGE_KEY);
+    if (saved === 'INR' || saved === 'USD' || saved === 'EUR' || saved === 'PKR') {
+      return saved;
+    }
+    // Remove legacy client-side financial cache so stale local balances never confuse users
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+  return 'INR';
 }
-
-const STORAGE_KEY = 'pulsesmm_panel_state_v1';
-
-const DEFAULT_STATE: PersistedState = {
-  currency: 'INR',
-  user: null,
-  orders: [],
-  deposits: [],
-  tickets: [],
-  childPanels: [],
-};
 
 function clampStr(value: string | null | undefined, maxLen: number): string {
   return (value ?? '').trim().slice(0, maxLen);
@@ -57,7 +52,7 @@ function buildGoogleProfileDefaults(fbUser: FirebaseUser) {
   const lastName = clampStr(nameParts.slice(1).join(' '), 80);
   const username = clampStr(displayName || email.split('@')[0] || 'PulseUser', 64);
   const photoURL = clampStr(fbUser.photoURL, 512);
-  const apiKey = clampStr(generateApiKey().replace(/^lvs_/, 'psm_'), 128);
+  const apiKey = clampStr(generateApiKey(), 128);
 
   return {
     uid: fbUser.uid,
@@ -76,7 +71,10 @@ function buildGoogleProfileDefaults(fbUser: FirebaseUser) {
   };
 }
 
-async function syncGoogleUserProfile(fbUser: FirebaseUser): Promise<UserAccount> {
+async function syncGoogleUserProfile(
+  fbUser: FirebaseUser,
+  extraProfile?: { username?: string; whatsapp?: string; firstName?: string; lastName?: string }
+): Promise<UserAccount> {
   const path = `users/${fbUser.uid}`;
   const ref = doc(db, 'users', fbUser.uid);
   const defaults = buildGoogleProfileDefaults(fbUser);
@@ -109,12 +107,23 @@ async function syncGoogleUserProfile(fbUser: FirebaseUser): Promise<UserAccount>
   if (snap.exists()) {
     const data = snap.data();
     const incomingPhoto = defaults.photoURL;
+    const patch: Record<string, unknown> = {};
     if (incomingPhoto && incomingPhoto !== (data.photoURL || '')) {
+      patch.photoURL = incomingPhoto;
+    }
+    if (extraProfile?.whatsapp && !data.whatsapp) {
+      patch.whatsapp = clampStr(extraProfile.whatsapp, 32);
+    }
+    if (extraProfile?.firstName && !data.firstName) {
+      patch.firstName = clampStr(extraProfile.firstName, 80);
+    }
+    if (extraProfile?.lastName && !data.lastName) {
+      patch.lastName = clampStr(extraProfile.lastName, 80);
+    }
+    if (Object.keys(patch).length > 0) {
+      patch.updatedAt = serverTimestamp();
       try {
-        await updateDoc(ref, {
-          photoURL: incomingPhoto,
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(ref, patch);
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
@@ -123,14 +132,15 @@ async function syncGoogleUserProfile(fbUser: FirebaseUser): Promise<UserAccount>
       uid: String(data.uid || fbUser.uid),
       username: String(data.username || defaults.username),
       email: String(data.email || defaults.email),
-      firstName: String(data.firstName ?? defaults.firstName),
-      lastName: String(data.lastName ?? defaults.lastName),
-      whatsapp: String(data.whatsapp ?? ''),
+      firstName: String(patch.firstName ?? data.firstName ?? defaults.firstName),
+      lastName: String(patch.lastName ?? data.lastName ?? defaults.lastName),
+      whatsapp: String(patch.whatsapp ?? data.whatsapp ?? ''),
       photoURL: incomingPhoto || String(data.photoURL ?? ''),
       authProvider: 'google',
-      balanceInr: typeof data.balanceInr === 'number' ? data.balanceInr : 0,
-      spentMonthInr: typeof data.spentMonthInr === 'number' ? data.spentMonthInr : 0,
-      totalOrders: typeof data.totalOrders === 'number' ? data.totalOrders : 0,
+      // Never treat Firestore profile fields as authoritative financial balances
+      balanceInr: 0,
+      spentMonthInr: 0,
+      totalOrders: 0,
       apiKey: String(data.apiKey || defaults.apiKey),
       tier:
         data.tier === 'Agency VIP' || data.tier === 'Direct Node'
@@ -139,9 +149,17 @@ async function syncGoogleUserProfile(fbUser: FirebaseUser): Promise<UserAccount>
     };
   }
 
+  const createdDoc = {
+    ...defaults,
+    username: clampStr(extraProfile?.username || defaults.username, 64),
+    firstName: clampStr(extraProfile?.firstName || defaults.firstName, 80),
+    lastName: clampStr(extraProfile?.lastName || defaults.lastName, 80),
+    whatsapp: clampStr(extraProfile?.whatsapp || '', 32),
+  };
+
   try {
     await setDoc(ref, {
-      ...defaults,
+      ...createdDoc,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -149,7 +167,7 @@ async function syncGoogleUserProfile(fbUser: FirebaseUser): Promise<UserAccount>
     handleFirestoreError(err, OperationType.CREATE, path);
   }
 
-  return defaults;
+  return createdDoc;
 }
 
 function getGoogleAuthErrorMessage(error: unknown): string {
@@ -171,24 +189,6 @@ function getGoogleAuthErrorMessage(error: unknown): string {
       return 'Google Sign-In is not enabled for this Firebase project yet.';
     default:
       return error instanceof Error ? error.message : 'Unable to sign in with Google.';
-  }
-}
-
-function loadInitialState(): PersistedState {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_STATE;
-    const parsed = JSON.parse(raw) as Partial<PersistedState>;
-    return {
-      currency: parsed.currency || 'INR',
-      user: parsed.user ?? null,
-      orders: Array.isArray(parsed.orders) ? parsed.orders : [],
-      deposits: Array.isArray(parsed.deposits) ? parsed.deposits : [],
-      tickets: Array.isArray(parsed.tickets) ? parsed.tickets : [],
-      childPanels: Array.isArray(parsed.childPanels) ? parsed.childPanels : [],
-    };
-  } catch {
-    return DEFAULT_STATE;
   }
 }
 
@@ -218,6 +218,9 @@ export interface ServerWalletSummary {
   currency: 'INR';
   balancePaise: number;
   balanceInr: number;
+  spentPaise: number;
+  spentInr: number;
+  totalOrders: number;
   ledgerCount: number;
   ledger: ServerWalletLedgerItem[];
   persistenceMode:
@@ -228,24 +231,32 @@ export interface ServerWalletSummary {
   notice: string;
 }
 
+interface NavigateOptions {
+  scrollToTop?: boolean;
+  replace?: boolean;
+}
+
 interface PanelContextValue {
   pathname: string;
   searchParams: URLSearchParams;
-  navigate: (to: string) => void;
+  navigate: (to: string, options?: NavigateOptions) => void;
   currency: CurrencyCode;
   setCurrency: (c: CurrencyCode) => void;
   user: UserAccount | null;
   authReady: boolean;
   authLoading: boolean;
+  walletLoading: boolean;
   orders: SmmOrder[];
-  deposits: WalletDeposit[];
   tickets: SupportTicket[];
   childPanels: ChildPanelOrder[];
   loginModalOpen: boolean;
   setLoginModalOpen: (open: boolean) => void;
-  loginWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
-  loginWithCredentials: (identifier: string, password: string) => { ok: boolean; error?: string };
-  registerUser: (data: Omit<UserAccount, 'balanceInr' | 'spentMonthInr' | 'totalOrders' | 'apiKey' | 'tier'>) => void;
+  loginWithGoogle: (extraProfile?: {
+    username?: string;
+    whatsapp?: string;
+    firstName?: string;
+    lastName?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   logout: () => void;
   placeOrder: (params: {
     service: SmmService;
@@ -254,22 +265,25 @@ interface PanelContextValue {
     isDripFeed?: boolean;
     runs?: number;
     intervalMinutes?: number;
-  }) => { ok: boolean; orderId?: number; error?: string };
+  }) => Promise<{ ok: boolean; orderId?: number; error?: string }>;
   placeMassOrders: (
     items: Array<{ service: SmmService; link: string; quantity: number }>
-  ) => { ok: boolean; count?: number; error?: string };
-  requestRefill: (orderId: number) => void;
-  cancelOrder: (orderId: number) => void;
-  addDeposit: (
-    method: WalletDeposit['method'],
-    amountInr: number,
-    reference: string,
-    status?: WalletDeposit['status']
-  ) => void;
-  regenerateApiKey: () => void;
-  createTicket: (subject: string, category: SupportTicket['category'], orderId: string, message: string) => void;
-  replyTicket: (ticketId: number, text: string) => void;
-  orderChildPanel: (domain: string, currency: CurrencyCode, adminUsername: string) => { ok: boolean; error?: string };
+  ) => Promise<{ ok: boolean; count?: number; error?: string }>;
+  requestRefill: (orderId: number) => Promise<void>;
+  cancelOrder: (orderId: number) => Promise<void>;
+  regenerateApiKey: () => Promise<void>;
+  createTicket: (
+    subject: string,
+    category: SupportTicket['category'],
+    orderId: string,
+    message: string
+  ) => Promise<{ ok: boolean; ticketId?: number; error?: string }>;
+  replyTicket: (ticketId: number, text: string) => Promise<{ ok: boolean; error?: string }>;
+  orderChildPanel: (
+    domain: string,
+    currency: CurrencyCode,
+    adminUsername: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   serverWallet: ServerWalletSummary | null;
   refreshServerWallet: () => Promise<void>;
   toast: (message: string, tone?: ToastItem['tone']) => void;
@@ -279,50 +293,160 @@ interface PanelContextValue {
 const PanelContext = createContext<PanelContextValue | null>(null);
 
 export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [state, setState] = useState<PersistedState>(() => loadInitialState());
+  const [currency, setCurrencyState] = useState<CurrencyCode>(() => loadSavedCurrency());
+  const [profileUser, setProfileUser] = useState<UserAccount | null>(null);
+  const [orders, setOrders] = useState<SmmOrder[]>([]);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [childPanels, setChildPanels] = useState<ChildPanelOrder[]>([]);
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
+  const [walletLoading, setWalletLoading] = useState(false);
   const [locationUrl, setLocationUrl] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.pathname + window.location.search : '/'
   );
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [serverWallet, setServerWallet] = useState<ServerWalletSummary | null>(null);
+  const lastSyncRef = useRef<number>(0);
 
-  useEffect(() => {
+  const setCurrency = useCallback((nextCurrency: CurrencyCode) => {
+    setCurrencyState(nextCurrency);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(CURRENCY_STORAGE_KEY, nextCurrency);
     } catch {
       // Ignore storage quota errors
     }
-  }, [state]);
+  }, []);
+
+  const toast = useCallback((message: string, tone: ToastItem['tone'] = 'success') => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev, { id, message, tone }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
+
+  const syncApiKeyToServer = useCallback(async (fbUser: FirebaseUser, apiKey: string) => {
+    if (!fbUser.emailVerified || !apiKey) return;
+    try {
+      const idToken = await fbUser.getIdToken();
+      await fetch('/api/wallet/summary', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ apiKey }),
+      });
+    } catch {
+      // Ignore background key sync error
+    }
+  }, []);
+
+  const refreshServerWallet = useCallback(async () => {
+    const fbUser = auth.currentUser;
+    if (!fbUser || !fbUser.emailVerified) {
+      setServerWallet(null);
+      setOrders([]);
+      setTickets([]);
+      setChildPanels([]);
+      return;
+    }
+    setWalletLoading(true);
+    try {
+      const idToken = await fbUser.getIdToken();
+      const headers = { Authorization: `Bearer ${idToken}` };
+      const [walletRes, ordersRes, ticketsRes, panelsRes] = await Promise.all([
+        fetch('/api/wallet/summary', { headers }),
+        fetch('/api/orders', { headers }),
+        fetch('/api/tickets', { headers }),
+        fetch('/api/child-panels', { headers }),
+      ]);
+
+      if (walletRes.ok) {
+        const walletData = (await walletRes.json()) as ServerWalletSummary;
+        if (walletData && typeof walletData.balanceInr === 'number' && Array.isArray(walletData.ledger)) {
+          setServerWallet(walletData);
+        }
+      }
+      if (ordersRes.ok) {
+        const ordersData = (await ordersRes.json()) as { orders?: SmmOrder[] };
+        if (Array.isArray(ordersData.orders)) {
+          setOrders(ordersData.orders);
+        }
+      }
+      if (ticketsRes.ok) {
+        const ticketsData = (await ticketsRes.json()) as { tickets?: SupportTicket[] };
+        if (Array.isArray(ticketsData.tickets)) {
+          setTickets(ticketsData.tickets);
+        }
+      }
+      if (panelsRes.ok) {
+        const panelsData = (await panelsRes.json()) as { childPanels?: ChildPanelOrder[] };
+        if (Array.isArray(panelsData.childPanels)) {
+          setChildPanels(panelsData.childPanels);
+        }
+      }
+      lastSyncRef.current = Date.now();
+    } catch {
+      // Keep existing serverWallet on transient network hiccup so visible balance never drops to 0
+    } finally {
+      setWalletLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser) {
+        let account: UserAccount;
         try {
-          const account = await syncGoogleUserProfile(fbUser);
-          setState((prev) => ({
-            ...prev,
-            user: account,
-          }));
+          account = await syncGoogleUserProfile(fbUser);
         } catch (err) {
           console.error('Failed to sync Google profile:', err);
-          const fallback = buildGoogleProfileDefaults(fbUser);
-          setState((prev) => ({
-            ...prev,
-            user: fallback,
-          }));
+          account = buildGoogleProfileDefaults(fbUser);
         }
+        setProfileUser((prev) => {
+          if (prev && prev.uid === account.uid) {
+            return account;
+          }
+          setServerWallet(null);
+          return account;
+        });
+        void syncApiKeyToServer(fbUser, account.apiKey);
       } else {
-        setState((prev) =>
-          prev.user?.authProvider === 'google' ? { ...prev, user: null } : prev
-        );
+        setProfileUser(null);
+        setServerWallet(null);
+        setOrders([]);
+        setTickets([]);
+        setChildPanels([]);
       }
       setAuthReady(true);
     });
     return () => unsubscribe();
-  }, []);
+  }, [syncApiKeyToServer]);
+
+  useEffect(() => {
+    if (authReady && profileUser?.authProvider === 'google') {
+      void refreshServerWallet();
+    }
+  }, [authReady, profileUser?.uid, profileUser?.authProvider, refreshServerWallet]);
+
+  // Refresh server wallet & orders automatically when returning from UPI app or tab focus
+  useEffect(() => {
+    const onResume = () => {
+      if (document.visibilityState === 'visible' && auth.currentUser?.emailVerified) {
+        if (Date.now() - lastSyncRef.current > 4000) {
+          void refreshServerWallet();
+        }
+      }
+    };
+    window.addEventListener('focus', onResume);
+    document.addEventListener('visibilitychange', onResume);
+    return () => {
+      window.removeEventListener('focus', onResume);
+      document.removeEventListener('visibilitychange', onResume);
+    };
+  }, [refreshServerWallet]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -339,137 +463,55 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [locationUrl]);
 
-  const toast = useCallback((message: string, tone: ToastItem['tone'] = 'success') => {
-    const id = Date.now() + Math.floor(Math.random() * 1000);
-    setToasts((prev) => [...prev, { id, message, tone }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3600);
-  }, []);
-
-  const refreshServerWallet = useCallback(async () => {
-    const fbUser = auth.currentUser;
-    if (!fbUser || !fbUser.emailVerified) {
-      setServerWallet(null);
-      return;
-    }
-    try {
-      const idToken = await fbUser.getIdToken();
-      const res = await fetch('/api/wallet/summary', {
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-      if (!res.ok) return;
-      const data = (await res.json()) as ServerWalletSummary;
-      if (data && typeof data.balanceInr === 'number' && Array.isArray(data.ledger)) {
-        setServerWallet(data);
-      }
-    } catch {
-      // Non-fatal; preview/offline environments keep existing state
-    }
-  }, []);
-
-  useEffect(() => {
-    if (authReady && state.user?.authProvider === 'google') {
-      void refreshServerWallet();
-    } else if (authReady && !state.user) {
-      setServerWallet(null);
-    }
-  }, [authReady, state.user?.uid, state.user?.authProvider, refreshServerWallet]);
-
-  const navigate = useCallback((to: string) => {
+  const navigate = useCallback((to: string, options?: NavigateOptions) => {
     if (to.startsWith('http://') || to.startsWith('https://') || to.startsWith('mailto:') || to.startsWith('tel:')) {
       return;
     }
     const target = to.startsWith('/') ? to : `/${to}`;
-    window.history.pushState({}, '', target);
+    if (options?.replace) {
+      window.history.replaceState({}, '', target);
+    } else {
+      window.history.pushState({}, '', target);
+    }
     setLocationUrl(target);
-    if (!target.includes('#')) {
+    if (options?.scrollToTop !== false && !target.includes('#')) {
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, []);
 
-  const setCurrency = useCallback((currency: CurrencyCode) => {
-    setState((prev) => ({ ...prev, currency }));
-  }, []);
-
-  const loginWithGoogle = useCallback(async () => {
-    setAuthLoading(true);
-    try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      let account: UserAccount;
+  const loginWithGoogle = useCallback(
+    async (extraProfile?: { username?: string; whatsapp?: string; firstName?: string; lastName?: string }) => {
+      setAuthLoading(true);
       try {
-        account = await syncGoogleUserProfile(cred.user);
-      } catch (err) {
-        console.error('Failed to sync Google profile after sign-in:', err);
-        account = buildGoogleProfileDefaults(cred.user);
+        const cred = await signInWithPopup(auth, googleProvider);
+        let account: UserAccount;
+        try {
+          account = await syncGoogleUserProfile(cred.user, extraProfile);
+        } catch (err) {
+          console.error('Failed to sync Google profile after sign-in:', err);
+          account = buildGoogleProfileDefaults(cred.user);
+        }
+        setProfileUser(account);
+        void syncApiKeyToServer(cred.user, account.apiKey);
+        await refreshServerWallet();
+        setLoginModalOpen(false);
+        toast(`Signed in as ${account.email || account.username}.`);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: getGoogleAuthErrorMessage(error) };
+      } finally {
+        setAuthLoading(false);
       }
-      setState((prev) => ({
-        ...prev,
-        user: account,
-      }));
-      setLoginModalOpen(false);
-      toast(`Signed in as ${account.email || account.username}.`);
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, error: getGoogleAuthErrorMessage(error) };
-    } finally {
-      setAuthLoading(false);
-    }
-  }, [toast]);
-
-  const loginWithCredentials = useCallback(
-    (identifier: string, password: string) => {
-      if (identifier.trim().length < 3) {
-        return { ok: false, error: 'Enter your username or email address.' };
-      }
-      if (password.length < 4) {
-        return { ok: false, error: 'Password must be at least 4 characters.' };
-      }
-      const cleanId = identifier.trim();
-      const username = cleanId.includes('@') ? cleanId.split('@')[0] : cleanId;
-      setState((prev) => ({
-        ...prev,
-        user: {
-          username,
-          email: cleanId.includes('@') ? cleanId : `${username}@pulsesmm.com`,
-          firstName: username,
-          lastName: '',
-          whatsapp: '',
-          authProvider: 'local',
-          balanceInr: 0,
-          spentMonthInr: 0,
-          totalOrders: 0,
-          apiKey: generateApiKey().replace(/^lvs_/, 'psm_'),
-          tier: 'Reseller',
-        },
-      }));
-      setLoginModalOpen(false);
-      toast('Signed in locally (preview mode). Use Google Sign-In for verified payments.', 'info');
-      return { ok: true };
     },
-    [toast]
-  );
-
-  const registerUser = useCallback(
-    (data: Omit<UserAccount, 'balanceInr' | 'spentMonthInr' | 'totalOrders' | 'apiKey' | 'tier'>) => {
-      const account: UserAccount = {
-        ...data,
-        authProvider: 'local',
-        balanceInr: 0,
-        spentMonthInr: 0,
-        totalOrders: 0,
-        apiKey: generateApiKey().replace(/^lvs_/, 'psm_'),
-        tier: 'Reseller',
-      };
-      setState((prev) => ({ ...prev, user: account }));
-      toast('Account created successfully. Add funds inside your dashboard to start ordering.');
-    },
-    [toast]
+    [refreshServerWallet, syncApiKeyToServer, toast]
   );
 
   const logout = useCallback(() => {
     setServerWallet(null);
-    setState((prev) => ({ ...prev, user: null }));
+    setProfileUser(null);
+    setOrders([]);
+    setTickets([]);
+    setChildPanels([]);
     if (auth.currentUser) {
       void signOut(auth).catch((err) => {
         console.error('Firebase signOut error:', err);
@@ -480,234 +522,199 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [navigate, toast]);
 
   const placeOrder = useCallback(
-    (params: {
+    async (params: {
       service: SmmService;
       link: string;
       quantity: number;
       isDripFeed?: boolean;
       runs?: number;
       intervalMinutes?: number;
-    }) => {
-      if (!state.user) {
+    }): Promise<{ ok: boolean; orderId?: number; error?: string }> => {
+      const fbUser = auth.currentUser;
+      if (!fbUser || !fbUser.emailVerified || !profileUser) {
         setLoginModalOpen(true);
-        return { ok: false, error: 'Please sign in to place an order.' };
+        return { ok: false, error: 'Please sign in with Google to place an order.' };
       }
-      const runs = params.isDripFeed ? Math.max(2, Math.floor(params.runs || 2)) : 1;
-      const chargeInr = calculateOrderCharge(params.service.ratePer1kInr, params.quantity, runs);
-      let placedId = 0;
-      let rejected = false;
-
-      setState((prev) => {
-        if (!prev.user || chargeInr > prev.user.balanceInr || chargeInr <= 0) {
-          rejected = true;
-          return prev;
-        }
-        const maxId = prev.orders.reduce((acc, o) => Math.max(acc, o.id), 100000);
-        const nextId = maxId + 1;
-        placedId = nextId;
-        const newOrder: SmmOrder = {
-          id: nextId,
-          serviceId: params.service.id,
-          serviceName: params.service.name,
-          platform: params.service.platform,
-          link: params.link.trim(),
-          quantity: params.quantity * runs,
-          chargeInr,
-          startCount: 0,
-          remains: params.quantity * runs,
-          status: 'Pending',
-          createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
-          dripFeed: params.isDripFeed
-            ? { runs, intervalMinutes: params.intervalMinutes || 60 }
-            : undefined,
-          refillAllowed: params.service.refill,
-          cancelAllowed: params.service.cancel,
-        };
-        return {
-          ...prev,
-          user: {
-            ...prev.user,
-            balanceInr: Math.round((prev.user.balanceInr - chargeInr) * 100) / 100,
-            spentMonthInr: Math.round((prev.user.spentMonthInr + chargeInr) * 100) / 100,
-            totalOrders: prev.user.totalOrders + 1,
+      try {
+        const idToken = await fbUser.getIdToken();
+        const res = await fetch('/api/orders', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
           },
-          orders: [newOrder, ...prev.orders],
+          body: JSON.stringify({
+            action: 'create',
+            serviceId: params.service.id,
+            link: params.link.trim(),
+            quantity: params.quantity,
+            isDripFeed: Boolean(params.isDripFeed),
+            runs: params.runs,
+            intervalMinutes: params.intervalMinutes,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          order?: SmmOrder;
+          balancePaise?: number;
+          balanceInr?: number;
+          spentInr?: number;
+          totalOrders?: number;
+          error?: string;
         };
-      });
-
-      if (rejected || placedId === 0) {
-        return { ok: false, error: 'Insufficient wallet balance. Add funds first.' };
+        if (!res.ok || !data.order) {
+          return { ok: false, error: data.error || 'Unable to place order.' };
+        }
+        setOrders((prev) => [data.order!, ...prev]);
+        setServerWallet((prev) =>
+          prev
+            ? {
+                ...prev,
+                balancePaise: data.balancePaise ?? prev.balancePaise,
+                balanceInr: data.balanceInr ?? prev.balanceInr,
+                spentInr: data.spentInr ?? prev.spentInr,
+                totalOrders: data.totalOrders ?? prev.totalOrders + 1,
+              }
+            : prev
+        );
+        void refreshServerWallet();
+        toast(`Order #${data.order.id} placed successfully!`);
+        return { ok: true, orderId: data.order.id };
+      } catch {
+        return { ok: false, error: 'Network error while placing order. Check connection and try again.' };
       }
-      toast(`Order #${placedId} placed successfully!`);
-      return { ok: true, orderId: placedId };
     },
-    [state.user, toast]
+    [profileUser, refreshServerWallet, toast]
   );
 
   const placeMassOrders = useCallback(
-    (items: Array<{ service: SmmService; link: string; quantity: number }>) => {
-      if (!state.user) {
+    async (
+      items: Array<{ service: SmmService; link: string; quantity: number }>
+    ): Promise<{ ok: boolean; count?: number; error?: string }> => {
+      const fbUser = auth.currentUser;
+      if (!fbUser || !fbUser.emailVerified || !profileUser) {
         setLoginModalOpen(true);
-        return { ok: false, error: 'Please sign in to place orders.' };
+        return { ok: false, error: 'Please sign in with Google to place orders.' };
       }
-      if (items.length === 0) {
-        return { ok: false, error: 'No valid orders to submit.' };
-      }
-      const totalCharge =
-        Math.round(
-          items.reduce((sum, item) => sum + calculateOrderCharge(item.service.ratePer1kInr, item.quantity, 1), 0) *
-            10000
-        ) / 10000;
-      if (totalCharge <= 0) {
-        return { ok: false, error: 'Invalid order total.' };
-      }
-      let insufficient = false;
-      setState((prev) => {
-        if (!prev.user || totalCharge > prev.user.balanceInr) {
-          insufficient = true;
-          return prev;
-        }
-        const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
-        let nextId = prev.orders.reduce((acc, o) => Math.max(acc, o.id), 100000);
-        const created: SmmOrder[] = items.map((item) => {
-          nextId += 1;
-          return {
-            id: nextId,
-            serviceId: item.service.id,
-            serviceName: item.service.name,
-            platform: item.service.platform,
-            link: item.link.trim(),
-            quantity: item.quantity,
-            chargeInr: calculateOrderCharge(item.service.ratePer1kInr, item.quantity, 1),
-            startCount: 0,
-            remains: item.quantity,
-            status: 'Pending',
-            createdAt: now,
-            refillAllowed: item.service.refill,
-            cancelAllowed: item.service.cancel,
-          };
-        });
-        return {
-          ...prev,
-          user: {
-            ...prev.user,
-            balanceInr: Math.round((prev.user.balanceInr - totalCharge) * 100) / 100,
-            spentMonthInr: Math.round((prev.user.spentMonthInr + totalCharge) * 100) / 100,
-            totalOrders: prev.user.totalOrders + created.length,
+      try {
+        const idToken = await fbUser.getIdToken();
+        const res = await fetch('/api/orders', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
           },
-          orders: [...created.reverse(), ...prev.orders],
+          body: JSON.stringify({
+            action: 'mass',
+            items: items.map((i) => ({
+              serviceId: i.service.id,
+              link: i.link.trim(),
+              quantity: i.quantity,
+            })),
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          orders?: SmmOrder[];
+          count?: number;
+          balancePaise?: number;
+          balanceInr?: number;
+          spentInr?: number;
+          totalOrders?: number;
+          error?: string;
         };
-      });
-      if (insufficient) {
-        return { ok: false, error: 'Insufficient wallet balance for mass order batch.' };
+        if (!res.ok || !Array.isArray(data.orders)) {
+          return { ok: false, error: data.error || 'Unable to place mass orders.' };
+        }
+        setOrders((prev) => [...data.orders!.slice().reverse(), ...prev]);
+        setServerWallet((prev) =>
+          prev
+            ? {
+                ...prev,
+                balancePaise: data.balancePaise ?? prev.balancePaise,
+                balanceInr: data.balanceInr ?? prev.balanceInr,
+                spentInr: data.spentInr ?? prev.spentInr,
+                totalOrders: data.totalOrders ?? prev.totalOrders + (data.count ?? 0),
+              }
+            : prev
+        );
+        void refreshServerWallet();
+        toast(`${data.count ?? data.orders.length} mass orders placed atomically!`);
+        return { ok: true, count: data.count ?? data.orders.length };
+      } catch {
+        return { ok: false, error: 'Network error while submitting mass orders.' };
       }
-      toast(`${items.length} mass orders placed atomically!`);
-      return { ok: true, count: items.length };
     },
-    [state.user, toast]
+    [profileUser, refreshServerWallet, toast]
   );
 
   const requestRefill = useCallback(
-    (orderId: number) => {
-      setState((prev) => ({
-        ...prev,
-        orders: prev.orders.map((o) =>
-          o.id === orderId ? { ...o, refillRequested: true, status: o.status === 'Partial' ? 'In Progress' : o.status } : o
-        ),
-      }));
-      toast(`Auto-refill requested for order #${orderId}.`);
+    async (orderId: number) => {
+      const fbUser = auth.currentUser;
+      if (!fbUser || !fbUser.emailVerified) return;
+      try {
+        const idToken = await fbUser.getIdToken();
+        const res = await fetch('/api/orders', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ action: 'refill', orderId }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { order?: SmmOrder; error?: string };
+        if (!res.ok || !data.order) {
+          toast(data.error || 'Unable to request refill for this order.', 'error');
+          return;
+        }
+        setOrders((prev) => prev.map((o) => (o.id === orderId ? data.order! : o)));
+        toast(`Auto-refill requested for order #${orderId}.`);
+      } catch {
+        toast('Network error while requesting refill.', 'error');
+      }
     },
     [toast]
   );
 
   const cancelOrder = useCallback(
-    (orderId: number) => {
-      const outcome: { refundedAmount: number | null } = { refundedAmount: null };
-      setState((prev) => {
-        const target = prev.orders.find((o) => o.id === orderId);
-        if (!target || !target.cancelAllowed || target.status === 'Cancelled' || target.status === 'Completed') {
-          return prev;
-        }
-        outcome.refundedAmount = target.chargeInr;
-        return {
-          ...prev,
-          orders: prev.orders.map((o) =>
-            o.id === orderId ? { ...o, status: 'Cancelled', cancelAllowed: false, remains: 0 } : o
-          ),
-          user: prev.user
-            ? { ...prev.user, balanceInr: Math.round((prev.user.balanceInr + target.chargeInr) * 100) / 100 }
-            : null,
+    async (orderId: number) => {
+      const fbUser = auth.currentUser;
+      if (!fbUser || !fbUser.emailVerified) return;
+      try {
+        const idToken = await fbUser.getIdToken();
+        const res = await fetch('/api/orders', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ action: 'cancel', orderId }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          order?: SmmOrder;
+          refundedInr?: number;
+          balanceInr?: number;
+          error?: string;
         };
-      });
-      if (outcome.refundedAmount !== null) {
-        toast(`Order #${orderId} cancelled. ₹${outcome.refundedAmount.toFixed(2)} refunded to balance.`);
+        if (!res.ok || !data.order) {
+          toast(data.error || 'Unable to cancel order.', 'error');
+          return;
+        }
+        setOrders((prev) => prev.map((o) => (o.id === orderId ? data.order! : o)));
+        void refreshServerWallet();
+        toast(
+          `Order #${orderId} cancelled. ₹${(data.refundedInr ?? 0).toFixed(2)} refunded to your wallet.`
+        );
+      } catch {
+        toast('Network error while cancelling order.', 'error');
       }
     },
-    [toast]
+    [refreshServerWallet, toast]
   );
 
-  const addDeposit = useCallback(
-    (
-      method: WalletDeposit['method'],
-      amountInr: number,
-      reference: string,
-      status: WalletDeposit['status'] = 'Completed'
-    ) => {
-      if (!Number.isFinite(amountInr) || amountInr <= 0) return;
-      const cleanRef = reference.trim() || `UTR${Date.now().toString().slice(-10)}`;
-      const { bonusInr } = calculateDepositBonusInr(amountInr);
-      const randBytes = new Uint8Array(3);
-      globalThis.crypto.getRandomValues(randBytes);
-      const shortHex = Array.from(randBytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-      let duplicate = false;
-      setState((prev) => {
-        if (prev.deposits.some((d) => d.reference.trim().toLowerCase() === cleanRef.toLowerCase())) {
-          duplicate = true;
-          return prev;
-        }
-        const deposit: WalletDeposit = {
-          id: `DEP-${shortHex}`,
-          method,
-          amountInr,
-          bonusInr,
-          reference: cleanRef,
-          status,
-          createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
-        };
-        return {
-          ...prev,
-          deposits: [deposit, ...prev.deposits],
-          user:
-            status === 'Completed' && prev.user
-              ? {
-                  ...prev.user,
-                  balanceInr: Math.round((prev.user.balanceInr + amountInr + bonusInr) * 100) / 100,
-                }
-              : prev.user,
-        };
-      });
-      if (duplicate) return;
-      if (status === 'Pending') {
-        toast(`Deposit request of ₹${amountInr.toFixed(2)} submitted as Pending verification.`, 'info');
-        return;
-      }
-      toast(
-        bonusInr > 0
-          ? `Verified! Added ₹${amountInr.toFixed(2)} + ₹${bonusInr.toFixed(2)} bonus via ${method}.`
-          : `Verified! Added ₹${amountInr.toFixed(2)} via ${method}.`
-      );
-    },
-    [toast]
-  );
-
-  const regenerateApiKey = useCallback(() => {
-    const newKey = clampStr(generateApiKey().replace(/^lvs_/, 'psm_'), 128);
-    setState((prev) => ({
-      ...prev,
-      user: prev.user ? { ...prev.user, apiKey: newKey } : null,
-    }));
+  const regenerateApiKey = useCallback(async () => {
+    const newKey = clampStr(generateApiKey(), 128);
+    setProfileUser((prev) => (prev ? { ...prev, apiKey: newKey } : null));
     const fbUser = auth.currentUser;
-    if (fbUser && fbUser.emailVerified && state.user?.authProvider === 'google') {
+    if (fbUser && fbUser.emailVerified) {
       const path = `users/${fbUser.uid}`;
       void updateDoc(doc(db, 'users', fbUser.uid), {
         apiKey: newKey,
@@ -717,98 +724,127 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         try {
           handleFirestoreError(err, OperationType.UPDATE, path);
         } catch {
-          // Already logged structured error above
+          // Already logged
         }
       });
+      await syncApiKeyToServer(fbUser, newKey);
     }
-    toast('New REST API v2 key generated.');
-  }, [state.user?.authProvider, toast]);
+    toast('New REST API v2 key generated & synced.');
+  }, [syncApiKeyToServer, toast]);
 
   const createTicket = useCallback(
-    (subject: string, category: SupportTicket['category'], orderId: string, message: string) => {
-      const ticket: SupportTicket = {
-        id: (state.tickets[0]?.id ?? 1000) + 1,
-        subject: subject.trim(),
-        category,
-        orderId: orderId.trim() || undefined,
-        status: 'Open',
-        updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
-        messages: [
-          {
-            sender: 'user',
-            text: message.trim(),
-            time: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    async (
+      subject: string,
+      category: SupportTicket['category'],
+      orderId: string,
+      message: string
+    ): Promise<{ ok: boolean; ticketId?: number; error?: string }> => {
+      const fbUser = auth.currentUser;
+      if (!fbUser || !fbUser.emailVerified) {
+        return { ok: false, error: 'Please sign in with Google to open a ticket.' };
+      }
+      try {
+        const idToken = await fbUser.getIdToken();
+        const res = await fetch('/api/tickets', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
           },
-        ],
-      };
-      setState((prev) => ({ ...prev, tickets: [ticket, ...prev.tickets] }));
-      toast(`Support ticket #${ticket.id} created.`);
+          body: JSON.stringify({
+            action: 'create',
+            subject: subject.trim(),
+            category,
+            orderId: orderId.trim(),
+            message: message.trim(),
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { ticket?: SupportTicket; error?: string };
+        if (!res.ok || !data.ticket) {
+          toast(data.error || 'Unable to create ticket.', 'error');
+          return { ok: false, error: data.error };
+        }
+        setTickets((prev) => [data.ticket!, ...prev]);
+        toast(`Support ticket #${data.ticket.id} created.`);
+        return { ok: true, ticketId: data.ticket.id };
+      } catch {
+        toast('Network error while creating ticket.', 'error');
+        return { ok: false, error: 'Network error' };
+      }
     },
-    [state.tickets, toast]
+    [toast]
   );
 
   const replyTicket = useCallback(
-    (ticketId: number, text: string) => {
-      const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
-      setState((prev) => ({
-        ...prev,
-        tickets: prev.tickets.map((t) =>
-          t.id === ticketId
-            ? {
-                ...t,
-                status: 'Open',
-                updatedAt: now,
-                messages: [...t.messages, { sender: 'user', text: text.trim(), time: now }],
-              }
-            : t
-        ),
-      }));
-      toast('Reply posted to ticket.', 'info');
+    async (ticketId: number, text: string): Promise<{ ok: boolean; error?: string }> => {
+      const fbUser = auth.currentUser;
+      if (!fbUser || !fbUser.emailVerified) {
+        return { ok: false, error: 'Authentication required.' };
+      }
+      try {
+        const idToken = await fbUser.getIdToken();
+        const res = await fetch('/api/tickets', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ action: 'reply', ticketId, text: text.trim() }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { ticket?: SupportTicket; error?: string };
+        if (!res.ok || !data.ticket) {
+          toast(data.error || 'Unable to send reply.', 'error');
+          return { ok: false, error: data.error };
+        }
+        setTickets((prev) => prev.map((t) => (t.id === ticketId ? data.ticket! : t)));
+        toast('Reply posted to ticket.', 'info');
+        return { ok: true };
+      } catch {
+        toast('Network error while posting reply.', 'error');
+        return { ok: false, error: 'Network error' };
+      }
     },
     [toast]
   );
 
   const orderChildPanel = useCallback(
-    (domain: string, currency: CurrencyCode, adminUsername: string) => {
-      const monthlyPriceInr = 2100;
-      if (!state.user) {
+    async (
+      domain: string,
+      storefrontCurrency: CurrencyCode,
+      adminUsername: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const fbUser = auth.currentUser;
+      if (!fbUser || !fbUser.emailVerified || !profileUser) {
         setLoginModalOpen(true);
-        return { ok: false, error: 'Please sign in first.' };
+        return { ok: false, error: 'Please sign in with Google first.' };
       }
-      const randBytes = new Uint8Array(2);
-      globalThis.crypto.getRandomValues(randBytes);
-      const shortHex = Array.from(randBytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-      let insufficient = false;
-      const panel: ChildPanelOrder = {
-        id: `CP-${shortHex}`,
-        domain: domain.trim().toLowerCase().slice(0, 253),
-        currency,
-        adminUsername: adminUsername.trim().slice(0, 64),
-        monthlyPriceInr,
-        status: 'Deploying',
-        createdAt: new Date().toISOString().slice(0, 10),
-      };
-      setState((prev) => {
-        if (!prev.user || prev.user.balanceInr < monthlyPriceInr) {
-          insufficient = true;
-          return prev;
-        }
-        return {
-          ...prev,
-          childPanels: [panel, ...prev.childPanels],
-          user: {
-            ...prev.user,
-            balanceInr: Math.round((prev.user.balanceInr - monthlyPriceInr) * 100) / 100,
+      try {
+        const idToken = await fbUser.getIdToken();
+        const res = await fetch('/api/child-panels', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
           },
-        };
-      });
-      if (insufficient) {
-        return { ok: false, error: 'Insufficient balance. Please add funds first.' };
+          body: JSON.stringify({
+            domain: domain.trim().toLowerCase(),
+            currency: storefrontCurrency,
+            adminUsername: adminUsername.trim(),
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { panel?: ChildPanelOrder; error?: string };
+        if (!res.ok || !data.panel) {
+          return { ok: false, error: data.error || 'Could not deploy child panel.' };
+        }
+        setChildPanels((prev) => [data.panel!, ...prev]);
+        void refreshServerWallet();
+        toast(`Child Panel ${data.panel.domain} queued for deployment.`);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Network error while ordering child panel.' };
       }
-      toast(`Child Panel ${panel.domain} queued for deployment.`);
-      return { ok: true };
     },
-    [state.user, toast]
+    [profileUser, refreshServerWallet, toast]
   );
 
   const pathname = useMemo(() => normalizePath(locationUrl), [locationUrl]);
@@ -848,41 +884,41 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     document.title = TITLES[pathname] || (pathname.startsWith('/blog/') ? 'Guide | PulseSMM Blog' : TITLES['/']);
   }, [pathname]);
 
+  // Authoritative server wallet ALWAYS controls balanceInr, spentMonthInr, and totalOrders
   const effectiveUser = useMemo(() => {
-    if (!state.user) return null;
-    if (serverWallet && serverWallet.durable && state.user.authProvider === 'google' && state.user.uid === serverWallet.uid) {
+    if (!profileUser) return null;
+    if (serverWallet && profileUser.uid === serverWallet.uid) {
       return {
-        ...state.user,
+        ...profileUser,
         balanceInr: serverWallet.balanceInr,
+        spentMonthInr: serverWallet.spentInr,
+        totalOrders: serverWallet.totalOrders,
       };
     }
-    return state.user;
-  }, [state.user, serverWallet]);
+    return profileUser;
+  }, [profileUser, serverWallet]);
 
   const value: PanelContextValue = {
     pathname,
     searchParams,
     navigate,
-    currency: state.currency,
+    currency,
     setCurrency,
     user: effectiveUser,
     authReady,
     authLoading,
-    orders: state.orders,
-    deposits: state.deposits,
-    tickets: state.tickets,
-    childPanels: state.childPanels,
+    walletLoading,
+    orders,
+    tickets,
+    childPanels,
     loginModalOpen,
     setLoginModalOpen,
     loginWithGoogle,
-    loginWithCredentials,
-    registerUser,
     logout,
     placeOrder,
     placeMassOrders,
     requestRefill,
     cancelOrder,
-    addDeposit,
     regenerateApiKey,
     createTicket,
     replyTicket,

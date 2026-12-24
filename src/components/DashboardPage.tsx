@@ -6,6 +6,7 @@ import {
   KeyRound,
   Layers,
   ListOrdered,
+  Loader2,
   LogOut,
   MessageSquare,
   PlusCircle,
@@ -28,6 +29,7 @@ import {
 import { safeHttpsUrl } from '../utils/paymentLogic';
 
 type DashTab = 'new' | 'mass' | 'orders' | 'funds' | 'tickets' | 'child' | 'account';
+const VALID_TABS = new Set<DashTab>(['new', 'mass', 'orders', 'funds', 'tickets', 'child', 'account']);
 
 const DASHBOARD_COOLDOWN_KEYS = [
   'api_key_regenerate',
@@ -53,15 +55,17 @@ const ORDER_STATUS_TABS: ('All' | OrderStatus)[] = [
 export const DashboardPage: React.FC = () => {
   const {
     user,
+    authReady,
     currency,
     setCurrency,
     orders,
     tickets,
     childPanels,
     searchParams,
-    setLoginModalOpen,
     loginWithGoogle,
     authLoading,
+    walletLoading,
+    serverWallet,
     navigate,
     logout,
     placeOrder,
@@ -76,8 +80,14 @@ export const DashboardPage: React.FC = () => {
   } = usePanel();
   const [googleError, setGoogleError] = useState('');
 
-  const initialTab = (searchParams.get('tab') as DashTab) || 'new';
+  const rawTabParam = searchParams.get('tab') as DashTab | null;
+  const initialTab: DashTab = rawTabParam && VALID_TABS.has(rawTabParam) ? rawTabParam : 'new';
   const [tab, setTab] = useState<DashTab>(initialTab);
+
+  const selectTab = (nextTab: DashTab) => {
+    setTab(nextTab);
+    navigate(`/dashboard?tab=${nextTab}`, { scrollToTop: false });
+  };
 
   // New Order State
   const initialServiceId = Number(searchParams.get('service')) || 1012;
@@ -92,14 +102,17 @@ export const DashboardPage: React.FC = () => {
   const [runs, setRuns] = useState(5);
   const [intervalMin, setIntervalMin] = useState(60);
   const [orderError, setOrderError] = useState('');
+  const [submittingOrder, setSubmittingOrder] = useState(false);
 
   // Mass Order State
   const [massText, setMassText] = useState('');
+  const [submittingMass, setSubmittingMass] = useState(false);
   const massParsed = useMemo(() => parseMassOrderLines(massText, SMM_SERVICES), [massText]);
 
-  // Orders Filter
+  // Orders Filter & Loading
   const [statusFilter, setStatusFilter] = useState<'All' | OrderStatus>('All');
   const [orderSearch, setOrderSearch] = useState('');
+  const [actingOrderId, setActingOrderId] = useState<number | null>(null);
 
   // Tickets
   const [tSubject, setTSubject] = useState('');
@@ -108,12 +121,16 @@ export const DashboardPage: React.FC = () => {
   const [tMessage, setTMessage] = useState('');
   const [activeTicketId, setActiveTicketId] = useState<number>(tickets[0]?.id ?? 0);
   const [replyText, setReplyText] = useState('');
+  const [submittingTicket, setSubmittingTicket] = useState(false);
+  const [submittingReply, setSubmittingReply] = useState(false);
 
   // Child Panel
   const [cpDomain, setCpDomain] = useState('');
   const [cpCurrency, setCpCurrency] = useState<CurrencyCode>('INR');
   const [cpAdmin, setCpAdmin] = useState('');
   const [cpError, setCpError] = useState('');
+  const [submittingChild, setSubmittingChild] = useState(false);
+
   const [apiKeyCopied, setApiKeyCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const { getRemaining, consume } = useActionCooldowns(DASHBOARD_COOLDOWN_KEYS);
@@ -128,7 +145,7 @@ export const DashboardPage: React.FC = () => {
 
   useEffect(() => {
     const t = searchParams.get('tab') as DashTab | null;
-    if (t) setTab(t);
+    if (t && VALID_TABS.has(t)) setTab(t);
     const sid = Number(searchParams.get('service'));
     if (sid && SMM_SERVICES.some((s) => s.id === sid)) {
       setServiceId(sid);
@@ -144,6 +161,17 @@ export const DashboardPage: React.FC = () => {
   const replyCooldown = getRemaining('ticket_reply');
   const childCooldown = getRemaining('child_panel');
   const apiKeyCooldown = getRemaining('api_key_regenerate');
+
+  if (!authReady) {
+    return (
+      <div className="max-w-xl mx-auto px-4 sm:px-6 py-24 text-center">
+        <div className="rounded-3xl border border-slate-200 bg-white p-10 space-y-3">
+          <Loader2 className="h-8 w-8 text-violet-600 animate-spin mx-auto" aria-hidden="true" />
+          <div className="text-sm font-bold text-slate-800">Restoring your verified session &amp; wallet...</div>
+        </div>
+      </div>
+    );
+  }
 
   if (!user) {
     const handleGoogleSignIn = async () => {
@@ -167,7 +195,7 @@ export const DashboardPage: React.FC = () => {
           </span>
           <h1 className="text-2xl font-extrabold text-slate-900">Sign in to access your dashboard</h1>
           <p className="text-sm text-slate-600">
-            Sign in to view live service pricing, enter links and quantities, place orders, and manage your wallet.
+            Sign in with Google to view your permanent wallet balance, place orders, and manage deposits securely.
           </p>
           {googleError && (
             <div className="rounded-lg bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700 text-left">
@@ -181,22 +209,13 @@ export const DashboardPage: React.FC = () => {
               cooldownSeconds={authGoogleCooldown}
               onClick={handleGoogleSignIn}
             />
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-              <button
-                type="button"
-                onClick={() => setLoginModalOpen(true)}
-                className="flex-1 px-5 py-2.5 rounded-xl bg-violet-600 text-white text-sm font-bold hover:bg-violet-700 cursor-pointer whitespace-nowrap"
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('/signup')}
-                className="flex-1 px-5 py-2.5 rounded-xl border border-slate-200 text-slate-800 text-sm font-bold hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-              >
-                Create Account
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/signup')}
+              className="w-full px-5 py-2.5 rounded-xl border border-slate-200 text-slate-800 text-sm font-bold hover:bg-slate-50 cursor-pointer"
+            >
+              Create Account
+            </button>
           </div>
         </div>
       </div>
@@ -205,7 +224,7 @@ export const DashboardPage: React.FC = () => {
 
   const orderCharge = calculateOrderCharge(selectedService.ratePer1kInr, orderQty, isDrip ? runs : 1);
 
-  const handlePlaceOrder = (e: React.FormEvent) => {
+  const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     const validation = validateNewOrder(selectedService, orderLink, orderQty, user.balanceInr, isDrip, runs);
     if (!validation.valid) {
@@ -217,24 +236,29 @@ export const DashboardPage: React.FC = () => {
       setOrderError(check.message || 'Please wait before placing another order.');
       return;
     }
-    const res = placeOrder({
-      service: selectedService,
-      link: orderLink,
-      quantity: orderQty,
-      isDripFeed: isDrip,
-      runs,
-      intervalMinutes: intervalMin,
-    });
-    if (!res.ok) {
-      setOrderError(res.error || 'Unable to place order.');
-      return;
+    setSubmittingOrder(true);
+    try {
+      const res = await placeOrder({
+        service: selectedService,
+        link: orderLink,
+        quantity: orderQty,
+        isDripFeed: isDrip,
+        runs,
+        intervalMinutes: intervalMin,
+      });
+      if (!res.ok) {
+        setOrderError(res.error || 'Unable to place order.');
+        return;
+      }
+      setOrderError('');
+      setOrderLink('');
+      selectTab('orders');
+    } finally {
+      setSubmittingOrder(false);
     }
-    setOrderError('');
-    setOrderLink('');
-    setTab('orders');
   };
 
-  const handleMassSubmit = () => {
+  const handleMassSubmit = async () => {
     const validLines = massParsed.lines.filter((l) => !l.error);
     if (validLines.length === 0) {
       toast('Fix malformed lines before submitting.', 'error');
@@ -255,13 +279,18 @@ export const DashboardPage: React.FC = () => {
       toast(check.message || 'Please wait before placing another mass batch.', 'error');
       return;
     }
-    const res = placeMassOrders(items);
-    if (!res.ok) {
-      toast(res.error || 'Insufficient balance for mass order batch.', 'error');
-      return;
+    setSubmittingMass(true);
+    try {
+      const res = await placeMassOrders(items);
+      if (!res.ok) {
+        toast(res.error || 'Insufficient balance for mass order batch.', 'error');
+        return;
+      }
+      setMassText('');
+      selectTab('orders');
+    } finally {
+      setSubmittingMass(false);
     }
-    setMassText('');
-    setTab('orders');
   };
 
   const visibleOrders = orders.filter((o) => {
@@ -273,7 +302,7 @@ export const DashboardPage: React.FC = () => {
     return true;
   });
 
-  const handleCreateTicket = (e: React.FormEvent) => {
+  const handleCreateTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!tSubject.trim() || !tMessage.trim()) {
       toast('Please fill both subject and message.', 'error');
@@ -284,13 +313,21 @@ export const DashboardPage: React.FC = () => {
       toast(check.message || 'Please wait before creating another ticket.', 'error');
       return;
     }
-    createTicket(tSubject, tCategory, tOrderId, tMessage);
-    setTSubject('');
-    setTOrderId('');
-    setTMessage('');
+    setSubmittingTicket(true);
+    try {
+      const res = await createTicket(tSubject, tCategory, tOrderId, tMessage);
+      if (res.ok) {
+        setTSubject('');
+        setTOrderId('');
+        setTMessage('');
+        if (res.ticketId) setActiveTicketId(res.ticketId);
+      }
+    } finally {
+      setSubmittingTicket(false);
+    }
   };
 
-  const handleOrderChildPanel = (e: React.FormEvent) => {
+  const handleOrderChildPanel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(cpDomain.trim())) {
       setCpError('Enter a valid domain name (e.g. mysmmpanel.com).');
@@ -305,43 +342,63 @@ export const DashboardPage: React.FC = () => {
       setCpError(check.message || 'Please wait before deploying another child panel.');
       return;
     }
-    const res = orderChildPanel(cpDomain, cpCurrency, cpAdmin);
-    if (!res.ok) {
-      setCpError(res.error || 'Could not order child panel.');
-      return;
+    setSubmittingChild(true);
+    try {
+      const res = await orderChildPanel(cpDomain, cpCurrency, cpAdmin);
+      if (!res.ok) {
+        setCpError(res.error || 'Could not order child panel.');
+        return;
+      }
+      setCpError('');
+      setCpDomain('');
+      setCpAdmin('');
+    } finally {
+      setSubmittingChild(false);
     }
-    setCpError('');
-    setCpDomain('');
-    setCpAdmin('');
   };
 
-  const handleRefillClick = (orderId: number) => {
+  const handleRefillClick = async (orderId: number) => {
     const check = consume('order_refill');
     if (!check.allowed) {
       toast(check.message || 'Please wait before requesting another refill.', 'error');
       return;
     }
-    requestRefill(orderId);
+    setActingOrderId(orderId);
+    try {
+      await requestRefill(orderId);
+    } finally {
+      setActingOrderId(null);
+    }
   };
 
-  const handleCancelClick = (orderId: number) => {
+  const handleCancelClick = async (orderId: number) => {
     const check = consume('order_cancel');
     if (!check.allowed) {
       toast(check.message || 'Please wait before cancelling another order.', 'error');
       return;
     }
-    cancelOrder(orderId);
+    setActingOrderId(orderId);
+    try {
+      await cancelOrder(orderId);
+    } finally {
+      setActingOrderId(null);
+    }
   };
 
-  const handleReplyTicket = (ticketId: number) => {
+  const handleReplyTicket = async (ticketId: number) => {
     if (!replyText.trim()) return;
     const check = consume('ticket_reply');
     if (!check.allowed) {
       toast(check.message || 'Please wait before sending another reply.', 'error');
       return;
     }
-    replyTicket(ticketId, replyText);
-    setReplyText('');
+    setSubmittingReply(true);
+    try {
+      const res = await replyTicket(ticketId, replyText);
+      if (res.ok) setReplyText('');
+    } finally {
+      setSubmittingReply(false);
+    }
   };
 
   const handleCopyApiKey = () => {
@@ -352,13 +409,13 @@ export const DashboardPage: React.FC = () => {
     toast('API key copied to clipboard.', 'info');
   };
 
-  const handleRegenerateApiKey = () => {
+  const handleRegenerateApiKey = async () => {
     const check = consume('api_key_regenerate');
     if (!check.allowed) {
       toast(check.message || 'Please wait before regenerating your API key again.', 'error');
       return;
     }
-    regenerateApiKey();
+    await regenerateApiKey();
   };
 
   const activeTicket = tickets.find((t) => t.id === activeTicketId) ?? tickets[0];
@@ -368,13 +425,16 @@ export const DashboardPage: React.FC = () => {
       {/* Top KPI Summary Bar */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="anim-card-lift rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="text-xs font-semibold text-slate-500">Wallet Balance</div>
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+            <span>Wallet Balance</span>
+            {walletLoading && !serverWallet && <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-600" />}
+          </div>
           <div data-testid="dash-balance" className="text-2xl font-extrabold text-violet-700 font-mono tabular-nums mt-1">
-            {formatCurrency(user.balanceInr, currency)}
+            {walletLoading && !serverWallet ? 'Loading…' : formatCurrency(user.balanceInr, currency)}
           </div>
           <button
             type="button"
-            onClick={() => setTab('funds')}
+            onClick={() => selectTab('funds')}
             className="text-xs font-bold text-violet-700 hover:underline mt-1 cursor-pointer"
           >
             + Add Funds (0% Fee)
@@ -383,7 +443,7 @@ export const DashboardPage: React.FC = () => {
         <div className="anim-card-lift rounded-2xl border border-slate-200 bg-white p-5">
           <div className="text-xs font-semibold text-slate-500">Total Spent</div>
           <div className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums mt-1">
-            {formatCurrency(user.spentMonthInr, currency, 0)}
+            {formatCurrency(user.spentMonthInr, currency, 2)}
           </div>
           <div className="text-xs text-slate-500 mt-1">Tier: {user.tier}</div>
         </div>
@@ -392,7 +452,7 @@ export const DashboardPage: React.FC = () => {
           <div data-testid="dash-total-orders" className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums mt-1">
             {user.totalOrders.toLocaleString()}
           </div>
-          <div className="text-xs text-slate-500 mt-1">{orders.length} recent records shown</div>
+          <div className="text-xs text-slate-500 mt-1">{orders.length} records loaded</div>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -405,9 +465,7 @@ export const DashboardPage: React.FC = () => {
               />
             )}
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-500">
-                {user.authProvider === 'google' ? 'Signed in with Google' : 'Signed in as'}
-              </div>
+              <div className="text-xs font-semibold text-slate-500">Signed in with Google</div>
               <div className="text-base font-extrabold text-slate-900 truncate mt-0.5">{user.username}</div>
               <select
                 value={currency}
@@ -454,7 +512,7 @@ export const DashboardPage: React.FC = () => {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => selectTab(item.id)}
                 className={`anim-press w-full px-4 py-2.5 rounded-xl flex items-center gap-3 text-sm font-bold cursor-pointer ${
                   active
                     ? 'bg-violet-600 text-white'
@@ -474,7 +532,7 @@ export const DashboardPage: React.FC = () => {
           {/* NEW ORDER */}
           {tab === 'new' && (
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-              <form onSubmit={handlePlaceOrder} className="xl:col-span-8 space-y-4">
+              <form onSubmit={(e) => void handlePlaceOrder(e)} className="xl:col-span-8 space-y-4">
                 <div>
                   <h2 className="text-xl font-extrabold text-slate-900">Place New Wholesale Order</h2>
                   <p className="text-xs text-slate-500 mt-0.5">Instant automated dispatch via direct provider nodes.</p>
@@ -589,10 +647,15 @@ export const DashboardPage: React.FC = () => {
 
                 <button
                   type="submit"
-                  disabled={orderCooldown > 0}
-                  className="anim-press w-full py-3 rounded-xl bg-violet-600 text-white text-sm font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
+                  disabled={submittingOrder || orderCooldown > 0}
+                  className="anim-press w-full py-3 rounded-xl bg-violet-600 text-white text-sm font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums inline-flex items-center justify-center gap-2"
                 >
-                  {formatCooldownLabel(`Submit Order (${formatCurrency(orderCharge, currency)})`, orderCooldown)}
+                  {submittingOrder && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>
+                    {submittingOrder
+                      ? 'Submitting Order...'
+                      : formatCooldownLabel(`Submit Order (${formatCurrency(orderCharge, currency)})`, orderCooldown)}
+                  </span>
                 </button>
                 {orderCooldown > 0 && (
                   <p className="text-[11px] text-amber-700 text-center tabular-nums">
@@ -654,11 +717,13 @@ export const DashboardPage: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  disabled={massCooldown > 0}
-                  onClick={handleMassSubmit}
+                  disabled={submittingMass || massCooldown > 0}
+                  onClick={() => void handleMassSubmit()}
                   className="anim-press px-5 py-2.5 rounded-lg bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
                 >
-                  {formatCooldownLabel(`Place ${massParsed.validCount} Valid Orders`, massCooldown)}
+                  {submittingMass
+                    ? 'Submitting Batch...'
+                    : formatCooldownLabel(`Place ${massParsed.validCount} Valid Orders`, massCooldown)}
                 </button>
               </div>
               {massCooldown > 0 && (
@@ -769,8 +834,8 @@ export const DashboardPage: React.FC = () => {
                           {o.refillAllowed && !o.refillRequested && (o.status === 'Completed' || o.status === 'Partial') && (
                             <button
                               type="button"
-                              disabled={refillCooldown > 0}
-                              onClick={() => handleRefillClick(o.id)}
+                              disabled={actingOrderId === o.id || refillCooldown > 0}
+                              onClick={() => void handleRefillClick(o.id)}
                               className="anim-press px-2.5 py-1 rounded bg-emerald-50 text-emerald-700 font-bold hover:bg-emerald-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed tabular-nums"
                             >
                               {formatCooldownLabel('Refill', refillCooldown)}
@@ -779,11 +844,11 @@ export const DashboardPage: React.FC = () => {
                           {o.cancelAllowed && (o.status === 'Pending' || o.status === 'In Progress') && (
                             <button
                               type="button"
-                              disabled={cancelCooldown > 0}
-                              onClick={() => handleCancelClick(o.id)}
+                              disabled={actingOrderId === o.id || cancelCooldown > 0}
+                              onClick={() => void handleCancelClick(o.id)}
                               className="anim-press px-2.5 py-1 rounded bg-red-50 text-red-700 font-bold hover:bg-red-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed tabular-nums"
                             >
-                              {formatCooldownLabel('Cancel', cancelCooldown)}
+                              {actingOrderId === o.id ? 'Cancelling...' : formatCooldownLabel('Cancel', cancelCooldown)}
                             </button>
                           )}
                         </td>
@@ -804,7 +869,7 @@ export const DashboardPage: React.FC = () => {
           {/* SUPPORT TICKETS */}
           {tab === 'tickets' && (
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-              <form onSubmit={handleCreateTicket} className="xl:col-span-5 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-5">
+              <form onSubmit={(e) => void handleCreateTicket(e)} className="xl:col-span-5 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-5">
                 <h2 className="text-base font-extrabold text-slate-900">Open New Ticket</h2>
                 <input
                   type="text"
@@ -844,10 +909,10 @@ export const DashboardPage: React.FC = () => {
                 />
                 <button
                   type="submit"
-                  disabled={ticketCooldown > 0}
+                  disabled={submittingTicket || ticketCooldown > 0}
                   className="anim-press w-full py-2.5 rounded-lg bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
                 >
-                  {formatCooldownLabel('Submit Ticket', ticketCooldown)}
+                  {submittingTicket ? 'Submitting...' : formatCooldownLabel('Submit Ticket', ticketCooldown)}
                 </button>
                 {ticketCooldown > 0 && (
                   <p className="text-[11px] text-amber-700 text-center tabular-nums">
@@ -872,7 +937,7 @@ export const DashboardPage: React.FC = () => {
                   ))}
                 </div>
 
-                {activeTicket && (
+                {activeTicket ? (
                   <div className="rounded-xl border border-slate-200 p-5 space-y-4">
                     <div>
                       <div className="text-xs font-semibold text-violet-700">
@@ -905,13 +970,17 @@ export const DashboardPage: React.FC = () => {
                       />
                       <button
                         type="button"
-                        disabled={replyCooldown > 0}
-                        onClick={() => handleReplyTicket(activeTicket.id)}
+                        disabled={submittingReply || replyCooldown > 0}
+                        onClick={() => void handleReplyTicket(activeTicket.id)}
                         className="anim-press px-4 py-2 rounded-lg bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums whitespace-nowrap"
                       >
-                        {formatCooldownLabel('Send', replyCooldown)}
+                        {submittingReply ? 'Sending...' : formatCooldownLabel('Send', replyCooldown)}
                       </button>
                     </div>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-slate-200 p-8 text-center text-xs text-slate-500">
+                    No support tickets yet. Use the form on the left if you need assistance with any deposit or order.
                   </div>
                 )}
               </div>
@@ -927,7 +996,7 @@ export const DashboardPage: React.FC = () => {
                   Run your own independent SMM reseller storefront synced automatically to PulseSMM API nodes.
                 </p>
               </div>
-              <form onSubmit={handleOrderChildPanel} className="grid grid-cols-1 md:grid-cols-3 gap-4 rounded-xl border border-slate-200 bg-slate-50 p-5">
+              <form onSubmit={(e) => void handleOrderChildPanel(e)} className="grid grid-cols-1 md:grid-cols-3 gap-4 rounded-xl border border-slate-200 bg-slate-50 p-5">
                 {cpError && (
                   <div className="md:col-span-3 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs font-semibold text-red-700">
                     {cpError}
@@ -972,10 +1041,12 @@ export const DashboardPage: React.FC = () => {
                 <div className="md:col-span-3 flex flex-col items-end gap-1.5">
                   <button
                     type="submit"
-                    disabled={childCooldown > 0}
+                    disabled={submittingChild || childCooldown > 0}
                     className="anim-press px-5 py-2.5 rounded-lg bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
                   >
-                    {formatCooldownLabel('Deploy Child Panel (₹2,100/mo)', childCooldown)}
+                    {submittingChild
+                      ? 'Deploying...'
+                      : formatCooldownLabel('Deploy Child Panel (₹2,100/mo)', childCooldown)}
                   </button>
                   {childCooldown > 0 && (
                     <p className="text-[11px] text-amber-700 tabular-nums">
@@ -1029,7 +1100,7 @@ export const DashboardPage: React.FC = () => {
                   <button
                     type="button"
                     disabled={apiKeyCooldown > 0}
-                    onClick={handleRegenerateApiKey}
+                    onClick={() => void handleRegenerateApiKey()}
                     className="anim-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-violet-600 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
@@ -1054,7 +1125,7 @@ export const DashboardPage: React.FC = () => {
                 </div>
                 <div className="rounded-xl border border-slate-200 p-4">
                   <div className="text-xs text-slate-500">WhatsApp</div>
-                  <div className="font-bold text-slate-900 font-mono mt-0.5">{user.whatsapp}</div>
+                  <div className="font-bold text-slate-900 font-mono mt-0.5">{user.whatsapp || 'Not added'}</div>
                 </div>
                 <div className="rounded-xl border border-slate-200 p-4">
                   <div className="text-xs text-slate-500">Reseller Tier</div>

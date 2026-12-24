@@ -13,8 +13,6 @@ export type ActionRateLimitKey =
   | 'auth_login'
   | 'auth_signup'
   | 'contact_submit'
-  | 'manual_deposit'
-  | 'direct_upi_utr'
   | 'qr_create'
   | 'qr_verify_manual';
 
@@ -37,8 +35,6 @@ export const ACTION_RATE_LIMITS: Record<ActionRateLimitKey, ActionRateLimitRule>
   auth_login: { maxRequests: 6, windowMs: 60_000, label: 'Sign-in' },
   auth_signup: { maxRequests: 6, windowMs: 60_000, label: 'Account registration' },
   contact_submit: { maxRequests: 3, windowMs: 300_000, label: 'Contact form' },
-  manual_deposit: { maxRequests: 3, windowMs: 300_000, label: 'Manual deposit' },
-  direct_upi_utr: { maxRequests: 3, windowMs: 300_000, label: 'UTR submission' },
   qr_create: { maxRequests: 6, windowMs: 60_000, label: 'QR code generation' },
   qr_verify_manual: { maxRequests: 6, windowMs: 60_000, label: 'Payment status check' },
 };
