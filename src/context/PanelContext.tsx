@@ -198,6 +198,36 @@ export interface ToastItem {
   tone: 'success' | 'error' | 'info';
 }
 
+export interface ServerWalletLedgerItem {
+  transactionId: string;
+  provider: 'famgateway';
+  sessionId: string;
+  gatewayOrderId: string;
+  transactionReference: string;
+  verifiedAmountPaise: number;
+  bonusPaise: number;
+  totalCreditPaise: number;
+  currency: 'INR';
+  source: 'webhook' | 'poll';
+  status: 'completed';
+  verifiedAt: string;
+}
+
+export interface ServerWalletSummary {
+  uid: string;
+  currency: 'INR';
+  balancePaise: number;
+  balanceInr: number;
+  ledgerCount: number;
+  ledger: ServerWalletLedgerItem[];
+  persistenceMode:
+    | 'neon_postgresql'
+    | 'ephemeral_starter_tier_not_durable'
+    | 'firestore_admin_transactions';
+  durable: boolean;
+  notice: string;
+}
+
 interface PanelContextValue {
   pathname: string;
   searchParams: URLSearchParams;
@@ -240,6 +270,8 @@ interface PanelContextValue {
   createTicket: (subject: string, category: SupportTicket['category'], orderId: string, message: string) => void;
   replyTicket: (ticketId: number, text: string) => void;
   orderChildPanel: (domain: string, currency: CurrencyCode, adminUsername: string) => { ok: boolean; error?: string };
+  serverWallet: ServerWalletSummary | null;
+  refreshServerWallet: () => Promise<void>;
   toast: (message: string, tone?: ToastItem['tone']) => void;
   toasts: ToastItem[];
 }
@@ -255,6 +287,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [serverWallet, setServerWallet] = useState<ServerWalletSummary | null>(null);
 
   useEffect(() => {
     try {
@@ -271,30 +304,14 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const account = await syncGoogleUserProfile(fbUser);
           setState((prev) => ({
             ...prev,
-            user:
-              prev.user && prev.user.uid === account.uid
-                ? {
-                    ...account,
-                    balanceInr: Math.max(account.balanceInr, prev.user.balanceInr),
-                    spentMonthInr: Math.max(account.spentMonthInr, prev.user.spentMonthInr),
-                    totalOrders: Math.max(account.totalOrders, prev.user.totalOrders),
-                  }
-                : account,
+            user: account,
           }));
         } catch (err) {
           console.error('Failed to sync Google profile:', err);
           const fallback = buildGoogleProfileDefaults(fbUser);
           setState((prev) => ({
             ...prev,
-            user:
-              prev.user && prev.user.uid === fallback.uid
-                ? {
-                    ...fallback,
-                    balanceInr: Math.max(fallback.balanceInr, prev.user.balanceInr),
-                    spentMonthInr: Math.max(fallback.spentMonthInr, prev.user.spentMonthInr),
-                    totalOrders: Math.max(fallback.totalOrders, prev.user.totalOrders),
-                  }
-                : fallback,
+            user: fallback,
           }));
         }
       } else {
@@ -330,6 +347,35 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }, 3600);
   }, []);
 
+  const refreshServerWallet = useCallback(async () => {
+    const fbUser = auth.currentUser;
+    if (!fbUser || !fbUser.emailVerified) {
+      setServerWallet(null);
+      return;
+    }
+    try {
+      const idToken = await fbUser.getIdToken();
+      const res = await fetch('/api/wallet/summary', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as ServerWalletSummary;
+      if (data && typeof data.balanceInr === 'number' && Array.isArray(data.ledger)) {
+        setServerWallet(data);
+      }
+    } catch {
+      // Non-fatal; preview/offline environments keep existing state
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authReady && state.user?.authProvider === 'google') {
+      void refreshServerWallet();
+    } else if (authReady && !state.user) {
+      setServerWallet(null);
+    }
+  }, [authReady, state.user?.uid, state.user?.authProvider, refreshServerWallet]);
+
   const navigate = useCallback((to: string) => {
     if (to.startsWith('http://') || to.startsWith('https://') || to.startsWith('mailto:') || to.startsWith('tel:')) {
       return;
@@ -359,15 +405,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       setState((prev) => ({
         ...prev,
-        user:
-          prev.user && prev.user.uid === account.uid
-            ? {
-                ...account,
-                balanceInr: Math.max(account.balanceInr, prev.user.balanceInr),
-                spentMonthInr: Math.max(account.spentMonthInr, prev.user.spentMonthInr),
-                totalOrders: Math.max(account.totalOrders, prev.user.totalOrders),
-              }
-            : account,
+        user: account,
       }));
       setLoginModalOpen(false);
       toast(`Signed in as ${account.email || account.username}.`);
@@ -430,6 +468,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const logout = useCallback(() => {
+    setServerWallet(null);
     setState((prev) => ({ ...prev, user: null }));
     if (auth.currentUser) {
       void signOut(auth).catch((err) => {
@@ -809,13 +848,24 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     document.title = TITLES[pathname] || (pathname.startsWith('/blog/') ? 'Guide | PulseSMM Blog' : TITLES['/']);
   }, [pathname]);
 
+  const effectiveUser = useMemo(() => {
+    if (!state.user) return null;
+    if (serverWallet && serverWallet.durable && state.user.authProvider === 'google' && state.user.uid === serverWallet.uid) {
+      return {
+        ...state.user,
+        balanceInr: serverWallet.balanceInr,
+      };
+    }
+    return state.user;
+  }, [state.user, serverWallet]);
+
   const value: PanelContextValue = {
     pathname,
     searchParams,
     navigate,
     currency: state.currency,
     setCurrency,
-    user: state.user,
+    user: effectiveUser,
     authReady,
     authLoading,
     orders: state.orders,
@@ -837,6 +887,8 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     createTicket,
     replyTicket,
     orderChildPanel,
+    serverWallet,
+    refreshServerWallet,
     toast,
     toasts,
   };

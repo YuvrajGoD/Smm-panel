@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, Lock, User, X } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
+import { formatCooldownLabel, useActionCooldowns } from '../hooks/useActionCooldown';
 import { GoogleSignInButton } from './GoogleSignInButton';
+
+const LOGIN_COOLDOWN_KEYS = ['auth_google', 'auth_login'] as const;
 
 export const LoginModal: React.FC = () => {
   const {
@@ -16,10 +19,19 @@ export const LoginModal: React.FC = () => {
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState('');
+  const { getRemaining, consume } = useActionCooldowns(LOGIN_COOLDOWN_KEYS);
 
   if (!loginModalOpen) return null;
 
+  const googleCooldown = getRemaining('auth_google');
+  const loginCooldown = getRemaining('auth_login');
+
   const handleGoogleSignIn = async () => {
+    const check = consume('auth_google');
+    if (!check.allowed) {
+      setError(check.message || 'Please wait before trying Google sign-in again.');
+      return;
+    }
     setError('');
     const res = await loginWithGoogle();
     if (!res.ok) {
@@ -31,6 +43,11 @@ export const LoginModal: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const check = consume('auth_login');
+    if (!check.allowed) {
+      setError(check.message || 'Please wait before signing in again.');
+      return;
+    }
     const res = loginWithCredentials(identifier, password);
     if (!res.ok) {
       setError(res.error || 'Unable to sign in.');
@@ -44,12 +61,12 @@ export const LoginModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+      className="anim-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="login-modal-title"
     >
-      <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+      <div className="anim-modal-enter w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
         <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between">
           <div>
             <h2 id="login-modal-title" className="text-xl font-extrabold text-slate-900">
@@ -60,7 +77,7 @@ export const LoginModal: React.FC = () => {
           <button
             type="button"
             onClick={() => setLoginModalOpen(false)}
-            className="h-9 w-9 inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+            className="anim-press h-9 w-9 inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
             aria-label="Close login modal"
           >
             <X className="h-5 w-5" />
@@ -69,7 +86,7 @@ export const LoginModal: React.FC = () => {
 
         <div className="p-6 space-y-4">
           {error && (
-            <div className="rounded-lg bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700">
+            <div className="anim-panel-enter rounded-lg bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700">
               {error}
             </div>
           )}
@@ -77,6 +94,7 @@ export const LoginModal: React.FC = () => {
           <GoogleSignInButton
             label="Continue with Google"
             loading={authLoading}
+            cooldownSeconds={googleCooldown}
             onClick={handleGoogleSignIn}
           />
 
@@ -138,11 +156,16 @@ export const LoginModal: React.FC = () => {
 
             <button
               type="submit"
-              disabled={authLoading}
-              className="w-full py-2.5 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-semibold hover:from-violet-700 hover:to-indigo-700 transition-colors cursor-pointer disabled:opacity-60"
+              disabled={authLoading || loginCooldown > 0}
+              className="anim-press w-full py-2.5 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-semibold hover:from-violet-700 hover:to-indigo-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
             >
-              Sign In
+              {formatCooldownLabel('Sign In', loginCooldown)}
             </button>
+            {(googleCooldown > 0 || loginCooldown > 0) && (
+              <p className="text-[11px] text-amber-700 text-center tabular-nums">
+                Cooldown active — please wait {Math.max(googleCooldown, loginCooldown)}s before retrying.
+              </p>
+            )}
           </form>
 
           <p className="text-center text-xs text-slate-500 pt-1">

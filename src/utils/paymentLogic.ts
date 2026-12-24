@@ -41,6 +41,44 @@ export function inrToPaise(amountInr: number): number {
   return Math.round(amountInr * 100);
 }
 
+/**
+ * Parses an INR amount into exact integer paise.
+ * Rejects null, empty, non-finite, non-positive, malformed strings, and >2 decimal precision.
+ */
+export function inrToPaiseExact(val: unknown): number | null {
+  if (val === undefined || val === null || val === '') return null;
+  let numeric: number;
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val) || val <= 0) return null;
+    const str = val.toString();
+    if (/[eE]/.test(str)) {
+      const scaled = val * 100;
+      if (!Number.isFinite(scaled) || Math.abs(scaled - Math.round(scaled)) > 1e-6) return null;
+      const paise = Math.round(scaled);
+      return Number.isSafeInteger(paise) && paise > 0 ? paise : null;
+    }
+    const decimals = str.split('.')[1];
+    if (decimals && decimals.length > 2) return null;
+    numeric = val;
+  } else if (typeof val === 'string') {
+    const cleaned = val
+      .trim()
+      .replace(/^inr\s*/i, '')
+      .replace(/₹/g, '')
+      .replace(/,/g, '')
+      .trim();
+    if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) return null;
+    numeric = Number(cleaned);
+    if (!Number.isFinite(numeric) || numeric <= 0) return null;
+  } else {
+    return null;
+  }
+  const paise = Math.round(numeric * 100);
+  if (!Number.isSafeInteger(paise) || paise <= 0) return null;
+  if (Math.abs(numeric * 100 - paise) > 1e-6) return null;
+  return paise;
+}
+
 export const QR_SESSION_TTL_SECONDS = 300; // 5 minutes
 
 export function formatCountdown(remainingSeconds: number): string {
@@ -75,9 +113,11 @@ export function isValidUtr(utr: string): boolean {
 export interface ParsedFamGatewayOrder {
   orderId: string;
   payableAmountInr: number;
+  payableAmountPaise: number;
   qrUrl: string | null;
   upiIntent: string | null;
   checkoutUrl: string | null;
+  expiresAtIst: string | null;
 }
 
 export function safeHttpsUrl(val: unknown): string | null {
@@ -162,50 +202,60 @@ export function parseFamGatewayOrderResponse(
   const orderId = typeof data.order_id === 'string' ? data.order_id.trim() : '';
   if (!orderId || orderId.length > 128) return null;
 
-  const rawPayable = Number(data.payable_amount ?? data.amount ?? fallbackAmountInr);
-  const payableAmountInr =
-    Number.isFinite(rawPayable) && rawPayable > 0
-      ? Math.round(rawPayable * 100) / 100
-      : fallbackAmountInr;
+  const rawPayableVal = data.payable_amount ?? data.amount;
+  const payableAmountPaise =
+    rawPayableVal !== undefined && rawPayableVal !== null && rawPayableVal !== ''
+      ? inrToPaiseExact(rawPayableVal)
+      : inrToPaiseExact(fallbackAmountInr);
+  if (payableAmountPaise === null) return null;
+
+  const expiresAtIst =
+    typeof data.expires_at_ist === 'string' && data.expires_at_ist.trim().length > 0
+      ? data.expires_at_ist.trim().slice(0, 64)
+      : null;
 
   return {
     orderId,
-    payableAmountInr,
+    payableAmountInr: payableAmountPaise / 100,
+    payableAmountPaise,
     qrUrl: safeHttpsUrl(data.qr_url),
     upiIntent: safeUpiUri(data.upi_intent),
     checkoutUrl: safeHttpsUrl(data.checkout_url),
+    expiresAtIst,
   };
+}
+
+export interface FamGatewayStatusExpectation {
+  expectedPayablePaise: number;
+  expectedOrderId?: string;
 }
 
 export interface FamGatewayStatusCheckResult {
   isPaid: boolean;
+  isPending: boolean;
   isExpired: boolean;
+  isFailed: boolean;
   utr: string | null;
+  transactionId: string | null;
+  paymentRef: string | null;
+  paidAmountPaise: number | null;
   paidAmountInr: number | null;
+  returnedOrderId: string | null;
+  orderIdMismatch: boolean;
   currency: string | null;
   currencyMismatch: boolean;
+  amountMissing: boolean;
+  amountMismatch: boolean;
+  missingTxnRef: boolean;
   rawStatus: string;
 }
 
-function parseInrAmount(val: unknown): number | null {
-  if (val === undefined || val === null || val === '') return null;
-  if (typeof val === 'number') {
-    return Number.isFinite(val) ? Math.round(val * 100) / 100 : null;
-  }
-  if (typeof val === 'string') {
-    const cleaned = val.replace(/[₹,\s]/g, '').replace(/^inr/i, '');
-    if (!cleaned) return null;
-    const num = Number(cleaned);
-    return Number.isFinite(num) ? Math.round(num * 100) / 100 : null;
-  }
-  return null;
-}
-
 function pickNonEmptyString(values: unknown[], maxLen = 64): string | null {
+  const placeholders = new Set(['null', 'n/a', 'na', 'none', 'undefined', '-', 'pending', '0']);
   for (const val of values) {
     if (typeof val === 'string') {
       const trimmed = val.trim();
-      if (trimmed.length > 0 && trimmed.toLowerCase() !== 'null' && trimmed.toLowerCase() !== 'n/a') {
+      if (trimmed.length >= 2 && !placeholders.has(trimmed.toLowerCase())) {
         return trimmed.slice(0, maxLen);
       }
     }
@@ -213,24 +263,41 @@ function pickNonEmptyString(values: unknown[], maxLen = 64): string | null {
   return null;
 }
 
+/**
+ * Strictly evaluates a FamGateway `verify-order.php` or webhook payload.
+ * Never allows missing/null amounts, ±₹0.10 tolerance, wrong order_id, non-INR currency,
+ * explicit is_pending/is_expired flags, or missing UTR/transaction_id to mark an order paid.
+ */
 export function evaluateFamGatewayStatusPayload(
   payload: unknown,
-  expectedAmountInr: number | number[]
+  expected: FamGatewayStatusExpectation
 ): FamGatewayStatusCheckResult {
-  if (!payload || typeof payload !== 'object') {
-    return {
-      isPaid: false,
-      isExpired: false,
-      utr: null,
-      paidAmountInr: null,
-      currency: null,
-      currencyMismatch: false,
-      rawStatus: 'invalid',
-    };
+  const emptyInvalid: FamGatewayStatusCheckResult = {
+    isPaid: false,
+    isPending: false,
+    isExpired: false,
+    isFailed: false,
+    utr: null,
+    transactionId: null,
+    paymentRef: null,
+    paidAmountPaise: null,
+    paidAmountInr: null,
+    returnedOrderId: null,
+    orderIdMismatch: false,
+    currency: null,
+    currencyMismatch: false,
+    amountMissing: true,
+    amountMismatch: false,
+    missingTxnRef: false,
+    rawStatus: 'invalid',
+  };
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return emptyInvalid;
   }
+
   const root = payload as Record<string, unknown>;
   const data =
-    root.data && typeof root.data === 'object'
+    root.data && typeof root.data === 'object' && !Array.isArray(root.data)
       ? (root.data as Record<string, unknown>)
       : root;
 
@@ -249,7 +316,13 @@ export function evaluateFamGatewayStatusPayload(
   const topStatus = String(data.status ?? root.status ?? '')
     .trim()
     .toLowerCase();
-  const statusRaw = nestedOrderStatus || topStatus;
+  const statusRaw = nestedOrderStatus || topStatus || 'unknown';
+
+  const returnedOrderId = pickNonEmptyString([data.order_id, root.order_id], 128);
+  const expectedOrderId = expected.expectedOrderId?.trim();
+  const orderIdMismatch = Boolean(
+    expectedOrderId && returnedOrderId && returnedOrderId !== expectedOrderId
+  );
 
   const isExplicitlyUnpaid =
     data.is_paid === false ||
@@ -261,6 +334,8 @@ export function evaluateFamGatewayStatusPayload(
     root.is_paid === true ||
     data.paid === true ||
     root.paid === true;
+  const isPendingFlag = data.is_pending === true || root.is_pending === true;
+  const isExpiredFlag = data.is_expired === true || root.is_expired === true;
 
   const utr = pickNonEmptyString([
     data.utr,
@@ -269,53 +344,80 @@ export function evaluateFamGatewayStatusPayload(
     data.rrn,
     root.utr,
     root.utr_number,
+  ]);
+  const transactionId = pickNonEmptyString([
     data.transaction_id,
     data.txn_id,
     root.transaction_id,
+    root.txn_id,
   ]);
-  const hasPaymentProof = Boolean(utr || pickNonEmptyString([data.payment_time, root.payment_time]));
+  const paymentRef = utr || transactionId;
 
-  const paidAmountInr = parseInrAmount(
-    data.payable_amount ?? data.paid_amount ?? data.amount ?? root.payable_amount ?? root.amount
-  );
+  const rawAmountVal =
+    data.payable_amount ?? data.paid_amount ?? data.amount ?? root.payable_amount ?? root.amount;
+  const paidAmountPaise = inrToPaiseExact(rawAmountVal);
+  const amountMissing = paidAmountPaise === null;
+
+  const expectedPaise = expected.expectedPayablePaise;
+  const expectedValid = Number.isSafeInteger(expectedPaise) && expectedPaise > 0;
+  const amountMismatch =
+    !amountMissing && (!expectedValid || paidAmountPaise !== expectedPaise);
 
   const pendingTokens = new Set(['pending', 'unpaid', 'created', 'initiated', 'processing', 'awaiting', 'open']);
-  const expiredTokens = new Set(['expired', 'failed', 'cancelled', 'canceled', 'timeout', 'rejected']);
+  const expiredTokens = new Set(['expired', 'timeout']);
+  const failedTokens = new Set(['failed', 'cancelled', 'canceled', 'rejected']);
   const paidTokens = new Set(['paid', 'completed', 'settled', 'captured', 'verified']);
 
-  const isPendingStatus = pendingTokens.has(nestedOrderStatus) || pendingTokens.has(topStatus);
-  const expired = expiredTokens.has(nestedOrderStatus) || expiredTokens.has(topStatus);
+  const isPending =
+    isPendingFlag || pendingTokens.has(nestedOrderStatus) || pendingTokens.has(topStatus);
+  const isExpired =
+    isExpiredFlag || expiredTokens.has(nestedOrderStatus) || expiredTokens.has(topStatus);
+  const isFailed =
+    failedTokens.has(nestedOrderStatus) || failedTokens.has(topStatus);
 
   const statusIndicatesPaid =
     !isExplicitlyUnpaid &&
-    !isPendingStatus &&
-    !expired &&
+    !isPending &&
+    !isExpired &&
+    !isFailed &&
     (isPaidFlag ||
       paidTokens.has(nestedOrderStatus) ||
       paidTokens.has(topStatus) ||
-      (nestedOrderStatus === 'success') ||
-      (topStatus === 'success' && hasPaymentProof));
+      nestedOrderStatus === 'success' ||
+      (topStatus === 'success' && Boolean(paymentRef)));
 
   const rawCurrency = pickNonEmptyString([data.currency, root.currency], 12);
   const currency = rawCurrency ? rawCurrency.toUpperCase() : null;
   const currencyMismatch = Boolean(currency && currency !== 'INR');
 
-  const expectedList = (Array.isArray(expectedAmountInr) ? expectedAmountInr : [expectedAmountInr]).filter(
-    (n) => Number.isFinite(n) && n > 0
-  );
-  const amountMatches =
-    paidAmountInr === null ||
-    expectedList.length === 0 ||
-    expectedList.some((expected) => Math.abs(paidAmountInr - expected) <= 0.1);
+  const missingTxnRef = statusIndicatesPaid && !paymentRef;
+
+  const isPaid =
+    statusIndicatesPaid &&
+    !currencyMismatch &&
+    !orderIdMismatch &&
+    !amountMissing &&
+    !amountMismatch &&
+    !missingTxnRef &&
+    expectedValid;
 
   return {
-    isPaid: statusIndicatesPaid && amountMatches && !currencyMismatch,
-    isExpired: expired && !statusIndicatesPaid,
+    isPaid,
+    isPending: isPending && !isPaid,
+    isExpired: isExpired && !statusIndicatesPaid,
+    isFailed: isFailed && !statusIndicatesPaid,
     utr,
-    paidAmountInr,
+    transactionId,
+    paymentRef,
+    paidAmountPaise,
+    paidAmountInr: paidAmountPaise !== null ? paidAmountPaise / 100 : null,
+    returnedOrderId,
+    orderIdMismatch,
     currency,
     currencyMismatch,
-    rawStatus: statusRaw || 'unknown',
+    amountMissing,
+    amountMismatch,
+    missingTxnRef,
+    rawStatus: statusRaw,
   };
 }
-

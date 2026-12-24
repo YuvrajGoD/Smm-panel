@@ -18,6 +18,7 @@ import {
   evaluateFamGatewayStatusPayload,
   formatCountdown,
   inrToPaise,
+  inrToPaiseExact,
   isValidUtr,
   parseFamGatewayOrderResponse,
   safeHttpsUrl,
@@ -254,9 +255,11 @@ test('parseFamGatewayOrderResponse parses nested/flat orders and blocks unsafe U
   assert.deepEqual(nested, {
     orderId: 'FG_ORD_1001',
     payableAmountInr: 500.01,
+    payableAmountPaise: 50001,
     qrUrl: 'https://famgateway.in/qr/FG_ORD_1001.png',
     upiIntent: 'upi://pay?pa=merchant@fam&am=500.01&cu=INR',
     checkoutUrl: 'https://famgateway.in/pay/FG_ORD_1001',
+    expiresAtIst: null,
   });
 
   const flatUnsafe = parseFamGatewayOrderResponse(
@@ -271,65 +274,115 @@ test('parseFamGatewayOrderResponse parses nested/flat orders and blocks unsafe U
   assert.deepEqual(flatUnsafe, {
     orderId: 'FG_ORD_1002',
     payableAmountInr: 250,
+    payableAmountPaise: 25000,
     qrUrl: null,
     upiIntent: null,
     checkoutUrl: null,
+    expiresAtIst: null,
   });
 
   assert.equal(parseFamGatewayOrderResponse({ status: 'error' }, 500), null);
 });
 
-test('evaluateFamGatewayStatusPayload verifies paid, pending, expired, and rejects underpayment', () => {
+test('inrToPaiseExact enforces integer paise and rejects malformed or >2 decimal inputs', () => {
+  assert.equal(inrToPaiseExact(500), 50000);
+  assert.equal(inrToPaiseExact(500.01), 50001);
+  assert.equal(inrToPaiseExact('₹1,234.50'), 123450);
+  assert.equal(inrToPaiseExact('INR 100.00'), 10000);
+  assert.equal(inrToPaiseExact(null), null);
+  assert.equal(inrToPaiseExact(undefined), null);
+  assert.equal(inrToPaiseExact(''), null);
+  assert.equal(inrToPaiseExact(0), null);
+  assert.equal(inrToPaiseExact(-10), null);
+  assert.equal(inrToPaiseExact(10.123), null);
+  assert.equal(inrToPaiseExact('10.123'), null);
+  assert.equal(inrToPaiseExact('abc'), null);
+});
+
+test('evaluateFamGatewayStatusPayload strictly verifies exact paise, order_id, flags, and txn reference', () => {
   const paidFlag = evaluateFamGatewayStatusPayload(
     { status: 'success', order_id: 'FG_1', amount: 500, utr: '412345678901', is_paid: true },
-    500
+    { expectedPayablePaise: 50000, expectedOrderId: 'FG_1' }
   );
   assert.equal(paidFlag.isPaid, true);
   assert.equal(paidFlag.isExpired, false);
   assert.equal(paidFlag.utr, '412345678901');
+  assert.equal(paidFlag.paymentRef, '412345678901');
 
   const paidByUtr = evaluateFamGatewayStatusPayload(
-    { status: 'success', data: { amount: 500.01, utr: '998877665544' } },
-    500.01
+    { status: 'success', data: { order_id: 'FG_2', amount: 500.01, utr: '998877665544' } },
+    { expectedPayablePaise: 50001, expectedOrderId: 'FG_2' }
   );
   assert.equal(paidByUtr.isPaid, true);
 
   const pending = evaluateFamGatewayStatusPayload(
-    { status: 'pending', order_id: 'FG_1', amount: 500, is_paid: false },
-    500
+    { status: 'pending', order_id: 'FG_1', amount: 500, is_paid: false, is_pending: true },
+    { expectedPayablePaise: 50000, expectedOrderId: 'FG_1' }
   );
   assert.equal(pending.isPaid, false);
+  assert.equal(pending.isPending, true);
   assert.equal(pending.isExpired, false);
 
-  const expired = evaluateFamGatewayStatusPayload({ status: 'expired', is_paid: false }, 500);
-  assert.equal(expired.isPaid, false);
-  assert.equal(expired.isExpired, true);
+  const expiredFlag = evaluateFamGatewayStatusPayload(
+    { status: 'success', order_id: 'FG_1', is_expired: true, is_paid: false },
+    { expectedPayablePaise: 50000, expectedOrderId: 'FG_1' }
+  );
+  assert.equal(expiredFlag.isPaid, false);
+  assert.equal(expiredFlag.isExpired, true);
 
+  // Underpayment and 1-paisa mismatch MUST fail
   const underpaid = evaluateFamGatewayStatusPayload(
-    { status: 'success', amount: 400, utr: '412345678901', is_paid: true },
-    500
+    { status: 'success', order_id: 'FG_1', amount: 400, utr: '412345678901', is_paid: true },
+    { expectedPayablePaise: 50000, expectedOrderId: 'FG_1' }
   );
   assert.equal(underpaid.isPaid, false);
+  assert.equal(underpaid.amountMismatch, true);
+
+  const onePaisaOff = evaluateFamGatewayStatusPayload(
+    { status: 'success', order_id: 'FG_1', amount: 500.01, utr: '412345678901', is_paid: true },
+    { expectedPayablePaise: 50000, expectedOrderId: 'FG_1' }
+  );
+  assert.equal(onePaisaOff.isPaid, false);
+  assert.equal(onePaisaOff.amountMismatch, true);
+
+  // Missing amount MUST fail (no null bypass!)
+  const missingAmt = evaluateFamGatewayStatusPayload(
+    { status: 'success', order_id: 'FG_1', utr: '412345678901', is_paid: true },
+    { expectedPayablePaise: 50000, expectedOrderId: 'FG_1' }
+  );
+  assert.equal(missingAmt.isPaid, false);
+  assert.equal(missingAmt.amountMissing, true);
+
+  // Order ID mismatch MUST fail
+  const wrongOrder = evaluateFamGatewayStatusPayload(
+    { status: 'success', order_id: 'FG_OTHER', amount: 500, utr: '412345678901', is_paid: true },
+    { expectedPayablePaise: 50000, expectedOrderId: 'FG_1' }
+  );
+  assert.equal(wrongOrder.isPaid, false);
+  assert.equal(wrongOrder.orderIdMismatch, true);
+
+  // Missing UTR and transaction_id MUST fail
+  const noTxnRef = evaluateFamGatewayStatusPayload(
+    { status: 'success', data: { order_id: 'FG_1', order_status: 'PAID', amount: 1.0, paid: true } },
+    { expectedPayablePaise: 100, expectedOrderId: 'FG_1' }
+  );
+  assert.equal(noTxnRef.isPaid, false);
+  assert.equal(noTxnRef.missingTxnRef, true);
 
   const wrapperSuccessStillPending = evaluateFamGatewayStatusPayload(
-    { status: 'success', data: { order_status: 'pending', amount: 1.0, is_paid: false } },
-    1.0
+    { status: 'success', data: { order_status: 'pending', amount: 1.0, is_paid: false, is_pending: true } },
+    { expectedPayablePaise: 100 }
   );
   assert.equal(wrapperSuccessStillPending.isPaid, false);
-  assert.equal(wrapperSuccessStillPending.isExpired, false);
+  assert.equal(wrapperSuccessStillPending.isPending, true);
 
   const paidWithTxnIdNoUtr = evaluateFamGatewayStatusPayload(
-    { status: 'success', order_id: 'FG_1', transaction_id: 'FMP123456', amount: '₹1.00' },
-    [1.04, 1.0]
+    { status: 'success', order_id: 'FG_1', transaction_id: 'FMP123456', amount: '₹1.04' },
+    { expectedPayablePaise: 104, expectedOrderId: 'FG_1' }
   );
   assert.equal(paidWithTxnIdNoUtr.isPaid, true);
-  assert.equal(paidWithTxnIdNoUtr.utr, 'FMP123456');
-
-  const paidNestedOrderStatus = evaluateFamGatewayStatusPayload(
-    { status: 'success', data: { order_status: 'PAID', amount: 1.0, paid: true } },
-    1.0
-  );
-  assert.equal(paidNestedOrderStatus.isPaid, true);
+  assert.equal(paidWithTxnIdNoUtr.transactionId, 'FMP123456');
+  assert.equal(paidWithTxnIdNoUtr.paymentRef, 'FMP123456');
 });
 
 test('generateApiKey produces unique cryptographically formatted keys', () => {
@@ -391,7 +444,7 @@ test('validateNewOrder rejects oversized links and control characters', () => {
 test('evaluateFamGatewayStatusPayload rejects non-INR currencies explicitly', () => {
   const usdPayload = evaluateFamGatewayStatusPayload(
     { status: 'success', order_id: 'FG_1', amount: 100, currency: 'USD', utr: '412345678901', is_paid: true },
-    100
+    { expectedPayablePaise: 10000, expectedOrderId: 'FG_1' }
   );
   assert.equal(usdPayload.currencyMismatch, true);
   assert.equal(usdPayload.currency, 'USD');
@@ -399,7 +452,7 @@ test('evaluateFamGatewayStatusPayload rejects non-INR currencies explicitly', ()
 
   const inrPayload = evaluateFamGatewayStatusPayload(
     { status: 'success', order_id: 'FG_1', amount: 100, currency: 'inr', utr: '412345678901', is_paid: true },
-    100
+    { expectedPayablePaise: 10000, expectedOrderId: 'FG_1' }
   );
   assert.equal(inrPayload.currencyMismatch, false);
   assert.equal(inrPayload.currency, 'INR');
@@ -502,6 +555,73 @@ test('verifyFirebaseIdTokenWithJwks cryptographically validates RS256 Firebase I
     null
   );
 });
+
+test('rateLimitPolicy enforces balanced limits, cooldowns, Retry-After sync, and storage persistence', async () => {
+  const {
+    ACTION_RATE_LIMITS,
+    applyForcedCooldown,
+    checkAndRecordAction,
+    createEmptyActionState,
+    formatCooldownLabel,
+    getActionRetryAfterSeconds,
+    loadActionBuckets,
+    parseRetryAfterHeader,
+    saveActionBuckets,
+  } = await import('./rateLimitPolicy');
+
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  };
+
+  assert.equal(ACTION_RATE_LIMITS.api_key_regenerate.maxRequests, 2);
+  assert.equal(ACTION_RATE_LIMITS.api_key_regenerate.windowMs, 60_000);
+
+  const state = createEmptyActionState();
+  const t0 = 1_000_000;
+
+  const r1 = checkAndRecordAction(state, 'api_key_regenerate', t0);
+  assert.equal(r1.allowed, true);
+  assert.equal(r1.remaining, 1);
+  assert.equal(r1.cooldownActiveSeconds, 0);
+
+  const r2 = checkAndRecordAction(state, 'api_key_regenerate', t0 + 5_000);
+  assert.equal(r2.allowed, true);
+  assert.equal(r2.remaining, 0);
+  assert.equal(r2.cooldownActiveSeconds, 55);
+
+  const r3 = checkAndRecordAction(state, 'api_key_regenerate', t0 + 10_000);
+  assert.equal(r3.allowed, false);
+  assert.equal(r3.retryAfterSeconds, 50);
+
+  // Persist and reload from sessionStorage-like mock
+  saveActionBuckets(state, mockStorage, t0 + 10_000);
+  const reloaded = loadActionBuckets(mockStorage, t0 + 20_000);
+  assert.equal(getActionRetryAfterSeconds(reloaded, 'api_key_regenerate', t0 + 20_000), 40);
+
+  // Window expires cleanly
+  assert.equal(getActionRetryAfterSeconds(reloaded, 'api_key_regenerate', t0 + 61_000), 0);
+  const r4 = checkAndRecordAction(reloaded, 'api_key_regenerate', t0 + 61_000);
+  assert.equal(r4.allowed, true);
+
+  // Forced server 429 cooldown
+  const forcedSec = applyForcedCooldown(reloaded, 'qr_create', 25, t0 + 61_000);
+  assert.equal(forcedSec, 25);
+  assert.equal(checkAndRecordAction(reloaded, 'qr_create', t0 + 70_000).allowed, false);
+  assert.equal(getActionRetryAfterSeconds(reloaded, 'qr_create', t0 + 70_000), 16);
+  assert.equal(checkAndRecordAction(reloaded, 'qr_create', t0 + 87_000).allowed, true);
+
+  // Retry-After parsing and label formatting
+  assert.equal(parseRetryAfterHeader('42'), 42);
+  assert.equal(parseRetryAfterHeader(null, 15), 15);
+  assert.equal(parseRetryAfterHeader('invalid', 12), 12);
+  assert.equal(formatCooldownLabel('Regenerate', 0), 'Regenerate');
+  assert.equal(formatCooldownLabel('Regenerate', 18), 'Regenerate (18s)');
+});
+
 
 
 

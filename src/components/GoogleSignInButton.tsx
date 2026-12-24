@@ -5,6 +5,7 @@ interface GoogleSignInButtonProps {
   label?: string;
   loading?: boolean;
   disabled?: boolean;
+  cooldownSeconds?: number;
   onClick: () => void;
   className?: string;
 }
@@ -13,15 +14,17 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
   label = 'Continue with Google',
   loading = false,
   disabled = false,
+  cooldownSeconds = 0,
   onClick,
   className = '',
 }) => {
+  const coolingDown = cooldownSeconds > 0;
   return (
     <button
       type="button"
       onClick={onClick}
-      disabled={disabled || loading}
-      className={`w-full inline-flex items-center justify-center gap-3 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-800 text-sm font-semibold shadow-xs hover:bg-slate-50 hover:border-slate-300 active:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${className}`}
+      disabled={disabled || loading || coolingDown}
+      className={`anim-press w-full inline-flex items-center justify-center gap-3 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-800 text-sm font-semibold shadow-xs hover:bg-slate-50 hover:border-slate-300 active:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${className}`}
     >
       {loading ? (
         <Loader2 className="h-4.5 w-4.5 animate-spin text-violet-600" aria-hidden="true" />
@@ -45,7 +48,9 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
           />
         </svg>
       )}
-      <span>{loading ? 'Connecting to Google...' : label}</span>
+      <span className="tabular-nums">
+        {loading ? 'Connecting to Google...' : coolingDown ? `Wait ${cooldownSeconds}s` : label}
+      </span>
     </button>
   );
 };

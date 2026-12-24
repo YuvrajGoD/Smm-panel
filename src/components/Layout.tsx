@@ -83,42 +83,42 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
           {/* Action Controls */}
           <div className="hidden lg:flex items-center gap-3 shrink-0">
             {user ? (
-              <button
-                type="button"
-                onClick={() => navigate('/dashboard')}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-violet-600 text-white text-sm font-semibold hover:bg-violet-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {safeHttpsUrl(user.photoURL) && (
-                  <img
-                    src={safeHttpsUrl(user.photoURL)!}
-                    alt={user.username}
-                    referrerPolicy="no-referrer"
-                    className="h-5 w-5 rounded-full object-cover border border-white/40"
-                  />
-                )}
-                <span>Dashboard</span>
-                <span className="font-mono text-xs bg-white/20 px-1.5 py-0.5 rounded tabular-nums">
-                  {formatCurrency(user.balanceInr, currency)}
-                </span>
-              </button>
-            ) : (
-              <>
-                <a
-                  href="/signup"
-                  onClick={(e) => handleLink(e, '/signup')}
-                  className="px-3 py-2 text-sm font-semibold text-slate-700 hover:text-violet-700 transition-colors whitespace-nowrap shrink-0"
-                >
-                  Register
-                </a>
                 <button
                   type="button"
-                  onClick={() => setLoginModalOpen(true)}
-                  className="px-5 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-semibold hover:from-violet-700 hover:to-indigo-700 transition-all shadow-sm whitespace-nowrap shrink-0 cursor-pointer"
+                  onClick={() => navigate('/dashboard')}
+                  className="anim-press inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-violet-600 text-white text-sm font-semibold hover:bg-violet-700 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Login
+                  {safeHttpsUrl(user.photoURL) && (
+                    <img
+                      src={safeHttpsUrl(user.photoURL)!}
+                      alt={user.username}
+                      referrerPolicy="no-referrer"
+                      className="h-5 w-5 rounded-full object-cover border border-white/40"
+                    />
+                  )}
+                  <span>Dashboard</span>
+                  <span className="font-mono text-xs bg-white/20 px-1.5 py-0.5 rounded tabular-nums">
+                    {formatCurrency(user.balanceInr, currency)}
+                  </span>
                 </button>
-              </>
-            )}
+              ) : (
+                <>
+                  <a
+                    href="/signup"
+                    onClick={(e) => handleLink(e, '/signup')}
+                    className="px-3 py-2 text-sm font-semibold text-slate-700 hover:text-violet-700 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Register
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setLoginModalOpen(true)}
+                    className="anim-press px-5 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-semibold hover:from-violet-700 hover:to-indigo-700 shadow-sm whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Login
+                  </button>
+                </>
+              )}
           </div>
 
           {/* Mobile Menu Button */}
@@ -135,7 +135,7 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
 
         {/* Mobile Drawer */}
         {mobileOpen && (
-          <div className="lg:hidden border-t border-slate-200 bg-white px-4 py-4 space-y-2">
+          <div className="anim-panel-enter lg:hidden border-t border-slate-200 bg-white px-4 py-4 space-y-2">
             {[
               ...PRIMARY_NAV,
               { label: 'How It Works', href: '/how-it-works' },
@@ -302,7 +302,7 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
           <div
             key={t.id}
             role="status"
-            className={`pointer-events-auto rounded-lg border px-4 py-3 text-sm font-medium shadow-lg ${
+            className={`anim-toast-enter pointer-events-auto rounded-lg border px-4 py-3 text-sm font-medium shadow-lg ${
               t.tone === 'error'
                 ? 'bg-red-50 border-red-200 text-red-800'
                 : t.tone === 'info'

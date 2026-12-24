@@ -4,7 +4,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock,
-  CreditCard,
+  Info,
   Loader2,
   Lock,
   QrCode,
@@ -14,6 +14,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
+import { formatCooldownLabel, useActionCooldowns } from '../hooks/useActionCooldown';
 import { auth } from '../lib/firebase';
 import type { WalletDeposit } from '../types/smm';
 import { formatCurrency } from '../utils/panelLogic';
@@ -30,15 +31,24 @@ import {
   safeUpiUri,
   validateDepositAmountInr,
 } from '../utils/paymentLogic';
+import { parseRetryAfterHeader } from '../utils/rateLimitPolicy';
+
+const FUNDS_COOLDOWN_KEYS = [
+  'qr_create',
+  'qr_verify_manual',
+  'direct_upi_utr',
+  'manual_deposit',
+] as const;
 
 interface PaymentConfigResponse {
   famgatewayConfigured?: boolean;
-  configured: boolean;
+  databaseConfigured?: boolean;
   upiConfigured?: boolean;
-  qrMode?: 'famgateway' | 'razorpay_qr' | 'direct_upi' | 'unconfigured';
+  durableWalletPersistence?: boolean;
+  walletPersistenceMode?: string;
+  qrMode?: 'famgateway' | 'direct_upi' | 'unconfigured';
   qrTtlSeconds?: number;
   provider: string;
-  keyId: string | null;
   currency: string;
   minAmountInr: number;
   maxAmountInr: number;
@@ -46,7 +56,7 @@ interface PaymentConfigResponse {
 
 interface ActiveQrSession {
   sessionId: string;
-  mode: 'famgateway' | 'razorpay_qr' | 'direct_upi';
+  mode: 'famgateway' | 'direct_upi';
   qrImageUrl: string;
   upiDeepLink?: string;
   checkoutUrl?: string;
@@ -62,65 +72,12 @@ interface ActiveQrSession {
   paymentId?: string;
 }
 
-interface RazorpayHandlerPayload {
-  razorpay_order_id: string;
-  razorpay_payment_id: string;
-  razorpay_signature: string;
-}
-
-interface RazorpayOptions {
-  key: string;
-  amount: number;
-  currency: string;
-  name: string;
-  description: string;
-  order_id: string;
-  prefill?: {
-    name?: string;
-    email?: string;
-    contact?: string;
-  };
-  theme?: {
-    color?: string;
-  };
-  modal?: {
-    ondismiss?: () => void;
-  };
-  handler: (response: RazorpayHandlerPayload) => void;
-}
-
-declare global {
-  interface Window {
-    Razorpay?: new (options: RazorpayOptions) => { open: () => void };
-  }
-}
-
 const MANUAL_METHODS: WalletDeposit['method'][] = [
   'UPI / Paytm QR',
   'PhonePe / GPay',
   'Binance Pay / USDT',
   'JazzCash / Easypaisa',
 ];
-
-function loadRazorpayCheckoutScript(): Promise<boolean> {
-  if (typeof window === 'undefined') return Promise.resolve(false);
-  if (window.Razorpay) return Promise.resolve(true);
-
-  return new Promise((resolve) => {
-    const existing = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
-    if (existing) {
-      existing.addEventListener('load', () => resolve(Boolean(window.Razorpay)), { once: true });
-      existing.addEventListener('error', () => resolve(false), { once: true });
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.async = true;
-    script.onload = () => resolve(Boolean(window.Razorpay));
-    script.onerror = () => resolve(false);
-    document.head.appendChild(script);
-  });
-}
 
 const ACTIVE_QR_STORAGE_KEY = 'pulsesmm_active_qr_v1';
 
@@ -153,8 +110,8 @@ function loadSavedQrSession(): ActiveQrSession | null {
 }
 
 export const AddFundsPanel: React.FC = () => {
-  const { user, currency, deposits, addDeposit } = usePanel();
-  const [mode, setMode] = useState<'qr' | 'razorpay' | 'manual'>('qr');
+  const { user, currency, deposits, addDeposit, serverWallet, refreshServerWallet } = usePanel();
+  const [mode, setMode] = useState<'qr' | 'manual'>('qr');
   const [amountInr, setAmountInr] = useState<number>(1000);
   const [manualMethod, setManualMethod] = useState<WalletDeposit['method']>('UPI / Paytm QR');
   const [manualRef, setManualRef] = useState('');
@@ -169,11 +126,22 @@ export const AddFundsPanel: React.FC = () => {
   const [remainingSeconds, setRemainingSeconds] = useState<number>(QR_SESSION_TTL_SECONDS);
   const pollRef = useRef<number | null>(null);
   const depositsRef = useRef<WalletDeposit[]>(deposits);
+  const durablePersistenceRef = useRef<boolean>(false);
   const creditedRefs = useRef<Set<string>>(new Set());
+  const { getRemaining, consume, applyServerCooldown } = useActionCooldowns(FUNDS_COOLDOWN_KEYS);
+
+  const qrCreateCooldown = getRemaining('qr_create');
+  const qrVerifyCooldown = getRemaining('qr_verify_manual');
+  const utrCooldown = getRemaining('direct_upi_utr');
+  const manualCooldown = getRemaining('manual_deposit');
 
   useEffect(() => {
     depositsRef.current = deposits;
   }, [deposits]);
+
+  useEffect(() => {
+    durablePersistenceRef.current = Boolean(config?.durableWalletPersistence);
+  }, [config?.durableWalletPersistence]);
 
   useEffect(() => {
     try {
@@ -199,12 +167,12 @@ export const AddFundsPanel: React.FC = () => {
         if (active) {
           setConfig({
             famgatewayConfigured: false,
-            configured: false,
+            databaseConfigured: false,
             upiConfigured: false,
+            durableWalletPersistence: false,
             qrMode: 'unconfigured',
             qrTtlSeconds: QR_SESSION_TTL_SECONDS,
             provider: 'unconfigured',
-            keyId: null,
             currency: 'INR',
             minAmountInr: MIN_DEPOSIT_INR,
             maxAmountInr: MAX_DEPOSIT_INR,
@@ -251,6 +219,11 @@ export const AddFundsPanel: React.FC = () => {
       return;
     }
     if (manualTrigger) {
+      const check = consume('qr_verify_manual');
+      if (!check.allowed) {
+        setPollNote(check.message || 'Please wait before checking payment status again.');
+        return;
+      }
       setCheckingNow(true);
       setPollNote('');
     }
@@ -260,6 +233,14 @@ export const AddFundsPanel: React.FC = () => {
         headers: { Authorization: `Bearer ${idToken}` },
       });
       if (!res.ok) {
+        if (res.status === 429) {
+          const retryAfter = parseRetryAfterHeader(res.headers.get('Retry-After'), 15);
+          applyServerCooldown('qr_verify_manual', retryAfter);
+          if (manualTrigger) {
+            setPollNote(`Too many status checks. Please wait ${retryAfter}s and try again.`);
+          }
+          return;
+        }
         if (manualTrigger) {
           const errData = (await res.json().catch(() => ({}))) as { error?: string };
           setPollNote(errData.error || `Unable to check payment status (HTTP ${res.status}).`);
@@ -286,19 +267,24 @@ export const AddFundsPanel: React.FC = () => {
             ? { ...prev, status: 'paid', paymentId: paymentRef }
             : prev
         );
-        const alreadyInDeposits = depositsRef.current.some(
-          (d) => d.reference.trim().toLowerCase() === paymentRef.toLowerCase()
-        );
-        if (!alreadyInDeposits && !creditedRefs.current.has(paymentRef)) {
+        if (!creditedRefs.current.has(paymentRef)) {
           creditedRefs.current.add(paymentRef);
-          addDeposit(
-            sessionMode === 'famgateway'
-              ? 'FamGateway (UPI QR)'
-              : 'Razorpay (UPI / Card / QR)',
-            data.amountInr || fallbackAmountInr,
-            paymentRef,
-            'Completed'
-          );
+          if (durablePersistenceRef.current) {
+            await refreshServerWallet();
+          } else {
+            const alreadyInDeposits = depositsRef.current.some(
+              (d) => d.reference.trim().toLowerCase() === paymentRef.toLowerCase()
+            );
+            if (!alreadyInDeposits) {
+              addDeposit(
+                'FamGateway (UPI QR)',
+                data.amountInr || fallbackAmountInr,
+                paymentRef,
+                'Completed'
+              );
+            }
+            await refreshServerWallet();
+          }
         }
       } else if (data.status === 'expired') {
         setPollNote('');
@@ -336,8 +322,7 @@ export const AddFundsPanel: React.FC = () => {
       pollRef.current = null;
     }
 
-    const isAutoPollingMode =
-      qrSession?.mode === 'famgateway' || qrSession?.mode === 'razorpay_qr';
+    const isAutoPollingMode = qrSession?.mode === 'famgateway';
     if (!qrSession || qrSession.status !== 'pending' || !isAutoPollingMode) {
       return;
     }
@@ -366,7 +351,7 @@ export const AddFundsPanel: React.FC = () => {
   const breakdown = calculateDepositBonusInr(amountInr);
   const validation = validateDepositAmountInr(amountInr);
   const qrMode = config?.qrMode || 'unconfigured';
-  const qrReady = qrMode === 'famgateway' || qrMode === 'razorpay_qr' || qrMode === 'direct_upi';
+  const qrReady = qrMode === 'famgateway' || qrMode === 'direct_upi';
 
   const handleGenerateQr = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -392,6 +377,12 @@ export const AddFundsPanel: React.FC = () => {
       return;
     }
 
+    const check = consume('qr_create');
+    if (!check.allowed) {
+      setError(check.message || 'Please wait before generating another QR code.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const idToken = await fbUser.getIdToken();
@@ -405,7 +396,7 @@ export const AddFundsPanel: React.FC = () => {
       });
       const data = (await res.json()) as {
         sessionId?: string;
-        mode?: 'famgateway' | 'razorpay_qr' | 'direct_upi';
+        mode?: 'famgateway' | 'direct_upi';
         qrImageUrl?: string | null;
         upiDeepLink?: string | null;
         checkoutUrl?: string | null;
@@ -418,6 +409,11 @@ export const AddFundsPanel: React.FC = () => {
         expiresAt?: number;
         error?: string;
       };
+      if (res.status === 429) {
+        const retryAfter = parseRetryAfterHeader(res.headers.get('Retry-After'), 15);
+        applyServerCooldown('qr_create', retryAfter);
+        throw new Error(data.error || `Too many QR requests. Please wait ${retryAfter}s and try again.`);
+      }
       if (!res.ok || !data.sessionId || !data.mode || !data.expiresAt) {
         throw new Error(data.error || 'Could not generate QR code.');
       }
@@ -470,118 +466,14 @@ export const AddFundsPanel: React.FC = () => {
       setError('Enter a valid 8–22 character alphanumeric UTR / transaction reference ID.');
       return;
     }
+    const check = consume('direct_upi_utr');
+    if (!check.allowed) {
+      setError(check.message || 'Please wait before submitting another UTR.');
+      return;
+    }
     addDeposit('UPI / Paytm QR', qrSession.amountInr, utrInput.trim().toUpperCase(), 'Pending');
     setUtrInput('');
     setQrSession(null);
-  };
-
-  const handleRazorpayCheckout = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-
-    if (!validation.valid) {
-      setError(validation.error || 'Enter a valid amount.');
-      return;
-    }
-
-    if (!config?.configured || !config.keyId) {
-      setError(
-        'Live Razorpay payments are not enabled yet. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings → Secrets.'
-      );
-      return;
-    }
-
-    const fbUser = auth.currentUser;
-    if (!fbUser) {
-      setError('Please sign in with Google to make a verified Razorpay payment.');
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const idToken = await fbUser.getIdToken();
-      const loaded = await loadRazorpayCheckoutScript();
-      if (!loaded || !window.Razorpay) {
-        throw new Error('Could not load Razorpay Checkout. Check your internet connection and try again.');
-      }
-
-      const orderRes = await fetch('/api/payments/razorpay/order', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ amountInr: breakdown.amountInr }),
-      });
-      const orderData = (await orderRes.json()) as {
-        orderId?: string;
-        amountPaise?: number;
-        currency?: string;
-        keyId?: string;
-        error?: string;
-      };
-      if (!orderRes.ok || !orderData.orderId || !orderData.keyId || !orderData.amountPaise) {
-        throw new Error(orderData.error || 'Failed to start payment checkout.');
-      }
-
-      const rzp = new window.Razorpay({
-        key: orderData.keyId,
-        amount: orderData.amountPaise,
-        currency: orderData.currency || 'INR',
-        name: 'PulseSMM',
-        description: `Wallet top-up (${formatCurrency(breakdown.amountInr, 'INR')})`,
-        order_id: orderData.orderId,
-        prefill: {
-          name: user?.username || fbUser.displayName || '',
-          email: user?.email || fbUser.email || '',
-          contact: user?.whatsapp || '',
-        },
-        theme: { color: '#7c3aed' },
-        modal: {
-          ondismiss: () => {
-            setSubmitting(false);
-          },
-        },
-        handler: async (paymentResponse) => {
-          try {
-            const verifyRes = await fetch('/api/payments/razorpay/verify', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${idToken}`,
-              },
-              body: JSON.stringify(paymentResponse),
-            });
-            const verifyData = (await verifyRes.json()) as {
-              verified?: boolean;
-              paymentId?: string;
-              amountInr?: number;
-              error?: string;
-            };
-            if (!verifyRes.ok || !verifyData.verified) {
-              setError(verifyData.error || 'Payment verification failed.');
-              return;
-            }
-            addDeposit(
-              'Razorpay (UPI / Card / QR)',
-              verifyData.amountInr || breakdown.amountInr,
-              verifyData.paymentId || paymentResponse.razorpay_payment_id,
-              'Completed'
-            );
-            setError('');
-          } catch {
-            setError('Network error while verifying your payment. Please contact support with your payment ID.');
-          } finally {
-            setSubmitting(false);
-          }
-        },
-      });
-
-      rzp.open();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to start checkout.');
-      setSubmitting(false);
-    }
   };
 
   const handleManualSubmit = (e: React.FormEvent) => {
@@ -594,6 +486,11 @@ export const AddFundsPanel: React.FC = () => {
     }
     if (manualRef.trim().length < 6) {
       setError('Enter your transaction / UTR reference ID (at least 6 characters).');
+      return;
+    }
+    const check = consume('manual_deposit');
+    if (!check.allowed) {
+      setError(check.message || 'Please wait before submitting another manual deposit.');
       return;
     }
 
@@ -638,19 +535,6 @@ export const AddFundsPanel: React.FC = () => {
         <button
           type="button"
           onClick={() => {
-            setMode('razorpay');
-            setError('');
-          }}
-          className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
-            mode === 'razorpay' ? 'bg-white text-violet-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Card / Checkout</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
             setMode('manual');
             setError('');
           }}
@@ -663,6 +547,29 @@ export const AddFundsPanel: React.FC = () => {
         </button>
       </div>
 
+      {!configLoading && config?.durableWalletPersistence === true && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-[11px] text-emerald-800 flex items-start gap-2">
+          <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            Server-authoritative wallet active (Neon PostgreSQL). Every FamGateway payment is verified server-to-server and recorded in an immutable ledger.
+          </span>
+        </div>
+      )}
+
+      {!configLoading && config?.durableWalletPersistence === false && (
+        <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-[11px] text-amber-900 flex items-start gap-2">
+          <Info className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            Neon PostgreSQL (<code className="font-mono bg-amber-100 px-1 rounded">DATABASE_URL</code>) is not configured in this environment yet. Payment verification is server-side via FamGateway, but wallet records are not durable until <code className="font-mono bg-amber-100 px-1 rounded">DATABASE_URL</code> is connected.
+            {serverWallet && serverWallet.ledgerCount > 0 && (
+              <>
+                {' '}Current session server ledger: <strong className="font-mono text-amber-950">{formatCurrency(serverWallet.balanceInr, 'INR')}</strong> ({serverWallet.ledgerCount} verified).
+              </>
+            )}
+          </span>
+        </div>
+      )}
+
       {error && (
         <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-medium text-red-700 flex items-start gap-2.5">
           <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
@@ -672,7 +579,7 @@ export const AddFundsPanel: React.FC = () => {
 
       {/* TAB 1: TIMED UPI QR SCANNER */}
       {mode === 'qr' && (
-        <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5 space-y-4">
+        <div key="tab-qr" className="anim-panel-enter rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5 space-y-4">
           {!qrSession ? (
             <form onSubmit={handleGenerateQr} className="space-y-4">
               {!configLoading && !qrReady && (
@@ -682,8 +589,8 @@ export const AddFundsPanel: React.FC = () => {
                     <p className="font-bold">Connect FamGateway to accept live UPI QR payments</p>
                     <p className="text-amber-800">
                       Add <code className="font-mono bg-amber-100 px-1 rounded">FAMGATEWAY_API_KEY</code> in{' '}
-                      <strong>Settings → Secrets</strong> for <strong>automatic instant balance credits</strong>.
-                      Optional alternatives: Razorpay keys or direct <code className="font-mono bg-amber-100 px-1 rounded">UPI_ID</code> (UTR review).
+                      <strong>server environment variables</strong> for <strong>automatic verified UPI QR balance credits</strong>.
+                      Optional fallback: direct <code className="font-mono bg-amber-100 px-1 rounded">UPI_ID</code> (manual UTR review).
                     </p>
                   </div>
                 </div>
@@ -790,8 +697,8 @@ export const AddFundsPanel: React.FC = () => {
 
               <button
                 type="submit"
-                disabled={submitting || configLoading || !qrReady || !validation.valid}
-                className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-bold hover:from-violet-700 hover:to-indigo-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                disabled={submitting || configLoading || !qrReady || !validation.valid || qrCreateCooldown > 0}
+                className="anim-press w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-bold hover:from-violet-700 hover:to-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer tabular-nums"
               >
                 {submitting ? (
                   <>
@@ -801,10 +708,20 @@ export const AddFundsPanel: React.FC = () => {
                 ) : (
                   <>
                     <QrCode className="h-4 w-4" aria-hidden="true" />
-                    <span>Generate ₹{breakdown.amountInr.toFixed(2)} QR Code (5:00 Timer)</span>
+                    <span>
+                      {formatCooldownLabel(
+                        `Generate ₹${breakdown.amountInr.toFixed(2)} QR Code (5:00 Timer)`,
+                        qrCreateCooldown
+                      )}
+                    </span>
                   </>
                 )}
               </button>
+              {qrCreateCooldown > 0 && (
+                <p className="text-[11px] text-amber-700 text-center tabular-nums">
+                  QR cooldown active — wait {qrCreateCooldown}s before creating another QR code.
+                </p>
+              )}
 
               {user?.authProvider !== 'google' && (
                 <p className="text-[11px] text-center text-slate-500">
@@ -814,7 +731,7 @@ export const AddFundsPanel: React.FC = () => {
             </form>
           ) : (
             /* ACTIVE QR SCANNER CARD */
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 max-w-lg mx-auto space-y-5">
+            <div key={qrSession.sessionId} className="anim-panel-enter rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 max-w-lg mx-auto space-y-5">
               {/* Header + Timer */}
               <div className="flex items-center justify-between gap-3">
                 <div>
@@ -949,7 +866,7 @@ export const AddFundsPanel: React.FC = () => {
                       </div>
                       <button
                         type="button"
-                        disabled={checkingNow}
+                        disabled={checkingNow || qrVerifyCooldown > 0}
                         onClick={() =>
                           void checkQrPaymentStatus(
                             qrSession.sessionId,
@@ -958,23 +875,20 @@ export const AddFundsPanel: React.FC = () => {
                             true
                           )
                         }
-                        className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition-colors disabled:opacity-60 cursor-pointer"
+                        className="anim-press w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer tabular-nums"
                       >
                         <RefreshCw className={`h-3.5 w-3.5 ${checkingNow ? 'animate-spin' : ''}`} aria-hidden="true" />
-                        <span>{checkingNow ? 'Checking FamGateway…' : "I've Paid — Verify Now"}</span>
+                        <span>
+                          {checkingNow
+                            ? 'Checking FamGateway…'
+                            : formatCooldownLabel("I've Paid — Verify Now", qrVerifyCooldown)}
+                        </span>
                       </button>
                       {pollNote && (
                         <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2 text-[11px] font-medium text-amber-900">
                           {pollNote}
                         </div>
                       )}
-                    </div>
-                  )}
-
-                  {qrSession.status === 'pending' && qrSession.mode === 'razorpay_qr' && (
-                    <div className="rounded-xl bg-violet-50 border border-violet-100 px-4 py-2.5 text-xs font-semibold text-violet-800 flex items-center justify-center gap-2">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      <span>Waiting for payment confirmation… Balance updates automatically.</span>
                     </div>
                   )}
 
@@ -1004,9 +918,10 @@ export const AddFundsPanel: React.FC = () => {
                           />
                           <button
                             type="submit"
-                            className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer whitespace-nowrap"
+                            disabled={utrCooldown > 0}
+                            className="anim-press px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
                           >
-                            Submit UTR
+                            {formatCooldownLabel('Submit UTR', utrCooldown)}
                           </button>
                         </div>
                         <p className="text-[11px] text-slate-500 mt-1">
@@ -1043,149 +958,12 @@ export const AddFundsPanel: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 2: RAZORPAY CHECKOUT */}
-      {mode === 'razorpay' && (
-        <form
-          onSubmit={handleRazorpayCheckout}
-          className="rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5 space-y-4"
-        >
-          {!configLoading && !config?.configured && (
-            <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900 flex items-start gap-2.5">
-              <Lock className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
-              <div className="space-y-1">
-                <p className="font-bold">Optional: Razorpay for Card &amp; Netbanking</p>
-                <p className="text-amber-800">
-                  FamGateway powers the <strong>UPI QR Scanner</strong> tab. To also accept cards and netbanking here, add{' '}
-                  <code className="font-mono bg-amber-100 px-1 rounded">RAZORPAY_KEY_ID</code> and{' '}
-                  <code className="font-mono bg-amber-100 px-1 rounded">RAZORPAY_KEY_SECRET</code> in{' '}
-                  <strong>Settings → Secrets</strong>.
-                </p>
-              </div>
-            </div>
-          )}
-
-          <div>
-            <div className="text-xs font-bold text-slate-700 mb-2">Choose Amount (INR)</div>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              {QUICK_DEPOSIT_AMOUNTS_INR.map((amt) => {
-                const info = calculateDepositBonusInr(amt);
-                const selected = amountInr === amt;
-                return (
-                  <button
-                    key={amt}
-                    type="button"
-                    onClick={() => setAmountInr(amt)}
-                    className={`rounded-xl border px-3 py-2.5 text-center transition-colors cursor-pointer ${
-                      selected
-                        ? 'border-violet-600 bg-violet-600 text-white shadow-xs'
-                        : 'border-slate-200 bg-white text-slate-800 hover:border-violet-300'
-                    }`}
-                  >
-                    <div className="text-sm font-extrabold font-mono tabular-nums">₹{amt.toLocaleString('en-IN')}</div>
-                    {info.bonusRate > 0 ? (
-                      <div className={`text-[10px] font-bold mt-0.5 ${selected ? 'text-violet-100' : 'text-emerald-700'}`}>
-                        +{info.bonusRate}% Bonus
-                      </div>
-                    ) : (
-                      <div className={`text-[10px] mt-0.5 ${selected ? 'text-violet-100' : 'text-slate-400'}`}>
-                        Instant
-                      </div>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-            <div className="md:col-span-5">
-              <label htmlFor="rzp-amount" className="block text-xs font-bold text-slate-700 mb-1.5">
-                Custom Amount (INR ₹)
-              </label>
-              <input
-                id="rzp-amount"
-                type="number"
-                min={MIN_DEPOSIT_INR}
-                max={MAX_DEPOSIT_INR}
-                step="1"
-                value={amountInr}
-                onChange={(e) => setAmountInr(Number(e.target.value) || 0)}
-                className="w-full px-3.5 py-2.5 text-sm font-mono font-bold rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
-              />
-            </div>
-
-            <div className="md:col-span-7 flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-600 pb-1">
-              <span className="inline-flex items-center gap-1.5">
-                <Smartphone className="h-3.5 w-3.5 text-violet-600" aria-hidden="true" />
-                UPI / PhonePe / GPay / Paytm QR
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <CreditCard className="h-3.5 w-3.5 text-violet-600" aria-hidden="true" />
-                Visa / Mastercard / RuPay
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <CheckCircle2 className="h-3.5 w-3.5 text-violet-600" aria-hidden="true" />
-                Netbanking &amp; Wallets
-              </span>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2 text-xs">
-            <div className="flex items-center justify-between text-slate-600">
-              <span>Deposit Amount</span>
-              <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                ₹{breakdown.amountInr.toFixed(2)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-slate-600">
-              <span>Bonus Credit {breakdown.bonusRate > 0 ? `(${breakdown.bonusRate}%)` : ''}</span>
-              <span className="font-mono font-semibold text-emerald-700 tabular-nums">
-                +₹{breakdown.bonusInr.toFixed(2)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-slate-600">
-              <span>Gateway Fee</span>
-              <span className="font-mono font-semibold text-slate-900">₹0.00</span>
-            </div>
-            <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-sm font-extrabold">
-              <span className="text-slate-900">Total Wallet Credit</span>
-              <span className="font-mono text-violet-700 tabular-nums">
-                ₹{breakdown.totalCreditInr.toFixed(2)}
-              </span>
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={submitting || configLoading || !config?.configured || !validation.valid}
-            className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-bold hover:from-violet-700 hover:to-indigo-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
-          >
-            {submitting ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                <span>Opening Razorpay Checkout...</span>
-              </>
-            ) : (
-              <>
-                <Lock className="h-4 w-4" aria-hidden="true" />
-                <span>Pay ₹{breakdown.amountInr.toFixed(2)} Securely with Razorpay</span>
-              </>
-            )}
-          </button>
-
-          {user?.authProvider !== 'google' && (
-            <p className="text-[11px] text-center text-slate-500">
-              Live Razorpay checkout requires signing in with Google so your payment is tied to a verified account.
-            </p>
-          )}
-        </form>
-      )}
-
-      {/* TAB 3: MANUAL TRANSFER (UTR) */}
+      {/* TAB 2: MANUAL TRANSFER (UTR) */}
       {mode === 'manual' && (
         <form
+          key="tab-manual"
           onSubmit={handleManualSubmit}
-          className="grid grid-cols-1 md:grid-cols-12 gap-5 rounded-2xl border border-slate-200 bg-slate-50 p-5 sm:p-6"
+          className="anim-panel-enter grid grid-cols-1 md:grid-cols-12 gap-5 rounded-2xl border border-slate-200 bg-slate-50 p-5 sm:p-6"
         >
           <div className="md:col-span-12 text-xs text-slate-600 bg-white border border-slate-200 rounded-xl px-4 py-3 flex items-start gap-2.5">
             <Clock className="h-4 w-4 text-violet-600 shrink-0 mt-0.5" aria-hidden="true" />
@@ -1245,17 +1023,30 @@ export const AddFundsPanel: React.FC = () => {
             </div>
             <button
               type="submit"
-              className="px-6 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer"
+              disabled={manualCooldown > 0}
+              className="anim-press px-6 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
             >
-              Submit for Verification
+              {formatCooldownLabel('Submit for Verification', manualCooldown)}
             </button>
           </div>
+          {manualCooldown > 0 && (
+            <p className="md:col-span-12 text-[11px] text-amber-700 text-right tabular-nums -mt-2">
+              Manual submission cooldown active — wait {manualCooldown}s before submitting again.
+            </p>
+          )}
         </form>
       )}
 
       {/* Deposit History */}
       <div>
-        <h3 className="text-sm font-bold text-slate-900 mb-3">Deposit History</h3>
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <h3 className="text-sm font-bold text-slate-900">Deposit History</h3>
+          {serverWallet?.durable && (
+            <span className="text-[11px] font-semibold text-emerald-700">
+              Verified Neon PostgreSQL Ledger
+            </span>
+          )}
+        </div>
         <div className="overflow-x-auto rounded-xl border border-slate-200">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
@@ -1270,28 +1061,73 @@ export const AddFundsPanel: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {deposits.map((d) => (
-                <tr key={d.id}>
-                  <td className="py-3 px-4 font-mono font-bold text-slate-900">{d.id}</td>
-                  <td className="py-3 px-4 font-semibold text-slate-700">{d.method}</td>
-                  <td className="py-3 px-4 font-mono text-slate-500">{d.reference}</td>
-                  <td className="py-3 px-4 text-right font-mono font-bold text-slate-900 tabular-nums">
-                    {formatCurrency(d.amountInr, currency)}
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700 tabular-nums">
-                    +{formatCurrency(d.bonusInr, currency)}
-                  </td>
-                  <td className="py-3 px-4 font-bold whitespace-nowrap">
-                    <span className={d.status === 'Completed' ? 'text-emerald-700' : 'text-amber-700'}>
-                      {d.status === 'Completed' ? 'Verified' : 'Pending'}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 text-slate-500 whitespace-nowrap">{d.createdAt}</td>
-                </tr>
-              ))}
+              {serverWallet?.durable
+                ? (
+                  <>
+                    {serverWallet.ledger.map((item) => (
+                      <tr key={item.transactionId}>
+                        <td className="py-3 px-4 font-mono font-bold text-slate-900">{item.transactionId}</td>
+                        <td className="py-3 px-4 font-semibold text-slate-700">FamGateway (UPI QR)</td>
+                        <td className="py-3 px-4 font-mono text-slate-500">{item.transactionReference}</td>
+                        <td className="py-3 px-4 text-right font-mono font-bold text-slate-900 tabular-nums">
+                          {formatCurrency(item.verifiedAmountPaise / 100, currency)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700 tabular-nums">
+                          +{formatCurrency(item.bonusPaise / 100, currency)}
+                        </td>
+                        <td className="py-3 px-4 font-bold whitespace-nowrap">
+                          <span className="text-emerald-700">Verified</span>
+                        </td>
+                        <td className="py-3 px-4 text-slate-500 whitespace-nowrap">
+                          {item.verifiedAt.slice(0, 16).replace('T', ' ')}
+                        </td>
+                      </tr>
+                    ))}
+                    {deposits
+                      .filter((d) => d.status === 'Pending')
+                      .map((d) => (
+                        <tr key={d.id}>
+                          <td className="py-3 px-4 font-mono font-bold text-slate-900">{d.id}</td>
+                          <td className="py-3 px-4 font-semibold text-slate-700">{d.method}</td>
+                          <td className="py-3 px-4 font-mono text-slate-500">{d.reference}</td>
+                          <td className="py-3 px-4 text-right font-mono font-bold text-slate-900 tabular-nums">
+                            {formatCurrency(d.amountInr, currency)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700 tabular-nums">
+                            +{formatCurrency(d.bonusInr, currency)}
+                          </td>
+                          <td className="py-3 px-4 font-bold whitespace-nowrap">
+                            <span className="text-amber-700">Pending</span>
+                          </td>
+                          <td className="py-3 px-4 text-slate-500 whitespace-nowrap">{d.createdAt}</td>
+                        </tr>
+                      ))}
+                  </>
+                )
+                : deposits.map((d) => (
+                  <tr key={d.id}>
+                    <td className="py-3 px-4 font-mono font-bold text-slate-900">{d.id}</td>
+                    <td className="py-3 px-4 font-semibold text-slate-700">{d.method}</td>
+                    <td className="py-3 px-4 font-mono text-slate-500">{d.reference}</td>
+                    <td className="py-3 px-4 text-right font-mono font-bold text-slate-900 tabular-nums">
+                      {formatCurrency(d.amountInr, currency)}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700 tabular-nums">
+                      +{formatCurrency(d.bonusInr, currency)}
+                    </td>
+                    <td className="py-3 px-4 font-bold whitespace-nowrap">
+                      <span className={d.status === 'Completed' ? 'text-emerald-700' : 'text-amber-700'}>
+                        {d.status === 'Completed' ? 'Verified' : 'Pending'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-slate-500 whitespace-nowrap">{d.createdAt}</td>
+                  </tr>
+                ))}
             </tbody>
           </table>
-          {deposits.length === 0 && (
+          {(serverWallet?.durable
+            ? serverWallet.ledger.length === 0 && deposits.filter((d) => d.status === 'Pending').length === 0
+            : deposits.length === 0) && (
             <div className="p-8 text-center text-slate-500">No deposits recorded yet.</div>
           )}
         </div>

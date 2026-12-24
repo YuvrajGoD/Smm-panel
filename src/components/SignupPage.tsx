@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import { Activity, ArrowRight, Check, Eye, EyeOff } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
+import { formatCooldownLabel, useActionCooldowns } from '../hooks/useActionCooldown';
 import { validateSignupForm } from '../utils/panelLogic';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
+const SIGNUP_COOLDOWN_KEYS = ['auth_google', 'auth_signup'] as const;
+
 export const SignupPage: React.FC = () => {
-  const { registerUser, loginWithGoogle, authLoading, navigate, setLoginModalOpen } = usePanel();
+  const { registerUser, loginWithGoogle, authLoading, navigate, setLoginModalOpen, toast } = usePanel();
   const [form, setForm] = useState({
     username: '',
     email: '',
@@ -19,8 +22,17 @@ export const SignupPage: React.FC = () => {
   const [showConfirm, setShowConfirm] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [googleError, setGoogleError] = useState('');
+  const { getRemaining, consume } = useActionCooldowns(SIGNUP_COOLDOWN_KEYS);
+
+  const googleCooldown = getRemaining('auth_google');
+  const signupCooldown = getRemaining('auth_signup');
 
   const handleGoogleSignIn = async () => {
+    const check = consume('auth_google');
+    if (!check.allowed) {
+      setGoogleError(check.message || 'Please wait before trying Google sign-in again.');
+      return;
+    }
     setGoogleError('');
     const res = await loginWithGoogle();
     if (!res.ok) {
@@ -46,6 +58,11 @@ export const SignupPage: React.FC = () => {
     const errs = validateSignupForm(form);
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
+      return;
+    }
+    const check = consume('auth_signup');
+    if (!check.allowed) {
+      toast(check.message || 'Please wait before submitting again.', 'error');
       return;
     }
     registerUser({
@@ -123,6 +140,7 @@ export const SignupPage: React.FC = () => {
             <GoogleSignInButton
               label="Continue with Google"
               loading={authLoading}
+              cooldownSeconds={googleCooldown}
               onClick={handleGoogleSignIn}
             />
             <div className="relative flex items-center py-1">
@@ -273,11 +291,17 @@ export const SignupPage: React.FC = () => {
 
             <button
               type="submit"
-              className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-bold hover:from-violet-700 hover:to-indigo-700 transition-colors cursor-pointer mt-2"
+              disabled={signupCooldown > 0}
+              className="anim-press w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-bold hover:from-violet-700 hover:to-indigo-700 cursor-pointer mt-2 disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
             >
-              <span>Create Account</span>
-              <ArrowRight className="h-4 w-4" />
+              <span>{formatCooldownLabel('Create Account', signupCooldown)}</span>
+              {signupCooldown <= 0 && <ArrowRight className="h-4 w-4" />}
             </button>
+            {signupCooldown > 0 && (
+              <p className="text-[11px] text-amber-700 text-center tabular-nums">
+                Registration cooldown active — please wait {signupCooldown}s before trying again.
+              </p>
+            )}
           </form>
 
           <p className="text-center text-xs text-slate-500 mt-5">

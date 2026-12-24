@@ -7,6 +7,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
+import { formatCooldownLabel, useActionCooldown } from '../hooks/useActionCooldown';
 import { ASSETS, FAQ_CATEGORIES, FAQ_ITEMS, SLA_MATRIX, VIDEO_TUTORIALS } from '../data/siteContent';
 
 export const TermsPolicyPage: React.FC<{ heading?: string }> = ({ heading = 'Terms of Service & Policies' }) => {
@@ -202,11 +203,17 @@ export const ContactPage: React.FC = () => {
   const [email, setEmail] = useState('');
   const [message, setMessage] = useState('');
   const [submitted, setSubmitted] = useState(false);
+  const contactCooldown = useActionCooldown('contact_submit');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || !message.trim()) {
       toast('Please fill your name, a valid email, and message.', 'error');
+      return;
+    }
+    const check = contactCooldown.consume();
+    if (!check.allowed) {
+      toast(check.message || 'Please wait before sending another message.', 'error');
       return;
     }
     setSubmitted(true);
@@ -279,10 +286,16 @@ export const ContactPage: React.FC = () => {
             </div>
             <button
               type="submit"
-              className="w-full py-3 rounded-xl bg-violet-600 text-white text-sm font-bold hover:bg-violet-700 cursor-pointer"
+              disabled={contactCooldown.isCoolingDown}
+              className="anim-press w-full py-3 rounded-xl bg-violet-600 text-white text-sm font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
             >
-              Send Message
+              {formatCooldownLabel('Send Message', contactCooldown.remainingSeconds)}
             </button>
+            {contactCooldown.isCoolingDown && (
+              <p className="text-[11px] text-amber-700 text-center tabular-nums">
+                Message cooldown active — wait {contactCooldown.remainingSeconds}s before sending another message.
+              </p>
+            )}
           </form>
         )}
       </div>
@@ -369,11 +382,11 @@ export const TutorialsPage: React.FC = () => {
 
       {active && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
+          className="anim-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-xl rounded-2xl bg-white overflow-hidden shadow-2xl">
+          <div className="anim-modal-enter w-full max-w-xl rounded-2xl bg-white overflow-hidden shadow-2xl">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
               <h3 className="text-base font-extrabold text-slate-900">{active.title}</h3>
               <button
@@ -442,7 +455,7 @@ export const FaqHubPage: React.FC = () => {
               <ChevronDown className={`h-4 w-4 text-slate-500 transition-transform ${open === idx ? 'rotate-180' : ''}`} />
             </button>
             {open === idx && (
-              <div className="px-5 pb-4 pt-2 border-t border-slate-100 text-sm text-slate-600 leading-relaxed">{item.a}</div>
+              <div className="anim-panel-enter px-5 pb-4 pt-2 border-t border-slate-100 text-sm text-slate-600 leading-relaxed">{item.a}</div>
             )}
           </div>
         ))}
