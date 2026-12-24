@@ -559,9 +559,18 @@ let neonStoreInstance: NeonPaymentStore | null = null;
 let overrideStoreForTests: PaymentStore | null = null;
 
 export function getDatabaseUrl(): string | null {
-  const raw = (process.env.DATABASE_URL || '').trim();
-  if (!raw || !isValidPostgresUrl(raw)) return null;
-  return raw;
+  const candidates = [
+    process.env.DATABASE_URL,
+    process.env.POSTGRES_URL,
+    process.env.DATABASE_URL_UNPOOLED,
+  ];
+  for (const candidate of candidates) {
+    const raw = (candidate || '').trim();
+    if (raw && isValidPostgresUrl(raw)) {
+      return raw;
+    }
+  }
+  return null;
 }
 
 export function isDatabaseConfigured(): boolean {
