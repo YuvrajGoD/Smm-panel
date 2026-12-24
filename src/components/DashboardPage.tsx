@@ -1,0 +1,932 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Copy,
+  Globe,
+  KeyRound,
+  Layers,
+  ListOrdered,
+  LogOut,
+  MessageSquare,
+  PlusCircle,
+  RefreshCw,
+  Wallet,
+} from 'lucide-react';
+import { usePanel } from '../context/PanelContext';
+import { GoogleSignInButton } from './GoogleSignInButton';
+import { AddFundsPanel } from './AddFundsPanel';
+import { SMM_SERVICES } from '../data/services';
+import type { CurrencyCode, OrderStatus, SupportTicket } from '../types/smm';
+import {
+  calculateOrderCharge,
+  CURRENCY_RATES,
+  formatCurrency,
+  parseMassOrderLines,
+  validateNewOrder,
+} from '../utils/panelLogic';
+import { safeHttpsUrl } from '../utils/paymentLogic';
+
+type DashTab = 'new' | 'mass' | 'orders' | 'funds' | 'tickets' | 'child' | 'account';
+
+const ORDER_STATUS_TABS: ('All' | OrderStatus)[] = [
+  'All',
+  'Pending',
+  'In Progress',
+  'Completed',
+  'Partial',
+  'Cancelled',
+];
+
+export const DashboardPage: React.FC = () => {
+  const {
+    user,
+    currency,
+    setCurrency,
+    orders,
+    tickets,
+    childPanels,
+    searchParams,
+    setLoginModalOpen,
+    loginWithGoogle,
+    authLoading,
+    navigate,
+    logout,
+    placeOrder,
+    placeMassOrders,
+    requestRefill,
+    cancelOrder,
+    regenerateApiKey,
+    createTicket,
+    replyTicket,
+    orderChildPanel,
+    toast,
+  } = usePanel();
+  const [googleError, setGoogleError] = useState('');
+
+  const initialTab = (searchParams.get('tab') as DashTab) || 'new';
+  const [tab, setTab] = useState<DashTab>(initialTab);
+
+  // New Order State
+  const initialServiceId = Number(searchParams.get('service')) || 1012;
+  const [serviceId, setServiceId] = useState(initialServiceId);
+  const selectedService = useMemo(
+    () => SMM_SERVICES.find((s) => s.id === serviceId) ?? SMM_SERVICES[0],
+    [serviceId]
+  );
+  const [orderLink, setOrderLink] = useState(searchParams.get('link') || '');
+  const [orderQty, setOrderQty] = useState<number>(Number(searchParams.get('qty')) || selectedService.min);
+  const [isDrip, setIsDrip] = useState(false);
+  const [runs, setRuns] = useState(5);
+  const [intervalMin, setIntervalMin] = useState(60);
+  const [orderError, setOrderError] = useState('');
+
+  // Mass Order State
+  const [massText, setMassText] = useState('');
+  const massParsed = useMemo(() => parseMassOrderLines(massText, SMM_SERVICES), [massText]);
+
+  // Orders Filter
+  const [statusFilter, setStatusFilter] = useState<'All' | OrderStatus>('All');
+  const [orderSearch, setOrderSearch] = useState('');
+
+  // Tickets
+  const [tSubject, setTSubject] = useState('');
+  const [tCategory, setTCategory] = useState<SupportTicket['category']>('Order Issue');
+  const [tOrderId, setTOrderId] = useState('');
+  const [tMessage, setTMessage] = useState('');
+  const [activeTicketId, setActiveTicketId] = useState<number>(tickets[0]?.id ?? 0);
+  const [replyText, setReplyText] = useState('');
+
+  // Child Panel
+  const [cpDomain, setCpDomain] = useState('');
+  const [cpCurrency, setCpCurrency] = useState<CurrencyCode>('INR');
+  const [cpAdmin, setCpAdmin] = useState('');
+  const [cpError, setCpError] = useState('');
+
+  useEffect(() => {
+    const t = searchParams.get('tab') as DashTab | null;
+    if (t) setTab(t);
+    const sid = Number(searchParams.get('service'));
+    if (sid && SMM_SERVICES.some((s) => s.id === sid)) {
+      setServiceId(sid);
+    }
+  }, [searchParams]);
+
+  if (!user) {
+    const handleGoogleSignIn = async () => {
+      setGoogleError('');
+      const res = await loginWithGoogle();
+      if (!res.ok) {
+        setGoogleError(res.error || 'Unable to sign in with Google.');
+      }
+    };
+
+    return (
+      <div className="max-w-xl mx-auto px-4 sm:px-6 py-20 text-center">
+        <div className="rounded-3xl border border-slate-200 bg-white p-10 space-y-5">
+          <span className="h-14 w-14 rounded-2xl bg-violet-100 text-violet-700 mx-auto flex items-center justify-center">
+            <Layers className="h-7 w-7" />
+          </span>
+          <h1 className="text-2xl font-extrabold text-slate-900">Sign in to access your dashboard</h1>
+          <p className="text-sm text-slate-600">
+            Sign in to view live service pricing, enter links and quantities, place orders, and manage your wallet.
+          </p>
+          {googleError && (
+            <div className="rounded-lg bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700 text-left">
+              {googleError}
+            </div>
+          )}
+          <div className="max-w-xs mx-auto space-y-3 pt-1">
+            <GoogleSignInButton
+              label="Continue with Google"
+              loading={authLoading}
+              onClick={handleGoogleSignIn}
+            />
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setLoginModalOpen(true)}
+                className="flex-1 px-5 py-2.5 rounded-xl bg-violet-600 text-white text-sm font-bold hover:bg-violet-700 cursor-pointer whitespace-nowrap"
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/signup')}
+                className="flex-1 px-5 py-2.5 rounded-xl border border-slate-200 text-slate-800 text-sm font-bold hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              >
+                Create Account
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const orderCharge = calculateOrderCharge(selectedService.ratePer1kInr, orderQty, isDrip ? runs : 1);
+
+  const handlePlaceOrder = (e: React.FormEvent) => {
+    e.preventDefault();
+    const validation = validateNewOrder(selectedService, orderLink, orderQty, user.balanceInr, isDrip, runs);
+    if (!validation.valid) {
+      setOrderError(validation.error || 'Invalid order details.');
+      return;
+    }
+    const res = placeOrder({
+      service: selectedService,
+      link: orderLink,
+      quantity: orderQty,
+      isDripFeed: isDrip,
+      runs,
+      intervalMinutes: intervalMin,
+    });
+    if (!res.ok) {
+      setOrderError(res.error || 'Unable to place order.');
+      return;
+    }
+    setOrderError('');
+    setOrderLink('');
+    setTab('orders');
+  };
+
+  const handleMassSubmit = () => {
+    const validLines = massParsed.lines.filter((l) => !l.error);
+    if (validLines.length === 0) {
+      toast('Fix malformed lines before submitting.', 'error');
+      return;
+    }
+    const items = validLines
+      .map((line) => {
+        const svc = SMM_SERVICES.find((s) => s.id === line.serviceId);
+        return svc ? { service: svc, link: line.link, quantity: line.quantity } : null;
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+    if (items.length === 0) {
+      toast('No valid services found in batch.', 'error');
+      return;
+    }
+    const res = placeMassOrders(items);
+    if (!res.ok) {
+      toast(res.error || 'Insufficient balance for mass order batch.', 'error');
+      return;
+    }
+    setMassText('');
+    setTab('orders');
+  };
+
+  const visibleOrders = orders.filter((o) => {
+    if (statusFilter !== 'All' && o.status !== statusFilter) return false;
+    if (orderSearch.trim()) {
+      const q = orderSearch.trim().toLowerCase();
+      return `${o.id} ${o.serviceName} ${o.link} ${o.platform}`.toLowerCase().includes(q);
+    }
+    return true;
+  });
+
+  const handleCreateTicket = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tSubject.trim() || !tMessage.trim()) {
+      toast('Please fill both subject and message.', 'error');
+      return;
+    }
+    createTicket(tSubject, tCategory, tOrderId, tMessage);
+    setTSubject('');
+    setTOrderId('');
+    setTMessage('');
+  };
+
+  const handleOrderChildPanel = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(cpDomain.trim())) {
+      setCpError('Enter a valid domain name (e.g. mysmmpanel.com).');
+      return;
+    }
+    if (cpAdmin.trim().length < 3) {
+      setCpError('Admin username must be at least 3 characters.');
+      return;
+    }
+    const res = orderChildPanel(cpDomain, cpCurrency, cpAdmin);
+    if (!res.ok) {
+      setCpError(res.error || 'Could not order child panel.');
+      return;
+    }
+    setCpError('');
+    setCpDomain('');
+    setCpAdmin('');
+  };
+
+  const activeTicket = tickets.find((t) => t.id === activeTicketId) ?? tickets[0];
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+      {/* Top KPI Summary Bar */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="rounded-2xl border border-slate-200 bg-white p-5">
+          <div className="text-xs font-semibold text-slate-500">Wallet Balance</div>
+          <div data-testid="dash-balance" className="text-2xl font-extrabold text-violet-700 font-mono tabular-nums mt-1">
+            {formatCurrency(user.balanceInr, currency)}
+          </div>
+          <button
+            type="button"
+            onClick={() => setTab('funds')}
+            className="text-xs font-bold text-violet-700 hover:underline mt-1 cursor-pointer"
+          >
+            + Add Funds (0% Fee)
+          </button>
+        </div>
+        <div className="rounded-2xl border border-slate-200 bg-white p-5">
+          <div className="text-xs font-semibold text-slate-500">Total Spent</div>
+          <div className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums mt-1">
+            {formatCurrency(user.spentMonthInr, currency, 0)}
+          </div>
+          <div className="text-xs text-slate-500 mt-1">Tier: {user.tier}</div>
+        </div>
+        <div className="rounded-2xl border border-slate-200 bg-white p-5">
+          <div className="text-xs font-semibold text-slate-500">Total Orders</div>
+          <div data-testid="dash-total-orders" className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums mt-1">
+            {user.totalOrders.toLocaleString()}
+          </div>
+          <div className="text-xs text-slate-500 mt-1">{orders.length} recent records shown</div>
+        </div>
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            {safeHttpsUrl(user.photoURL) && (
+              <img
+                src={safeHttpsUrl(user.photoURL) || undefined}
+                alt={user.username}
+                referrerPolicy="no-referrer"
+                className="h-10 w-10 rounded-full object-cover border border-slate-200 shrink-0"
+              />
+            )}
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-500">
+                {user.authProvider === 'google' ? 'Signed in with Google' : 'Signed in as'}
+              </div>
+              <div className="text-base font-extrabold text-slate-900 truncate mt-0.5">{user.username}</div>
+              <select
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                aria-label="Dashboard display currency"
+                className="mt-0.5 text-xs font-semibold text-violet-700 bg-transparent focus:outline-none cursor-pointer"
+              >
+                {(Object.keys(CURRENCY_RATES) as CurrencyCode[]).map((c) => (
+                  <option key={c} value={c}>{CURRENCY_RATES[c].label}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={logout}
+            className="h-10 w-10 rounded-xl border border-slate-200 text-slate-500 hover:text-red-600 hover:border-red-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
+            aria-label="Sign out"
+            title="Sign out"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Main Workspace */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Sidebar Navigation */}
+        <aside className="lg:col-span-3 rounded-2xl border border-slate-200 bg-white p-2 space-y-1">
+          {(
+            [
+              { id: 'new', label: 'New Order', icon: PlusCircle },
+              { id: 'mass', label: 'Mass Order', icon: Layers },
+              { id: 'orders', label: 'Orders History', icon: ListOrdered },
+              { id: 'funds', label: 'Add Funds', icon: Wallet },
+              { id: 'tickets', label: 'Support Tickets', icon: MessageSquare },
+              { id: 'child', label: 'Child Panel', icon: Globe },
+              { id: 'account', label: 'API & Account', icon: KeyRound },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`w-full px-4 py-2.5 rounded-xl flex items-center gap-3 text-sm font-bold transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-violet-600 text-white'
+                    : 'text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </aside>
+
+        {/* Active Panel */}
+        <section className="lg:col-span-9 rounded-2xl border border-slate-200 bg-white p-6">
+          {/* NEW ORDER */}
+          {tab === 'new' && (
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+              <form onSubmit={handlePlaceOrder} className="xl:col-span-8 space-y-4">
+                <div>
+                  <h2 className="text-xl font-extrabold text-slate-900">Place New Wholesale Order</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">Instant automated dispatch via direct provider nodes.</p>
+                </div>
+
+                {orderError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700">
+                    {orderError}
+                  </div>
+                )}
+
+                <div>
+                  <label htmlFor="ord-service" className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Service
+                  </label>
+                  <select
+                    id="ord-service"
+                    value={serviceId}
+                    onChange={(e) => {
+                      const nextId = Number(e.target.value);
+                      setServiceId(nextId);
+                      const nextSvc = SMM_SERVICES.find((s) => s.id === nextId);
+                      if (nextSvc) setOrderQty(nextSvc.min);
+                    }}
+                    className="w-full px-3.5 pr-9 py-2.5 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500 truncate"
+                  >
+                    {SMM_SERVICES.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        #{s.id} · {s.platform} — {s.name} ({formatCurrency(s.ratePer1kInr, currency)}/1k)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="ord-link" className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Target Link or Username
+                  </label>
+                  <input
+                    id="ord-link"
+                    type="text"
+                    maxLength={512}
+                    value={orderLink}
+                    onChange={(e) => setOrderLink(e.target.value)}
+                    placeholder="https://www.instagram.com/yourhandle/"
+                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="ord-qty" className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Quantity ({selectedService.min.toLocaleString()} – {selectedService.max.toLocaleString()})
+                    </label>
+                    <input
+                      id="ord-qty"
+                      type="number"
+                      value={orderQty}
+                      onChange={(e) => setOrderQty(Number(e.target.value) || 0)}
+                      className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                    />
+                  </div>
+                  <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-2.5 flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-500">Order Charge</span>
+                    <span className="text-lg font-extrabold text-violet-700 font-mono tabular-nums">
+                      {formatCurrency(orderCharge, currency)}
+                    </span>
+                  </div>
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={isDrip}
+                    onChange={(e) => setIsDrip(e.target.checked)}
+                    className="rounded border-slate-300 text-violet-600 focus:ring-violet-500"
+                  />
+                  <span>Enable Drip-Feed (gradual staggered delivery)</span>
+                </label>
+
+                {isDrip && (
+                  <div className="grid grid-cols-2 gap-4 rounded-xl border border-violet-100 bg-violet-50/50 p-4">
+                    <div>
+                      <label htmlFor="drip-runs" className="block text-xs font-bold text-slate-700 mb-1">
+                        Runs (2–100)
+                      </label>
+                      <input
+                        id="drip-runs"
+                        type="number"
+                        min={2}
+                        max={100}
+                        value={runs}
+                        onChange={(e) => setRuns(Number(e.target.value) || 2)}
+                        className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="drip-int" className="block text-xs font-bold text-slate-700 mb-1">
+                        Interval (minutes)
+                      </label>
+                      <input
+                        id="drip-int"
+                        type="number"
+                        min={5}
+                        value={intervalMin}
+                        onChange={(e) => setIntervalMin(Number(e.target.value) || 60)}
+                        className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 bg-white"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  className="w-full py-3 rounded-xl bg-violet-600 text-white text-sm font-bold hover:bg-violet-700 transition-colors cursor-pointer"
+                >
+                  Submit Order ({formatCurrency(orderCharge, currency)})
+                </button>
+              </form>
+
+              <div className="xl:col-span-4 rounded-xl border border-slate-200 bg-slate-50 p-5 space-y-3 text-xs">
+                <div className="font-bold text-slate-900 text-sm">Service Specifications</div>
+                <div className="flex justify-between py-1.5 border-b border-slate-200/70">
+                  <span className="text-slate-500">Service ID</span>
+                  <span className="font-mono font-bold text-slate-900">#{selectedService.id}</span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-slate-200/70">
+                  <span className="text-slate-500">Start Time</span>
+                  <span className="font-semibold text-slate-900">{selectedService.startTime}</span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-slate-200/70">
+                  <span className="text-slate-500">Speed</span>
+                  <span className="font-semibold text-slate-900">{selectedService.speed}</span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-slate-200/70">
+                  <span className="text-slate-500">Warranty</span>
+                  <span className="font-semibold text-emerald-700">{selectedService.refillLabel}</span>
+                </div>
+                <div className="flex justify-between py-1.5">
+                  <span className="text-slate-500">Avg Completion</span>
+                  <span className="font-semibold text-slate-900">{selectedService.avgTime}</span>
+                </div>
+                <p className="text-slate-600 leading-relaxed pt-2">{selectedService.description}</p>
+              </div>
+            </div>
+          )}
+
+          {/* MASS ORDER */}
+          {tab === 'mass' && (
+            <div className="space-y-5">
+              <div>
+                <h2 className="text-xl font-extrabold text-slate-900">Mass Order Submission</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  One order per line using exact format: <code className="font-mono font-bold text-violet-700">service_id | link | quantity</code>
+                </p>
+              </div>
+
+              <textarea
+                rows={7}
+                value={massText}
+                onChange={(e) => setMassText(e.target.value)}
+                aria-label="Mass order lines"
+                className="w-full p-4 rounded-xl border border-slate-200 font-mono text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-violet-500"
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-slate-50 p-4 border border-slate-200">
+                <div className="flex items-center gap-6 text-xs">
+                  <span>Valid lines: <strong className="text-emerald-700 tabular-nums">{massParsed.validCount}</strong></span>
+                  <span>Errors: <strong className="text-red-700 tabular-nums">{massParsed.errorCount}</strong></span>
+                  <span>Total: <strong className="font-mono text-violet-700 tabular-nums">{formatCurrency(massParsed.totalChargeInr, currency)}</strong></span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleMassSubmit}
+                  className="px-5 py-2.5 rounded-lg bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer"
+                >
+                  Place {massParsed.validCount} Valid Orders
+                </button>
+              </div>
+
+              {massParsed.lines.length > 0 && (
+                <div className="space-y-2 text-xs">
+                  {massParsed.lines.map((line) => (
+                    <div
+                      key={line.lineNumber}
+                      className={`px-3.5 py-2 rounded-lg border flex items-center justify-between gap-3 ${
+                        line.error ? 'bg-red-50 border-red-200 text-red-700' : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      }`}
+                    >
+                      <span className="truncate font-mono">
+                        Line {line.lineNumber}: {line.error ? line.error : `#${line.serviceId} · ${line.quantity.toLocaleString()} qty`}
+                      </span>
+                      {!line.error && (
+                        <span className="font-mono font-bold tabular-nums shrink-0">
+                          {formatCurrency(line.chargeInr, currency)}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ORDERS HISTORY */}
+          {tab === 'orders' && (
+            <div className="space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <h2 className="text-xl font-extrabold text-slate-900">Orders History</h2>
+                <input
+                  type="search"
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                  placeholder="Search order ID, link, service..."
+                  aria-label="Search orders"
+                  className="px-3.5 py-2 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500 w-full sm:w-64"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                {ORDER_STATUS_TABS.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setStatusFilter(s)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+                      statusFilter === s ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 font-bold text-slate-500 border-b border-slate-200">
+                      <th className="py-3 px-4">ID</th>
+                      <th className="py-3 px-4">Service &amp; Link</th>
+                      <th className="py-3 px-4 text-right">Charge</th>
+                      <th className="py-3 px-4 text-right">Qty / Rem</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {visibleOrders.map((o) => (
+                      <tr key={o.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 font-mono font-bold text-slate-900 tabular-nums">#{o.id}</td>
+                        <td className="py-3 px-4 max-w-xs">
+                          <div className="font-semibold text-slate-900 truncate">{o.serviceName}</div>
+                          <div className="text-[11px] text-slate-500 truncate mt-0.5">{o.link}</div>
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-bold text-violet-700 tabular-nums whitespace-nowrap">
+                          {formatCurrency(o.chargeInr, currency)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono text-slate-600 tabular-nums whitespace-nowrap">
+                          {o.quantity.toLocaleString()} / {o.remains.toLocaleString()}
+                        </td>
+                        <td className="py-3 px-4 font-bold whitespace-nowrap">
+                          <span
+                            className={
+                              o.status === 'Completed'
+                                ? 'text-emerald-700'
+                                : o.status === 'Cancelled'
+                                  ? 'text-red-700'
+                                  : o.status === 'Partial'
+                                    ? 'text-amber-700'
+                                    : 'text-violet-700'
+                            }
+                          >
+                            {o.status}
+                          </span>
+                          {o.refillRequested && (
+                            <span className="block text-[10px] text-emerald-600">Refill active</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                          {o.refillAllowed && !o.refillRequested && (o.status === 'Completed' || o.status === 'Partial') && (
+                            <button
+                              type="button"
+                              onClick={() => requestRefill(o.id)}
+                              className="px-2.5 py-1 rounded bg-emerald-50 text-emerald-700 font-bold hover:bg-emerald-100 cursor-pointer"
+                            >
+                              Refill
+                            </button>
+                          )}
+                          {o.cancelAllowed && (o.status === 'Pending' || o.status === 'In Progress') && (
+                            <button
+                              type="button"
+                              onClick={() => cancelOrder(o.id)}
+                              className="px-2.5 py-1 rounded bg-red-50 text-red-700 font-bold hover:bg-red-100 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {visibleOrders.length === 0 && (
+                  <div className="p-8 text-center text-slate-500">No matching orders found.</div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ADD FUNDS */}
+          {tab === 'funds' && <AddFundsPanel />}
+
+          {/* SUPPORT TICKETS */}
+          {tab === 'tickets' && (
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+              <form onSubmit={handleCreateTicket} className="xl:col-span-5 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-5">
+                <h2 className="text-base font-extrabold text-slate-900">Open New Ticket</h2>
+                <input
+                  type="text"
+                  value={tSubject}
+                  onChange={(e) => setTSubject(e.target.value)}
+                  placeholder="Subject"
+                  aria-label="Ticket subject"
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white"
+                />
+                <select
+                  value={tCategory}
+                  onChange={(e) => setTCategory(e.target.value as SupportTicket['category'])}
+                  aria-label="Ticket category"
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white"
+                >
+                  <option value="Order Issue">Order Issue</option>
+                  <option value="Refill Request">Refill Request</option>
+                  <option value="Payment / Deposit">Payment / Deposit</option>
+                  <option value="API Support">API Support</option>
+                  <option value="Child Panel">Child Panel</option>
+                </select>
+                <input
+                  type="text"
+                  value={tOrderId}
+                  onChange={(e) => setTOrderId(e.target.value)}
+                  placeholder="Order ID (optional)"
+                  aria-label="Related order ID"
+                  className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 bg-white"
+                />
+                <textarea
+                  rows={4}
+                  value={tMessage}
+                  onChange={(e) => setTMessage(e.target.value)}
+                  placeholder="Describe your request..."
+                  aria-label="Ticket message"
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white"
+                />
+                <button
+                  type="submit"
+                  className="w-full py-2.5 rounded-lg bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer"
+                >
+                  Submit Ticket
+                </button>
+              </form>
+
+              <div className="xl:col-span-7 space-y-4">
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                  {tickets.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setActiveTicketId(t.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+                        activeTicket?.id === t.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      #{t.id} · {t.status}
+                    </button>
+                  ))}
+                </div>
+
+                {activeTicket && (
+                  <div className="rounded-xl border border-slate-200 p-5 space-y-4">
+                    <div>
+                      <div className="text-xs font-semibold text-violet-700">
+                        {activeTicket.category} {activeTicket.orderId ? `· Order #${activeTicket.orderId}` : ''}
+                      </div>
+                      <h3 className="text-base font-extrabold text-slate-900 mt-0.5">{activeTicket.subject}</h3>
+                    </div>
+                    <div className="space-y-3 max-h-60 overflow-y-auto pr-1">
+                      {activeTicket.messages.map((m, i) => (
+                        <div
+                          key={i}
+                          className={`rounded-xl p-3 text-xs ${
+                            m.sender === 'support' ? 'bg-violet-50 text-slate-800 border border-violet-100' : 'bg-slate-50 text-slate-800 border border-slate-200'
+                          }`}
+                        >
+                          <div className="font-bold text-[11px] mb-1">
+                            {m.sender === 'support' ? 'PulseSMM Support Desk' : user.username} · {m.time}
+                          </div>
+                          <p>{m.text}</p>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={replyText}
+                        onChange={(e) => setReplyText(e.target.value)}
+                        placeholder="Write a reply..."
+                        className="flex-1 px-3 py-2 text-xs rounded-lg border border-slate-200"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!replyText.trim()) return;
+                          replyTicket(activeTicket.id, replyText);
+                          setReplyText('');
+                        }}
+                        className="px-4 py-2 rounded-lg bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer"
+                      >
+                        Send
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* CHILD PANEL */}
+          {tab === 'child' && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="text-xl font-extrabold text-slate-900">Launch Your White-Label Child Panel</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Run your own independent SMM reseller storefront synced automatically to PulseSMM API nodes.
+                </p>
+              </div>
+              <form onSubmit={handleOrderChildPanel} className="grid grid-cols-1 md:grid-cols-3 gap-4 rounded-xl border border-slate-200 bg-slate-50 p-5">
+                {cpError && (
+                  <div className="md:col-span-3 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs font-semibold text-red-700">
+                    {cpError}
+                  </div>
+                )}
+                <div>
+                  <label htmlFor="cp-domain" className="block text-xs font-bold text-slate-700 mb-1">Domain Name</label>
+                  <input
+                    id="cp-domain"
+                    type="text"
+                    maxLength={253}
+                    value={cpDomain}
+                    onChange={(e) => setCpDomain(e.target.value)}
+                    placeholder="mybrandpanel.com"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="cp-admin" className="block text-xs font-bold text-slate-700 mb-1">Admin Username</label>
+                  <input
+                    id="cp-admin"
+                    type="text"
+                    value={cpAdmin}
+                    onChange={(e) => setCpAdmin(e.target.value)}
+                    placeholder="admin_owner"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="cp-curr" className="block text-xs font-bold text-slate-700 mb-1">Storefront Currency</label>
+                  <select
+                    id="cp-curr"
+                    value={cpCurrency}
+                    onChange={(e) => setCpCurrency(e.target.value as CurrencyCode)}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white"
+                  >
+                    {(Object.keys(CURRENCY_RATES) as CurrencyCode[]).map((c) => (
+                      <option key={c} value={c}>{CURRENCY_RATES[c].label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="md:col-span-3 flex justify-end">
+                  <button
+                    type="submit"
+                    className="px-5 py-2.5 rounded-lg bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer"
+                  >
+                    Deploy Child Panel (₹2,100/mo)
+                  </button>
+                </div>
+              </form>
+
+              {childPanels.length > 0 && (
+                <div className="space-y-2">
+                  {childPanels.map((cp) => (
+                    <div key={cp.id} className="rounded-xl border border-slate-200 p-4 flex items-center justify-between text-xs">
+                      <div>
+                        <div className="font-bold text-slate-900 text-sm">{cp.domain}</div>
+                        <div className="text-slate-500 mt-0.5">Admin: {cp.adminUsername} · Currency: {cp.currency}</div>
+                      </div>
+                      <span className="font-bold text-emerald-700">{cp.status}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* API & ACCOUNT */}
+          {tab === 'account' && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="text-xl font-extrabold text-slate-900">API Key &amp; Account Settings</h2>
+                <p className="text-xs text-slate-500 mt-0.5">Keep your secret API key confidential—it authorizes automated orders from your balance.</p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 space-y-3">
+                <div className="text-xs font-bold text-slate-700">Secret REST API v2 Key</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="flex-1 min-w-[220px] px-3.5 py-2.5 rounded-lg bg-white border border-slate-200 font-mono text-xs text-slate-900">
+                    {user.apiKey}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(user.apiKey).catch(() => {});
+                      toast('API key copied to clipboard.', 'info');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Copy</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={regenerateApiKey}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-violet-600 cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Regenerate</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+                <div className="rounded-xl border border-slate-200 p-4">
+                  <div className="text-xs text-slate-500">Full Name</div>
+                  <div className="font-bold text-slate-900 mt-0.5">{user.firstName} {user.lastName}</div>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-4">
+                  <div className="text-xs text-slate-500">Email Address</div>
+                  <div className="font-bold text-slate-900 mt-0.5">{user.email}</div>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-4">
+                  <div className="text-xs text-slate-500">WhatsApp</div>
+                  <div className="font-bold text-slate-900 font-mono mt-0.5">{user.whatsapp}</div>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-4">
+                  <div className="text-xs text-slate-500">Reseller Tier</div>
+                  <div className="font-bold text-violet-700 mt-0.5">{user.tier}</div>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,118 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile synced for Google-authenticated PulseSMM users.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "description": "Display handle shown inside the dashboard.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email address (PII).",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "firstName": {
+          "type": "string",
+          "description": "User first name.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "lastName": {
+          "type": "string",
+          "description": "User last name.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "whatsapp": {
+          "type": "string",
+          "description": "Optional WhatsApp number (PII).",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional Google profile photo URL.",
+          "minLength": 0,
+          "maxLength": 512
+        },
+        "apiKey": {
+          "type": "string",
+          "description": "Client API key token displayed in dashboard.",
+          "minLength": 8,
+          "maxLength": 128
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google"],
+          "description": "Authentication provider used to create the account."
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["Reseller", "Agency VIP", "Direct Node"],
+          "description": "Account tier level (system-initialized to Reseller)."
+        },
+        "balanceInr": {
+          "type": "number",
+          "description": "Account wallet balance in INR (server-controlled; initialized to 0)."
+        },
+        "spentMonthInr": {
+          "type": "number",
+          "description": "Total spent in INR (server-controlled; initialized to 0)."
+        },
+        "totalOrders": {
+          "type": "number",
+          "description": "Lifetime order count (server-controlled; initialized to 0)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp of the last profile update."
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "email",
+        "firstName",
+        "lastName",
+        "whatsapp",
+        "photoURL",
+        "apiKey",
+        "authProvider",
+        "tier",
+        "balanceInr",
+        "spentMonthInr",
+        "totalOrders",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private per-user profile document strictly readable and writable only by its verified Firebase Auth owner."
+    }
+  }
+}

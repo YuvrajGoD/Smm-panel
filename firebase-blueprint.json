@@ -1,0 +1,294 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile synced for Google-authenticated PulseSMM users.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "description": "Display handle shown inside the dashboard.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email address (PII).",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "firstName": {
+          "type": "string",
+          "description": "User first name.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "lastName": {
+          "type": "string",
+          "description": "User last name.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "whatsapp": {
+          "type": "string",
+          "description": "Optional WhatsApp number (PII).",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional HTTPS Google profile photo URL.",
+          "minLength": 0,
+          "maxLength": 512,
+          "pattern": "^(|https://.+)$"
+        },
+        "apiKey": {
+          "type": "string",
+          "description": "Client API key token displayed in dashboard.",
+          "minLength": 8,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google"],
+          "description": "Authentication provider used to create the account."
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["Reseller", "Agency VIP", "Direct Node"],
+          "description": "Account tier level (server-controlled; initialized to Reseller)."
+        },
+        "balanceInr": {
+          "type": "number",
+          "description": "Account wallet balance in INR (server-controlled; initialized to 0)."
+        },
+        "spentMonthInr": {
+          "type": "number",
+          "description": "Total spent in INR (server-controlled; initialized to 0)."
+        },
+        "totalOrders": {
+          "type": "number",
+          "description": "Lifetime order count (server-controlled; initialized to 0)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp of the last profile update."
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "email",
+        "firstName",
+        "lastName",
+        "whatsapp",
+        "photoURL",
+        "apiKey",
+        "authProvider",
+        "tier",
+        "balanceInr",
+        "spentMonthInr",
+        "totalOrders",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WalletLedgerEntry": {
+      "title": "WalletLedgerEntry",
+      "description": "Server-only immutable financial ledger record (requires Phase B Blaze/Admin SDK backend).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["credit", "debit", "refund", "adjustment"]
+        },
+        "amountInr": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["INR"]
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "type", "amountInr", "currency", "idempotencyKey", "createdAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Server-only verified gateway payment record (FamGateway / Razorpay). Never writable by clients.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["famgateway", "razorpay"]
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "paymentRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "amountInr": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["INR"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "paid", "failed", "expired", "refunded"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "provider", "orderId", "amountInr", "currency", "status", "createdAt"]
+    },
+    "AdminAccount": {
+      "title": "AdminAccount",
+      "description": "Server-only administrator allowlist. Never readable or writable by clients.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "super_admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "role", "createdAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Server-only security and financial audit log entry. Never readable or writable by clients.",
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["event", "createdAt"]
+    },
+    "IdempotencyKey": {
+      "title": "IdempotencyKey",
+      "description": "Server-only replay prevention record for payment webhooks and wallet mutations.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["key", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private per-user profile document strictly readable and writable only by its verified Firebase Auth owner. Financial fields are locked from client modification."
+    },
+    "/wallet_ledger/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/WalletLedgerEntry"
+      },
+      "description": "Reserved server-only immutable wallet ledger. All client reads and writes are denied."
+    },
+    "/payments/{paymentId}": {
+      "schema": {
+        "$ref": "#/entities/PaymentRecord"
+      },
+      "description": "Reserved server-only payment verification records. All client reads and writes are denied."
+    },
+    "/orders/{orderId}": {
+      "schema": {
+        "$ref": "#/entities/PaymentRecord"
+      },
+      "description": "Reserved server-only order records. All client reads and writes are denied."
+    },
+    "/idempotency_keys/{keyId}": {
+      "schema": {
+        "$ref": "#/entities/IdempotencyKey"
+      },
+      "description": "Reserved server-only idempotency keys. All client reads and writes are denied."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminAccount"
+      },
+      "description": "Reserved server-only admin allowlist. All client reads and writes are denied."
+    },
+    "/audit_logs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AuditLogEntry"
+      },
+      "description": "Reserved server-only security audit log. All client reads and writes are denied."
+    }
+  }
+}

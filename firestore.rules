@@ -1,0 +1,172 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidOptionalString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidHttpsOrEmpty(val, maxLen) {
+      return val is string && val.size() <= maxLen && val.matches('^(|https://.+)$');
+    }
+
+    // Validation Blueprint synced verbatim with firebase-blueprint.json
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'username',
+          'email',
+          'firstName',
+          'lastName',
+          'whatsapp',
+          'photoURL',
+          'apiKey',
+          'authProvider',
+          'tier',
+          'balanceInr',
+          'spentMonthInr',
+          'totalOrders',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'username',
+          'email',
+          'firstName',
+          'lastName',
+          'whatsapp',
+          'photoURL',
+          'apiKey',
+          'authProvider',
+          'tier',
+          'balanceInr',
+          'spentMonthInr',
+          'totalOrders',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 64
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.email == request.auth.token.email
+        && isValidOptionalString(data.firstName, 80)
+        && isValidOptionalString(data.lastName, 80)
+        && isValidOptionalString(data.whatsapp, 32)
+        && isValidHttpsOrEmpty(data.photoURL, 512)
+        && data.apiKey is string && data.apiKey.size() >= 8 && data.apiKey.size() <= 128 && data.apiKey.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.authProvider == 'google'
+        && data.tier in ['Reseller', 'Agency VIP', 'Direct Node']
+        && data.balanceInr is number && data.balanceInr >= 0
+        && data.spentMonthInr is number && data.spentMonthInr >= 0
+        && data.totalOrders is number && data.totalOrders >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Private per-user profile (PII strictly owner-only; financial fields immutable by clients)
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().tier == 'Reseller'
+        && incoming().balanceInr == 0
+        && incoming().spentMonthInr == 0
+        && incoming().totalOrders == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().authProvider == existing().authProvider
+        && incoming().tier == existing().tier
+        && incoming().balanceInr == existing().balanceInr
+        && incoming().spentMonthInr == existing().spentMonthInr
+        && incoming().totalOrders == existing().totalOrders
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'username',
+            'firstName',
+            'lastName',
+            'whatsapp',
+            'photoURL',
+            'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'apiKey',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if false;
+    }
+
+    // Server-only reserved collections (all client access explicitly denied)
+    // Writing these collections requires Phase B (user-owned/Blaze project + Admin SDK IAM).
+    match /wallet_ledger/{entryId} {
+      allow read, write: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow read, write: if false;
+    }
+
+    match /orders/{orderId} {
+      allow read, write: if false;
+    }
+
+    match /idempotency_keys/{keyId} {
+      allow read, write: if false;
+    }
+
+    match /admins/{adminId} {
+      allow read, write: if false;
+    }
+
+    match /audit_logs/{logId} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "LuvSMM Panel",
+  "description": "Best & cheapest Indian SMM panel for Instagram, YouTube, Telegram, Facebook, TikTok & reseller API automation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
