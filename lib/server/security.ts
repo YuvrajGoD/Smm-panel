@@ -253,10 +253,15 @@ export function getFamGatewayConfig(): { apiKey: string; baseUrl: string } | nul
   return { apiKey, baseUrl };
 }
 
+function normalizeEnvValue(raw: string | undefined): string {
+  const trimmed = (raw || '').trim();
+  return trimmed.replace(/^(["'])([\s\S]*)\1$/, '$2').trim();
+}
+
 export function getLuvSmmConfig(): { apiKey: string; apiUrl: string } | null {
-  const apiKey = (process.env.LUVSMM_API_KEY || '').trim();
+  const apiKey = normalizeEnvValue(process.env.LUVSMM_API_KEY);
   if (!apiKey) return null;
-  const rawUrl = (process.env.LUVSMM_API_URL || 'https://luvsmm.com/api/v2').trim();
+  const rawUrl = normalizeEnvValue(process.env.LUVSMM_API_URL) || 'https://luvsmm.com/api/v2';
   const apiUrl = isSafeExternalHttpsUrl(rawUrl);
   if (!apiUrl) return null;
   return { apiKey, apiUrl };
@@ -291,8 +296,18 @@ export function verifyCronBearerToken(req: ApiRequest): boolean {
   return crypto.timingSafeEqual(Buffer.from(provided, 'utf8'), Buffer.from(expected, 'utf8'));
 }
 
+export function isProviderAuthError(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return /invalid\s+(?:api[\s_-]*)?key|bad\s+(?:api[\s_-]*)?key|api[\s_-]*key|secret[\s_-]*key|access[\s_-]*token|unauthorized|forbidden|authentication\s+failed|access\s+denied|incorrect\s+key/i.test(
+    raw
+  );
+}
+
 export function sanitizeProviderErrorForCustomer(raw: string | null | undefined): string | null {
   if (!raw) return null;
+  if (isProviderAuthError(raw)) {
+    return 'Unable to verify status with the fulfillment provider right now. Your order is still being tracked.';
+  }
   const cleaned = raw
     .replace(/https?:\/\/\S+/gi, '[upstream]')
     .replace(/luvsmm/gi, 'upstream provider')

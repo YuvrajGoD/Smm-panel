@@ -1650,7 +1650,9 @@ export const AdminDashboardPage: React.FC = () => {
                             </td>
                             <td className="py-3 pr-3 text-right font-mono tabular-nums text-slate-700">
                               <div>{o.quantity.toLocaleString()}</div>
-                              <div className="text-[11px] text-slate-500">Rem: {o.remains.toLocaleString()}</div>
+                              <div className="text-[11px] text-slate-500">
+                                Rem: {(o.status === 'Completed' ? 0 : o.remains).toLocaleString()}
+                              </div>
                             </td>
                             <td className="py-3 pr-3 text-right font-mono tabular-nums font-semibold text-slate-900">
                               {formatInr(o.chargeInr)}

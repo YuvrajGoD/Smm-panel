@@ -967,6 +967,7 @@ export class EphemeralSerializedStore implements PaymentStore {
     if (!found) return;
     found.order.lastSyncError = errorMessage.trim().slice(0, 240);
     found.order.syncAttempts = (found.order.syncAttempts ?? 0) + 1;
+    found.order.lastSyncedAt = new Date().toISOString();
   }
 
   async listNotifications(uid: string): Promise<OrderNotification[]> {

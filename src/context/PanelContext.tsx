@@ -264,7 +264,7 @@ interface PanelContextValue {
   isAdmin: boolean;
   adminRole: 'owner' | 'staff' | null;
   syncingOrders: boolean;
-  syncMyOrders: (orderId?: number) => Promise<void>;
+  syncMyOrders: (orderId?: number, options?: { silent?: boolean }) => Promise<void>;
   fetchOrderDetails: (
     orderId: number
   ) => Promise<{ ok: boolean; order?: SmmOrder; history?: OrderStatusHistoryItem[]; error?: string }>;
@@ -617,10 +617,11 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const syncMyOrders = useCallback(
-    async (orderId?: number) => {
+    async (orderId?: number, options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
       const fbUser = auth.currentUser;
       if (!fbUser || !fbUser.emailVerified) return;
-      setSyncingOrders(true);
+      if (!silent) setSyncingOrders(true);
       try {
         const idToken = await fbUser.getIdToken();
         const res = await fetch('/api/orders', {
@@ -639,29 +640,33 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           error?: string;
         };
         if (!res.ok) {
-          toast(data.error || 'Could not sync order statuses right now.', 'error');
+          if (!silent) toast(data.error || 'Could not sync order statuses right now.', 'error');
           return;
         }
         if (Array.isArray(data.orders)) {
           setOrders(data.orders);
         }
-        void refreshServerWallet();
-        if (data.syncError) {
-          toast(`Sync warning: ${data.syncError}`, 'error');
-        } else if (data.syncedCount && data.syncedCount > 0) {
-          toast(
-            `Synced ${data.syncedCount} order(s)${
-              data.statusChangedCount ? ` (${data.statusChangedCount} updated)` : ''
-            }.`,
-            'info'
-          );
-        } else {
-          toast('All active orders are already up to date.', 'info');
+        if (!silent || (data.statusChangedCount && data.statusChangedCount > 0)) {
+          void refreshServerWallet();
+        }
+        if (!silent) {
+          if (data.syncError) {
+            toast(`Sync warning: ${data.syncError}`, 'error');
+          } else if (data.syncedCount && data.syncedCount > 0) {
+            toast(
+              `Synced ${data.syncedCount} order(s)${
+                data.statusChangedCount ? ` (${data.statusChangedCount} updated)` : ''
+              }.`,
+              'info'
+            );
+          } else {
+            toast('All active orders are already up to date.', 'info');
+          }
         }
       } catch {
-        toast('Network error while syncing order statuses.', 'error');
+        if (!silent) toast('Network error while syncing order statuses.', 'error');
       } finally {
-        setSyncingOrders(false);
+        if (!silent) setSyncingOrders(false);
       }
     },
     [refreshServerWallet, toast]

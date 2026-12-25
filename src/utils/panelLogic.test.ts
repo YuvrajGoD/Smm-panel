@@ -713,4 +713,24 @@ test('calculateOrderProgress, toPublicService, and toCustomerSafeOrder enforce s
   assert.equal('providerCostRaw' in safeOrder, false);
   assert.equal('exchangeRateToInr' in safeOrder, false);
   assert.equal('dispatchStatus' in safeOrder, false);
+
+  const completedSafeOrder = toCustomerSafeOrder({
+    id: 100002,
+    serviceId: 1137,
+    serviceName: 'Instagram Organic Views',
+    platform: 'Instagram',
+    link: 'https://instagram.com/reel/abc',
+    quantity: 999,
+    chargeInr: 1,
+    startCount: 100,
+    remains: 999,
+    completedQuantity: 0,
+    status: 'Completed',
+    createdAt: '2026-12-25 17:26',
+    refillRequested: false,
+    refillAllowed: true,
+    cancelAllowed: false,
+  });
+  assert.equal(completedSafeOrder.remains, 0);
+  assert.equal(completedSafeOrder.completedQuantity, 999);
 });

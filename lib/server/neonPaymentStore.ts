@@ -171,10 +171,16 @@ function normalizeProviderCurrency(raw: unknown): ProviderCurrency {
 
 function mapOrderRow(row: Record<string, unknown>): SmmOrder {
   const chargePaise = parseBigIntPaise(row.charge_paise);
-  const quantity = Number(row.quantity);
-  const remains = Number(row.remains ?? 0);
+  const quantity = Math.max(0, Number(row.quantity));
+  const status = String(row.status) as OrderStatus;
+  const rawRemains = Math.max(0, Number(row.remains ?? 0));
+  const remains = status === 'Completed' ? 0 : Math.min(quantity, rawRemains);
   const completedQty =
-    row.completed_quantity != null ? Math.max(0, Number(row.completed_quantity)) : Math.max(0, quantity - remains);
+    status === 'Completed'
+      ? quantity
+      : row.completed_quantity != null
+        ? Math.max(0, Math.min(quantity, Number(row.completed_quantity)))
+        : Math.max(0, quantity - remains);
   const runs = row.drip_runs != null ? Number(row.drip_runs) : 0;
   const interval = row.drip_interval_minutes != null ? Number(row.drip_interval_minutes) : 60;
   const providerCostPaise = row.provider_cost_paise != null ? parseBigIntPaise(row.provider_cost_paise) : 0;
@@ -1392,6 +1398,7 @@ export class NeonPaymentStore implements PaymentStore {
       `UPDATE smm_orders
        SET last_sync_error = $2,
            sync_attempts = COALESCE(sync_attempts, 0) + 1,
+           last_synced_at = NOW(),
            updated_at = NOW()
        WHERE order_id = $1`,
       [orderId, errorMessage.trim().slice(0, 240)]

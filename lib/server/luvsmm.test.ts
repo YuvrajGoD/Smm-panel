@@ -13,7 +13,13 @@ import {
 import { NeonPaymentStore } from './neonPaymentStore.ts';
 import { createMockPgPool } from './neonPaymentStore.test.ts';
 import type { QrSessionRecord } from './paymentStore.ts';
-import { clearRateLimitsForTests, type ApiRequest, type ApiResponse } from './security.ts';
+import {
+  clearRateLimitsForTests,
+  getLuvSmmConfig,
+  sanitizeProviderErrorForCustomer,
+  type ApiRequest,
+  type ApiResponse,
+} from './security.ts';
 import { handleCatalog, handleContact } from './siteHandlers.ts';
 
 function makeReq(params: {
@@ -88,6 +94,8 @@ test('LuvSMM client helpers normalize statuses, compute paise costs, and encode 
   assert.equal(normalizeLuvSmmStatus('Awaiting'), 'Pending');
   assert.equal(normalizeLuvSmmStatus('In progress'), 'In Progress');
   assert.equal(normalizeLuvSmmStatus('Completed'), 'Completed');
+  assert.equal(normalizeLuvSmmStatus('Done'), 'Completed');
+  assert.equal(normalizeLuvSmmStatus('Delivered'), 'Completed');
   assert.equal(normalizeLuvSmmStatus('Partial'), 'Partial');
   assert.equal(normalizeLuvSmmStatus('Canceled'), 'Cancelled');
   assert.equal(normalizeLuvSmmStatus('Failed'), 'Failed');
@@ -132,6 +140,7 @@ test('LuvSMM client helpers normalize statuses, compute paise costs, and encode 
     new Response(
       JSON.stringify({
         '778899': { status: 'Partial', charge: '40.32', start_count: '1200', remains: '2500', currency: 'INR' },
+        '778900': { status: 'Completed', charge: '12.00', start_count: '500', remains: '999', currency: 'INR' },
       }),
       { status: 200 }
     )) as typeof fetch;
@@ -147,6 +156,8 @@ test('LuvSMM client helpers normalize statuses, compute paise costs, and encode 
     assert.equal(st.items['778899'].remains, 2500);
     assert.equal(st.items['778899'].chargePaise, 4032);
     assert.equal(st.items['778899'].rawCharge, 40.32);
+    assert.equal(st.items['778900'].status, 'Completed');
+    assert.equal(st.items['778900'].remains, 0);
   }
 });
 
@@ -259,8 +270,102 @@ test('[MOCKED PROVIDER] Order dispatch records provider_order_id internally, str
   assert.equal(failedOrder.status, 'Failed');
   // Customer sees sanitized message (does NOT leak upstream provider name or API key term)
   assert.doesNotMatch(String(failedOrder.failureReason ?? ''), /luvsmm/i);
+  assert.doesNotMatch(String(failedOrder.failureReason ?? ''), /api[\s_-]*key/i);
   const notifsAfterFail = await store.listNotifications('user_creator');
   assert.ok(notifsAfterFail.some((n) => n.kind === 'order_failed'));
+});
+
+test('LuvSMM Invalid API key errors are redacted for customers, actionable for admins, and quotes are stripped from env config', async () => {
+  clearRateLimitsForTests();
+  const prevKey = process.env.LUVSMM_API_KEY;
+  const prevUrl = process.env.LUVSMM_API_URL;
+  const prevOwner = process.env.ADMIN_OWNER_EMAIL;
+  try {
+    process.env.LUVSMM_API_KEY = '  "quoted_test_key_123"  ';
+    process.env.LUVSMM_API_URL = ' "https://luvsmm.com/api/v2" ';
+    process.env.ADMIN_OWNER_EMAIL = 'yuvrajfack@gmail.com';
+    const cfg = getLuvSmmConfig();
+    assert.deepEqual(cfg, { apiKey: 'quoted_test_key_123', apiUrl: 'https://luvsmm.com/api/v2' });
+
+    const sanitized = sanitizeProviderErrorForCustomer('Invalid API key');
+    assert.ok(sanitized);
+    assert.doesNotMatch(sanitized, /invalid|api[\s_-]*key|luvsmm/i);
+
+    const { pool } = createMockPgPool();
+    const store = new NeonPaymentStore(pool);
+    await store.saveSession(fundedSession('user_sync', 500));
+    await store.applyServerVerifiedCreditAtomic({
+      sessionId: 'QR_user_sync',
+      gatewayOrderId: 'FG_user_sync',
+      transactionReference: 'UTR_SYNC_01',
+      verifiedAmountPaise: 50000,
+      currency: 'INR',
+      source: 'webhook',
+    });
+
+    const userVerify = async () => ({ uid: 'user_sync', email: 'sync@example.com' });
+    const ownerVerify = async () => ({ uid: 'owner_uid', email: 'yuvrajfack@gmail.com' });
+
+    const addOkFetch = (async () =>
+      new Response(JSON.stringify({ order: 998877 }), { status: 200 })) as typeof fetch;
+
+    const createRes = makeRes();
+    await handleOrders(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          action: 'create',
+          serviceId: 1137,
+          link: 'https://www.instagram.com/reel/Dg5Q0k_hZqY/',
+          quantity: 100,
+        }),
+      }),
+      createRes.res,
+      { store, verifyUser: userVerify, fetchImpl: addOkFetch, luvsmmConfig: cfg }
+    );
+    assert.equal(createRes.statusCode, 200);
+    const orderId = Number((createRes.jsonBody.order as Record<string, unknown>).id);
+
+    const badKeyFetch = (async () =>
+      new Response(JSON.stringify({ error: 'Invalid API key' }), { status: 200 })) as typeof fetch;
+
+    // Customer sync sees sanitized message only
+    const syncRes = makeRes();
+    await handleOrders(
+      makeReq({ method: 'POST', rawBody: JSON.stringify({ action: 'sync', orderId }) }),
+      syncRes.res,
+      { store, verifyUser: userVerify, fetchImpl: badKeyFetch, luvsmmConfig: cfg }
+    );
+    assert.equal(syncRes.statusCode, 200);
+    const syncedOrder = (syncRes.jsonBody.orders as Record<string, unknown>[]).find((o) => Number(o.id) === orderId);
+    assert.ok(syncedOrder);
+    assert.doesNotMatch(String(syncedOrder.lastSyncError ?? ''), /invalid\s+api\s+key|LUVSMM_API_KEY|luvsmm/i);
+    assert.match(String(syncedOrder.lastSyncError ?? ''), /fulfillment provider/i);
+
+    // Admin record & admin sync endpoint receive actionable diagnostic
+    const adminOrder = await store.getOrderByIdForAdmin(orderId);
+    assert.match(String(adminOrder?.lastSyncError ?? ''), /LUVSMM_API_KEY/);
+
+    const adminSyncRes = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({ action: 'sync_provider', orderId }),
+      }),
+      adminSyncRes.res,
+      'orders',
+      { store, verifyUser: ownerVerify, fetchImpl: badKeyFetch, luvsmmConfig: cfg }
+    );
+    assert.equal(adminSyncRes.statusCode, 502);
+    assert.match(String(adminSyncRes.jsonBody.error ?? ''), /LUVSMM_API_KEY/);
+  } finally {
+    if (prevKey === undefined) delete process.env.LUVSMM_API_KEY;
+    else process.env.LUVSMM_API_KEY = prevKey;
+    if (prevUrl === undefined) delete process.env.LUVSMM_API_URL;
+    else process.env.LUVSMM_API_URL = prevUrl;
+    if (prevOwner === undefined) delete process.env.ADMIN_OWNER_EMAIL;
+    else process.env.ADMIN_OWNER_EMAIL = prevOwner;
+  }
 });
 
 test('[MOCKED POOL] Server-gated Admin RBAC enforces 401/403, owner-only staff management, Neon catalog persistence, and Contact Us', async () => {

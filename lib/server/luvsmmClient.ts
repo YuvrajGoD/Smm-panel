@@ -1,5 +1,5 @@
 import type { OrderStatus } from '../../src/types/smm.ts';
-import { getExchangeRateToInr, isSafeExternalHttpsUrl } from './security.ts';
+import { getExchangeRateToInr, isProviderAuthError, isSafeExternalHttpsUrl } from './security.ts';
 
 export const DEFAULT_LUVSMM_API_URL = 'https://luvsmm.com/api/v2';
 
@@ -32,7 +32,9 @@ export function normalizeLuvSmmStatus(rawStatus: string | undefined | null): Ord
   if (!s || s === 'pending' || s === 'awaiting' || s === 'queued') return 'Pending';
   if (s === 'in progress' || s === 'in_progress' || s === 'running' || s === 'active') return 'In Progress';
   if (s === 'processing') return 'Processing';
-  if (s === 'completed' || s === 'complete' || s === 'success' || s === 'finished') return 'Completed';
+  if (s === 'completed' || s === 'complete' || s === 'success' || s === 'finished' || s === 'done' || s === 'delivered') {
+    return 'Completed';
+  }
   if (s === 'partial') return 'Partial';
   if (s === 'fail' || s === 'failed' || s === 'rejected' || s === 'error') return 'Failed';
   if (s === 'canceled' || s === 'cancelled' || s === 'refunded') {
@@ -75,6 +77,14 @@ function validateLuvSmmEndpoint(rawUrl?: string): string {
   return safe;
 }
 
+function formatLuvSmmError(raw: string): string {
+  const clean = raw.trim().slice(0, 240);
+  if (isProviderAuthError(clean)) {
+    return 'Invalid API key from LuvSMM. Check LUVSMM_API_KEY in server secrets/env vars (no quotes or extra spaces) and restart.';
+  }
+  return clean;
+}
+
 async function postLuvSmmAction(params: {
   apiKey: string;
   apiUrl?: string;
@@ -82,7 +92,7 @@ async function postLuvSmmAction(params: {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 }): Promise<{ ok: true; data: unknown } | { ok: false; error: string; httpStatus: number; retryable: boolean }> {
-  const apiKey = params.apiKey.trim();
+  const apiKey = params.apiKey.trim().replace(/^(["'])([\s\S]*)\1$/, '$2').trim();
   if (!apiKey) {
     return { ok: false, error: 'LuvSMM API key is not configured.', httpStatus: 503, retryable: false };
   }
@@ -128,7 +138,7 @@ async function postLuvSmmAction(params: {
           ? String((parsed as { error: string }).error).slice(0, 240)
           : `Provider returned HTTP ${resp.status}`;
       const retryable = resp.status >= 500 || resp.status === 429 || resp.status === 408;
-      return { ok: false, error: msg, httpStatus: resp.status, retryable };
+      return { ok: false, error: formatLuvSmmError(msg), httpStatus: resp.status, retryable };
     }
 
     if (
@@ -141,7 +151,7 @@ async function postLuvSmmAction(params: {
     ) {
       return {
         ok: false,
-        error: String((parsed as { error: string }).error).trim().slice(0, 240),
+        error: formatLuvSmmError(String((parsed as { error: string }).error)),
         httpStatus: 400,
         retryable: false,
       };
@@ -315,15 +325,16 @@ export async function fetchLuvSmmOrderStatus(params: {
     const startNum = Number(obj.start_count);
     const chargeNum = Number(String(obj.charge ?? '').trim());
     const exchangeRateToInr = getExchangeRateToInr(currency);
+    const normalizedStatus = normalizeLuvSmmStatus(rawStatus);
     items[id] = {
       providerOrderId: id,
-      status: normalizeLuvSmmStatus(rawStatus),
+      status: normalizedStatus,
       rawStatus,
       rawCharge: Number.isFinite(chargeNum) && chargeNum >= 0 ? chargeNum : null,
       exchangeRateToInr,
       chargePaise: convertProviderChargeToPaise(obj.charge, currency, exchangeRateToInr),
       startCount: Number.isFinite(startNum) && startNum >= 0 ? Math.floor(startNum) : 0,
-      remains: Number.isFinite(remainsNum) && remainsNum >= 0 ? Math.floor(remainsNum) : 0,
+      remains: normalizedStatus === 'Completed' ? 0 : Number.isFinite(remainsNum) && remainsNum >= 0 ? Math.floor(remainsNum) : 0,
       currency,
     };
   };

@@ -79,6 +79,13 @@ export function toCustomerSafeOrder(order: SmmOrder): SmmOrder {
     profitInr: _profitInr,
     ...customerSafe
   } = order;
+  if (customerSafe.status === 'Completed') {
+    return {
+      ...customerSafe,
+      remains: 0,
+      completedQuantity: Math.max(0, Math.floor(customerSafe.quantity)),
+    };
+  }
   return customerSafe;
 }
 

@@ -149,7 +149,14 @@ export const DashboardPage: React.FC = () => {
 
   const [apiKeyCopied, setApiKeyCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const lastAutoSyncRef = useRef<number>(0);
+  const lastDetailSyncRef = useRef<Record<number, number>>({});
   const { getRemaining, consume } = useActionCooldowns(DASHBOARD_COOLDOWN_KEYS);
+
+  const hasOpenOrders = useMemo(
+    () => orders.some((o) => o.status !== 'Completed' && o.status !== 'Cancelled' && o.status !== 'Failed'),
+    [orders]
+  );
 
   useEffect(() => {
     return () => {
@@ -170,6 +177,36 @@ export const DashboardPage: React.FC = () => {
       setOrderQty(catalogServices[0].min);
     }
   }, [searchParams, catalogServices, serviceId]);
+
+  useEffect(() => {
+    if (!detailOrder) return;
+    const latest = orders.find((o) => o.id === detailOrder.id);
+    if (
+      latest &&
+      (latest.status !== detailOrder.status ||
+        latest.remains !== detailOrder.remains ||
+        latest.completedQuantity !== detailOrder.completedQuantity ||
+        latest.startCount !== detailOrder.startCount ||
+        latest.lastSyncedAt !== detailOrder.lastSyncedAt ||
+        latest.lastSyncError !== detailOrder.lastSyncError)
+    ) {
+      setDetailOrder(latest);
+    }
+  }, [orders, detailOrder]);
+
+  useEffect(() => {
+    if (!authReady || !user || tab !== 'orders' || !hasOpenOrders) return;
+    const runSilentSync = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastAutoSyncRef.current < 30_000) return;
+      lastAutoSyncRef.current = now;
+      void syncMyOrders(undefined, { silent: true });
+    };
+    runSilentSync();
+    const timer = window.setInterval(runSilentSync, 45_000);
+    return () => window.clearInterval(timer);
+  }, [authReady, user, tab, hasOpenOrders, syncMyOrders]);
 
   const authGoogleCooldown = getRemaining('auth_google');
   const orderCooldown = getRemaining('new_order');
@@ -395,12 +432,18 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
-  const handleOpenOrderDetails = async (order: SmmOrder) => {
+  const handleOpenOrderDetails = async (order: SmmOrder, skipAutoSync = false) => {
     setDetailOrder(order);
     setDetailHistory([]);
     setDetailError('');
     setDetailLoading(true);
     try {
+      const isOpen = order.status !== 'Completed' && order.status !== 'Cancelled' && order.status !== 'Failed';
+      const now = Date.now();
+      if (!skipAutoSync && isOpen && now - (lastDetailSyncRef.current[order.id] ?? 0) >= 20_000) {
+        lastDetailSyncRef.current[order.id] = now;
+        await syncMyOrders(order.id, { silent: true });
+      }
       const res = await fetchOrderDetails(order.id);
       if (res.ok && res.order) {
         setDetailOrder(res.order);
@@ -903,7 +946,14 @@ export const DashboardPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {visibleOrders.map((o) => (
+                    {visibleOrders.map((o) => {
+                      const rowProgress = calculateOrderProgress({
+                        quantity: o.quantity,
+                        remains: o.remains,
+                        status: o.status,
+                        dispatchStatus: o.dispatchStatus,
+                      });
+                      return (
                       <tr key={o.id} className="hover:bg-slate-50/70">
                         <td className="py-3 px-4 font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
                           <div>#{o.id}</div>
@@ -921,7 +971,14 @@ export const DashboardPage: React.FC = () => {
                           {formatCurrency(o.chargeInr, currency)}
                         </td>
                         <td className="py-3 px-4 text-right font-mono text-slate-600 tabular-nums whitespace-nowrap">
-                          {o.quantity.toLocaleString()} / {o.remains.toLocaleString()}
+                          <div>
+                            {o.quantity.toLocaleString()} / {rowProgress.remainingQuantity.toLocaleString()}
+                          </div>
+                          {rowProgress.completedQuantity !== null && rowProgress.completedQuantity > 0 && (
+                            <div className="text-[10px] font-sans text-emerald-700">
+                              {rowProgress.completedQuantity.toLocaleString()} delivered
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4 font-bold whitespace-nowrap">
                           <span
@@ -970,7 +1027,8 @@ export const DashboardPage: React.FC = () => {
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
                 {visibleOrders.length === 0 && (
@@ -1268,7 +1326,11 @@ export const DashboardPage: React.FC = () => {
           status: detailOrder.status,
           dispatchStatus: detailOrder.dispatchStatus,
         });
-        const completedQty = detailOrder.completedQuantity ?? progress.completedQuantity ?? 0;
+        const completedQty =
+          detailOrder.status === 'Completed'
+            ? detailOrder.quantity
+            : progress.completedQuantity ?? detailOrder.completedQuantity ?? 0;
+        const remainingQty = progress.remainingQuantity;
         const pct = progress.progressPercent;
         return (
           <div
@@ -1341,7 +1403,7 @@ export const DashboardPage: React.FC = () => {
                     </div>
                     <div className="rounded-lg bg-white border border-slate-200 p-2">
                       <div className="text-[10px] font-sans text-slate-500">Remaining</div>
-                      <div className="font-bold text-slate-900 tabular-nums">{detailOrder.remains.toLocaleString()}</div>
+                      <div className="font-bold text-slate-900 tabular-nums">{remainingQty.toLocaleString()}</div>
                     </div>
                   </div>
                 </div>
@@ -1450,8 +1512,9 @@ export const DashboardPage: React.FC = () => {
                     type="button"
                     disabled={syncingOrders}
                     onClick={async () => {
+                      lastDetailSyncRef.current[detailOrder.id] = Date.now();
                       await syncMyOrders(detailOrder.id);
-                      await handleOpenOrderDetails(detailOrder);
+                      await handleOpenOrderDetails(detailOrder, true);
                     }}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer disabled:opacity-60"
                   >
