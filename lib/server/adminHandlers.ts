@@ -945,8 +945,28 @@ export async function handleAdmin(
     }
 
     sendJson(res, 404, { error: 'Admin endpoint not found.' });
-  } catch {
-    auditLog('admin_route_failed', { route });
+  } catch (err) {
+    const pgCode =
+      err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+        ? (err as { code: string }).code
+        : undefined;
+    auditLog('admin_route_failed', { route, ...(pgCode ? { pgCode } : {}) });
+    if (pgCode === '42P01' || pgCode === '42703') {
+      sendJson(res, 503, {
+        error: 'Database schema update required. Run the latest db/neon/schema.sql in Neon SQL Editor.',
+      });
+      return;
+    }
+    if (pgCode === '23514') {
+      sendJson(res, 400, {
+        error: 'Database constraint rejected this value. Re-run the latest db/neon/schema.sql in Neon SQL Editor.',
+      });
+      return;
+    }
+    if (pgCode === '23505') {
+      sendJson(res, 409, { error: 'Duplicate record conflict. Please refresh and try again.' });
+      return;
+    }
     sendJson(res, 503, { error: 'Admin operation failed right now.' });
   }
 }

@@ -236,10 +236,23 @@ CREATE TABLE IF NOT EXISTS order_status_history (
   order_id BIGINT NOT NULL REFERENCES smm_orders(order_id) ON DELETE CASCADE,
   previous_status TEXT,
   next_status TEXT NOT NULL,
-  source TEXT NOT NULL CHECK (source IN ('customer_order', 'provider_dispatch', 'provider_sync', 'cron_sync', 'admin')),
+  source TEXT NOT NULL CHECK (source IN ('customer_order', 'provider_dispatch', 'provider_sync', 'cron_sync', 'admin', 'admin_update')),
   note TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'order_status_history_source_check'
+  ) THEN
+    ALTER TABLE order_status_history DROP CONSTRAINT order_status_history_source_check;
+  END IF;
+  ALTER TABLE order_status_history
+    ADD CONSTRAINT order_status_history_source_check
+    CHECK (source IN ('customer_order', 'provider_dispatch', 'provider_sync', 'cron_sync', 'admin', 'admin_update'));
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_order_status_history_order_created
   ON order_status_history (order_id, created_at ASC);
@@ -247,6 +260,8 @@ CREATE INDEX IF NOT EXISTS idx_order_status_history_order_created
 CREATE TABLE IF NOT EXISTS service_catalog (
   service_id INTEGER PRIMARY KEY CHECK (service_id > 0),
   provider_service_id INTEGER,
+  provider_name TEXT NOT NULL DEFAULT 'manual',
+  provider_currency TEXT NOT NULL DEFAULT 'USD',
   platform TEXT NOT NULL,
   category TEXT NOT NULL,
   name TEXT NOT NULL,
@@ -262,12 +277,17 @@ CREATE TABLE IF NOT EXISTS service_catalog (
   speed TEXT NOT NULL DEFAULT 'Automated',
   refill_allowed BOOLEAN NOT NULL DEFAULT FALSE,
   refill_label TEXT NOT NULL DEFAULT 'Guaranteed Delivery',
-  cancel_allowed BOOLEAN NOT NULL DEFAULT TRUE,
+  cancel_allowed BOOLEAN NOT NULL DEFAULT FALSE,
   drop_rate TEXT NOT NULL DEFAULT '0%',
   description TEXT NOT NULL DEFAULT '',
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Upgrade existing service_catalog installations safely
+ALTER TABLE service_catalog
+  ADD COLUMN IF NOT EXISTS provider_name TEXT NOT NULL DEFAULT 'manual',
+  ADD COLUMN IF NOT EXISTS provider_currency TEXT NOT NULL DEFAULT 'USD';
 
 CREATE INDEX IF NOT EXISTS idx_service_catalog_active
   ON service_catalog (is_active, platform, service_id);
@@ -278,11 +298,42 @@ CREATE TABLE IF NOT EXISTS order_notifications (
   notification_id BIGINT PRIMARY KEY DEFAULT nextval('order_notifications_id_seq'),
   uid TEXT NOT NULL REFERENCES wallet_accounts(uid) ON DELETE RESTRICT,
   order_id BIGINT,
-  kind TEXT NOT NULL CHECK (kind IN ('dispatch_failed_refunded', 'partial_refunded', 'order_completed', 'ticket_replied')),
+  kind TEXT NOT NULL CHECK (kind IN (
+    'dispatch_failed_refunded',
+    'partial_refunded',
+    'order_completed',
+    'ticket_replied',
+    'order_failed',
+    'order_partial',
+    'order_cancelled',
+    'manual_adjustment'
+  )),
   message TEXT NOT NULL CHECK (char_length(message) BETWEEN 1 AND 500),
   is_read BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'order_notifications_kind_check'
+  ) THEN
+    ALTER TABLE order_notifications DROP CONSTRAINT order_notifications_kind_check;
+  END IF;
+  ALTER TABLE order_notifications
+    ADD CONSTRAINT order_notifications_kind_check
+    CHECK (kind IN (
+      'dispatch_failed_refunded',
+      'partial_refunded',
+      'order_completed',
+      'ticket_replied',
+      'order_failed',
+      'order_partial',
+      'order_cancelled',
+      'manual_adjustment'
+    ));
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_order_notifications_uid_created
   ON order_notifications (uid, is_read, created_at DESC);
@@ -293,13 +344,79 @@ CREATE TABLE IF NOT EXISTS support_tickets (
   ticket_id BIGINT PRIMARY KEY DEFAULT nextval('support_tickets_id_seq'),
   uid TEXT NOT NULL REFERENCES wallet_accounts(uid) ON DELETE RESTRICT,
   subject TEXT NOT NULL CHECK (char_length(subject) BETWEEN 1 AND 200),
-  category TEXT NOT NULL CHECK (category IN ('Order Issue', 'Refill Request', 'Payment / Deposit', 'API Support', 'Child Panel')),
+  category TEXT NOT NULL CHECK (category IN (
+    'Order not starting',
+    'Order delayed',
+    'Order partially completed',
+    'Order marked completed but issue remains',
+    'Incorrect order information',
+    'Payment or wallet issue',
+    'Order Delay',
+    'Incorrect Status',
+    'Partial Delivery',
+    'Payment Issue',
+    'Cancellation Request',
+    'Refund Review',
+    'Other',
+    'Order Issue',
+    'Refill Request',
+    'Payment / Deposit',
+    'API Support',
+    'Child Panel'
+  )),
   order_id TEXT,
-  status TEXT NOT NULL DEFAULT 'Open' CHECK (status IN ('Open', 'Answered', 'Closed')),
+  status TEXT NOT NULL DEFAULT 'Open' CHECK (status IN ('Open', 'Under Review', 'Awaiting Customer', 'Answered', 'Resolved', 'Closed')),
   messages_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  internal_notes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Upgrade existing support_tickets installations safely
+ALTER TABLE support_tickets
+  ADD COLUMN IF NOT EXISTS internal_notes_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'support_tickets_category_check'
+  ) THEN
+    ALTER TABLE support_tickets DROP CONSTRAINT support_tickets_category_check;
+  END IF;
+  ALTER TABLE support_tickets
+    ADD CONSTRAINT support_tickets_category_check
+    CHECK (category IN (
+      'Order not starting',
+      'Order delayed',
+      'Order partially completed',
+      'Order marked completed but issue remains',
+      'Incorrect order information',
+      'Payment or wallet issue',
+      'Order Delay',
+      'Incorrect Status',
+      'Partial Delivery',
+      'Payment Issue',
+      'Cancellation Request',
+      'Refund Review',
+      'Other',
+      'Order Issue',
+      'Refill Request',
+      'Payment / Deposit',
+      'API Support',
+      'Child Panel'
+    ));
+
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'support_tickets_status_check'
+  ) THEN
+    ALTER TABLE support_tickets DROP CONSTRAINT support_tickets_status_check;
+  END IF;
+  ALTER TABLE support_tickets
+    ADD CONSTRAINT support_tickets_status_check
+    CHECK (status IN ('Open', 'Under Review', 'Awaiting Customer', 'Answered', 'Resolved', 'Closed'));
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_support_tickets_uid_updated
   ON support_tickets (uid, updated_at DESC);

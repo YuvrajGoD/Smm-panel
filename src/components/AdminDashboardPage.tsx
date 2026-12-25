@@ -1190,6 +1190,22 @@ export const AdminDashboardPage: React.FC = () => {
           {/* TAB 1: OVERVIEW */}
           {tab === 'overview' && (
             <>
+              {overview && !overview.databaseConfigured && typeof window !== 'undefined' && !window.location.hostname.endsWith('.vercel.app') && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="font-bold text-amber-950">Viewing Preview Environment ({window.location.hostname})</div>
+                    <p className="text-amber-800 leading-relaxed">
+                      Production secrets (DATABASE_URL, FAMGATEWAY_API_KEY, LUVSMM_API_KEY, CRON_SECRET) are stored on Vercel, not in this preview container. Use your live Vercel Admin Console to view real customer balances, deposits, and LuvSMM status.
+                    </p>
+                  </div>
+                  <a
+                    href={`${(overview.canonicalAppUrl || 'https://smm-panel-beta-tan.vercel.app').replace(/\/+$/, '')}/admin`}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-900 text-white font-semibold whitespace-nowrap hover:bg-amber-950 transition-colors shrink-0"
+                  >
+                    Open Live Vercel Admin
+                  </a>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 {[
                   { label: 'Verified Deposits', value: formatInr(overview?.stats.totalDepositsInr ?? 0), sub: 'FamGateway Neon ledger' },
@@ -1245,14 +1261,14 @@ export const AdminDashboardPage: React.FC = () => {
                   <p className="text-xs text-slate-600 leading-relaxed">
                     Orders placed on active catalog items dispatch server-to-server to <span className="font-mono">https://luvsmm.com/api/v2</span> using the server-side <span className="font-mono">LUVSMM_API_KEY</span> environment variable.
                   </p>
-                  <div className="border-t border-slate-100 pt-3 flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-500">Live LuvSMM Account Balance</span>
-                    <span className="font-mono tabular-nums text-base font-bold text-slate-900">
+                  <div className="border-t border-slate-100 pt-3 flex items-center justify-between gap-4">
+                    <span className="text-xs font-semibold text-slate-500 shrink-0">Live LuvSMM Account Balance</span>
+                    <span className="font-mono tabular-nums text-sm font-bold text-slate-900 text-right">
                       {overview?.luvsmmBalance
                         ? `${overview.luvsmmBalance.balance.toFixed(2)} ${overview.luvsmmBalance.currency}`
                         : overview?.luvsmmError
                           ? overview.luvsmmError
-                          : 'Unavailable (set LUVSMM_API_KEY)'}
+                          : 'Not configured here'}
                     </span>
                   </div>
                   <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-[11px] text-slate-600 leading-relaxed">
@@ -1267,7 +1283,7 @@ export const AdminDashboardPage: React.FC = () => {
                     <div className="py-2 flex items-center justify-between gap-3">
                       <span className="text-slate-600 font-medium flex items-center gap-1.5">
                         <Database className="h-3.5 w-3.5 text-slate-400" />
-                        Neon PostgreSQL (`DATABASE_URL`)
+                        <span>Neon PostgreSQL (<code className="font-mono text-[11px]">DATABASE_URL</code>)</span>
                       </span>
                       <span className={`font-semibold ${overview?.databaseConfigured ? 'text-emerald-700' : 'text-red-700'}`}>
                         {overview?.databaseConfigured ? 'Connected' : 'Not Configured'}
@@ -1276,7 +1292,7 @@ export const AdminDashboardPage: React.FC = () => {
                     <div className="py-2 flex items-center justify-between gap-3">
                       <span className="text-slate-600 font-medium flex items-center gap-1.5">
                         <DollarSign className="h-3.5 w-3.5 text-slate-400" />
-                        FamGateway (`FAMGATEWAY_API_KEY`)
+                        <span>FamGateway (<code className="font-mono text-[11px]">FAMGATEWAY_API_KEY</code>)</span>
                       </span>
                       <span className={`font-semibold ${overview?.famgatewayConfigured ? 'text-emerald-700' : 'text-amber-700'}`}>
                         {overview?.famgatewayConfigured ? 'Configured' : 'Missing Key'}
@@ -1285,7 +1301,7 @@ export const AdminDashboardPage: React.FC = () => {
                     <div className="py-2 flex items-center justify-between gap-3">
                       <span className="text-slate-600 font-medium flex items-center gap-1.5">
                         <Clock className="h-3.5 w-3.5 text-slate-400" />
-                        Scheduled Cron Sync (`CRON_SECRET`)
+                        <span>Scheduled Cron Sync (<code className="font-mono text-[11px]">CRON_SECRET</code>)</span>
                       </span>
                       <span className={`font-semibold ${overview?.cronConfigured ? 'text-emerald-700' : 'text-amber-700'}`}>
                         {overview?.cronConfigured ? 'Configured' : 'Not Set'}
