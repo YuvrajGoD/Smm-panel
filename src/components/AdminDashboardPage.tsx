@@ -269,7 +269,10 @@ export const AdminDashboardPage: React.FC = () => {
 
   // Catalog & LuvSMM
   const [catalogFilter, setCatalogFilter] = useState<'all' | 'active' | 'legacy'>('all');
+  const [catalogSearch, setCatalogSearch] = useState('');
   const [catalogFormOpen, setCatalogFormOpen] = useState(false);
+  const [catalogFormMode, setCatalogFormMode] = useState<'add' | 'edit'>('add');
+  const [matchPlanIdToProvider, setMatchPlanIdToProvider] = useState(true);
   const [catServiceId, setCatServiceId] = useState('9002');
   const [catProviderId, setCatProviderId] = useState('');
   const [catProviderName, setCatProviderName] = useState('luvsmm');
@@ -294,6 +297,12 @@ export const AdminDashboardPage: React.FC = () => {
   const [catActive, setCatActive] = useState(true);
   const [savingService, setSavingService] = useState(false);
   const [togglingServiceId, setTogglingServiceId] = useState<number | null>(null);
+  const [inlineEditId, setInlineEditId] = useState<number | null>(null);
+  const [inlineProviderId, setInlineProviderId] = useState('');
+  const [inlineProviderRate, setInlineProviderRate] = useState('');
+  const [inlineCustomerRate, setInlineCustomerRate] = useState('');
+  const [inlineMarkup, setInlineMarkup] = useState('');
+  const [savingInlineId, setSavingInlineId] = useState<number | null>(null);
 
   const [upstreamServices, setUpstreamServices] = useState<LuvSmmUpstreamService[]>([]);
   const [loadingUpstream, setLoadingUpstream] = useState(false);
@@ -461,12 +470,20 @@ export const AdminDashboardPage: React.FC = () => {
 
   // Filtered Catalog
   const filteredCatalog = useMemo(() => {
+    const q = catalogSearch.trim().toLowerCase();
     return catalog.filter((s) => {
-      if (catalogFilter === 'active') return Boolean(s.isActive) && s.serviceKind !== 'legacy_restricted';
-      if (catalogFilter === 'legacy') return s.serviceKind === 'legacy_restricted' || !s.isActive;
-      return true;
+      if (catalogFilter === 'active' && !(Boolean(s.isActive) && s.serviceKind !== 'legacy_restricted')) {
+        return false;
+      }
+      if (catalogFilter === 'legacy' && !(s.serviceKind === 'legacy_restricted' || !s.isActive)) {
+        return false;
+      }
+      if (!q) return true;
+      return `${s.id} ${s.providerServiceId ?? ''} ${s.name} ${s.platform} ${s.category}`
+        .toLowerCase()
+        .includes(q);
     });
-  }, [catalog, catalogFilter]);
+  }, [catalog, catalogFilter, catalogSearch]);
 
   // Filtered Upstream LuvSMM services
   const filteredUpstream = useMemo(() => {
@@ -853,7 +870,92 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
+  const recalcMarkupFromCustomer = (wholesaleStr: string, customerStr: string) => {
+    const w = Number(wholesaleStr);
+    const c = Number(customerStr);
+    if (Number.isFinite(w) && w > 0 && Number.isFinite(c) && c >= 0) {
+      const m = Math.max(0, Math.round(((c - w) / w) * 100));
+      setCatMarkup(String(m));
+    }
+  };
+
+  const openAddPlanForm = () => {
+    const nextId = catalog.reduce((maxId, s) => (s.id > maxId ? s.id : maxId), 9000) + 1;
+    setCatalogFormMode('add');
+    setMatchPlanIdToProvider(true);
+    setCatServiceId(String(nextId));
+    setCatProviderId('');
+    setCatProviderName('luvsmm');
+    setCatProviderCurrency('INR');
+    setCatPlatform('Instagram');
+    setCatCategory('Instagram Campaigns | PROVIDER');
+    setCatName('');
+    setCatType('Default');
+    setCatKind('ad_campaign');
+    setCatProviderRate('100');
+    setCatMarkup('25');
+    setCatCustomerRate('125.00');
+    setCatMin('100');
+    setCatMax('100000');
+    setCatStartTime('0 - 30 mins');
+    setCatSpeed('50K / Day');
+    setCatAvgTime('1 - 6 hours');
+    setCatRefill(true);
+    setCatRefillLabel('Lifetime Guarantee');
+    setCatCancel(false);
+    setCatDescription('');
+    setCatActive(true);
+    setCatalogFormOpen(true);
+  };
+
+  const startInlineEdit = (svc: SmmService) => {
+    setInlineEditId(svc.id);
+    setInlineProviderId(svc.providerServiceId ? String(svc.providerServiceId) : '');
+    const provRate = svc.providerRatePer1kInr ?? svc.ratePer1kInr;
+    setInlineProviderRate(String(provRate));
+    setInlineCustomerRate(String(svc.ratePer1kInr));
+    setInlineMarkup(String(svc.markupPercent ?? 0));
+  };
+
+  const handleSaveInlineEdit = async (svc: SmmService) => {
+    const cleanProvId = inlineProviderId.trim();
+    if (cleanProvId && (!Number.isSafeInteger(Number(cleanProvId)) || Number(cleanProvId) <= 0)) {
+      toast('LuvSMM service ID must be a positive number.', 'error');
+      return;
+    }
+    const provRateNum = Number(inlineProviderRate);
+    const custRateNum = Number(inlineCustomerRate);
+    if (!Number.isFinite(provRateNum) || provRateNum < 0 || !Number.isFinite(custRateNum) || custRateNum <= 0) {
+      toast('Enter valid wholesale (>= 0) and customer (> 0) rates.', 'error');
+      return;
+    }
+    setSavingInlineId(svc.id);
+    try {
+      const res = await adminFetch<{ service: SmmService }>('catalog', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'quick_update',
+          serviceId: svc.id,
+          providerServiceId: cleanProvId ? Number(cleanProvId) : null,
+          providerRatePer1kInr: provRateNum,
+          ratePer1kInr: custRateNum,
+          markupPercent: Number(inlineMarkup) || 0,
+        }),
+      });
+      setCatalog((prev) => prev.map((item) => (item.id === svc.id ? res.service : item)));
+      setInlineEditId(null);
+      await refreshCatalog();
+      toast(`Updated #${svc.id}: ₹${res.service.ratePer1kInr}/1k${res.service.providerServiceId ? ` · LuvSMM #${res.service.providerServiceId}` : ''}.`, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Unable to save plan pricing.', 'error');
+    } finally {
+      setSavingInlineId(null);
+    }
+  };
+
   const populateCatalogForm = (svc: SmmService) => {
+    setCatalogFormMode('edit');
+    setMatchPlanIdToProvider(false);
     setCatServiceId(String(svc.id));
     setCatProviderId(svc.providerServiceId ? String(svc.providerServiceId) : '');
     setCatProviderName(svc.providerName ?? 'luvsmm');
@@ -975,9 +1077,9 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleUseUpstreamService = (up: LuvSmmUpstreamService) => {
-    const nextId =
-      catalog.reduce((maxId, s) => (s.id > maxId ? s.id : maxId), 9000) + 1;
-    setCatServiceId(String(nextId));
+    setCatalogFormMode('add');
+    setMatchPlanIdToProvider(true);
+    setCatServiceId(String(up.service));
     setCatProviderId(String(up.service));
     setCatProviderName('luvsmm');
     setCatProviderCurrency('USD');
@@ -2365,28 +2467,18 @@ export const AdminDashboardPage: React.FC = () => {
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-base font-bold text-slate-900">Service Catalog & Markup Manager</h2>
+                    <h2 className="text-base font-bold text-slate-900">Plans, Pricing & LuvSMM Service Mapping</h2>
                     <p className="text-xs text-slate-500">
-                      Only active legitimate <span className="font-mono">ad_campaign</span> & <span className="font-mono">traffic</span> services are sold publicly; legacy social engagement services remain locked.
+                      Edit any plan&apos;s customer price or map its <span className="font-mono font-semibold text-slate-700">LuvSMM Service ID</span> so orders automatically pass the right <span className="font-mono">service</span> parameter to <span className="font-mono">luvsmm.com/api/v2</span>.
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        setCatServiceId('9002');
-                        setCatProviderId('');
-                        setCatName('');
-                        setCatKind('ad_campaign');
-                        setCatProviderRate('100');
-                        setCatMarkup('30');
-                        setCatCustomerRate('130');
-                        setCatActive(true);
-                        setCatalogFormOpen(true);
-                      }}
+                      onClick={openAddPlanForm}
                       className="px-3 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-semibold hover:bg-violet-700 cursor-pointer"
                     >
-                      + Add Service
+                      + Add Plan with LuvSMM ID
                     </button>
                     <button
                       type="button"
@@ -2400,21 +2492,33 @@ export const AdminDashboardPage: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 text-xs">
-                  {(['all', 'active', 'legacy'] as const).map((f) => (
-                    <button
-                      key={f}
-                      type="button"
-                      onClick={() => setCatalogFilter(f)}
-                      className={`px-3 py-1.5 rounded-lg font-semibold capitalize cursor-pointer ${
-                        catalogFilter === f
-                          ? 'bg-slate-900 text-white'
-                          : 'border border-slate-200 text-slate-600'
-                      }`}
-                    >
-                      {f === 'all' ? `All (${catalog.length})` : f === 'active' ? 'Active Public' : 'Inactive / Locked'}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2">
+                    {(['all', 'active', 'legacy'] as const).map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => setCatalogFilter(f)}
+                        className={`px-3 py-1.5 rounded-lg font-semibold capitalize cursor-pointer ${
+                          catalogFilter === f
+                            ? 'bg-slate-900 text-white'
+                            : 'border border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {f === 'all' ? `All (${catalog.length})` : f === 'active' ? 'Active Public' : 'Inactive / Locked'}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="relative w-full sm:w-64">
+                    <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={catalogSearch}
+                      onChange={(e) => setCatalogSearch(e.target.value)}
+                      placeholder="Search Plan ID, LuvSMM ID, or name..."
+                      className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+                    />
+                  </div>
                 </div>
 
                 {/* Catalog Editor Drawer */}
@@ -2423,8 +2527,15 @@ export const AdminDashboardPage: React.FC = () => {
                     onSubmit={handleSaveCatalogService}
                     className="border border-violet-200 bg-violet-50/40 rounded-xl p-4 space-y-3 text-xs"
                   >
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-bold text-slate-900">Configure Service #{catServiceId}</h3>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">
+                          {catalogFormMode === 'add' ? 'Add New Plan' : `Edit Plan #${catServiceId}`}
+                        </h3>
+                        <p className="text-[11px] text-slate-500">
+                          Set the exact LuvSMM Service ID used when calling <span className="font-mono">action=add&amp;service=...</span> on LuvSMM.
+                        </p>
+                      </div>
                       <button
                         type="button"
                         onClick={() => setCatalogFormOpen(false)}
@@ -2434,24 +2545,53 @@ export const AdminDashboardPage: React.FC = () => {
                         <X className="h-4 w-4" />
                       </button>
                     </div>
+
+                    {catalogFormMode === 'add' && (
+                      <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-violet-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={matchPlanIdToProvider}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setMatchPlanIdToProvider(checked);
+                            if (checked && catProviderId.trim()) {
+                              setCatServiceId(catProviderId.trim());
+                            }
+                          }}
+                        />
+                        <span>Use the same ID for PulseSMM Plan ID and LuvSMM Service ID</span>
+                      </label>
+                    )}
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                       <label className="space-y-1">
-                        <span className="font-semibold text-slate-700">PulseSMM Service ID</span>
+                        <span className="font-semibold text-slate-700">LuvSMM Service ID (Order ID)</span>
                         <input
                           type="number"
-                          required
-                          value={catServiceId}
-                          onChange={(e) => setCatServiceId(e.target.value)}
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
+                          min={1}
+                          value={catProviderId}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCatProviderId(val);
+                            if (catalogFormMode === 'add' && matchPlanIdToProvider && val.trim()) {
+                              setCatServiceId(val.trim());
+                            }
+                          }}
+                          placeholder="e.g. 1137 or 1526"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-violet-300 bg-white font-mono font-semibold"
                         />
                       </label>
                       <label className="space-y-1">
-                        <span className="font-semibold text-slate-700">LuvSMM Provider ID</span>
+                        <span className="font-semibold text-slate-700">PulseSMM Plan ID</span>
                         <input
                           type="number"
-                          value={catProviderId}
-                          onChange={(e) => setCatProviderId(e.target.value)}
-                          placeholder="e.g. 1526"
+                          min={1}
+                          required
+                          value={catServiceId}
+                          onChange={(e) => {
+                            setCatServiceId(e.target.value);
+                            if (catalogFormMode === 'add') setMatchPlanIdToProvider(false);
+                          }}
                           className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
                         />
                       </label>
@@ -2481,14 +2621,26 @@ export const AdminDashboardPage: React.FC = () => {
                       </label>
                     </div>
 
+                    {catProviderId.trim() ? (
+                      <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-800 font-mono">
+                        LuvSMM Dispatch Preview: POST /api/v2 &rarr; action=add&amp;service={catProviderId.trim()}&amp;link=&lt;target&gt;&amp;quantity=&lt;qty&gt; (for Plan #{catServiceId || '?'})
+                      </div>
+                    ) : (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800 flex items-center gap-1.5">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        <span>No LuvSMM Service ID entered — orders for this plan will queue for manual dispatch until mapped.</span>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                       <label className="space-y-1">
-                        <span className="font-semibold text-slate-700">Public Service Name</span>
+                        <span className="font-semibold text-slate-700">Public Plan Name</span>
                         <input
                           type="text"
                           required
                           value={catName}
                           onChange={(e) => setCatName(e.target.value)}
+                          placeholder="e.g. Instagram Organic Views"
                           className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
                         />
                       </label>
@@ -2519,9 +2671,9 @@ export const AdminDashboardPage: React.FC = () => {
                             onChange={(e) => setCatProviderCurrency(e.target.value as ProviderCurrency)}
                             className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
                           >
+                            <option value="INR">INR (₹1)</option>
                             <option value="USD">USD (₹{fxRates.USD})</option>
                             <option value="EUR">EUR (₹{fxRates.EUR})</option>
-                            <option value="INR">INR (₹1)</option>
                           </select>
                         </label>
                       </div>
@@ -2533,6 +2685,7 @@ export const AdminDashboardPage: React.FC = () => {
                         <input
                           type="number"
                           step="0.01"
+                          min="0"
                           required
                           value={catProviderRate}
                           onChange={(e) => {
@@ -2546,6 +2699,7 @@ export const AdminDashboardPage: React.FC = () => {
                         <span className="font-semibold text-slate-700">Markup %</span>
                         <input
                           type="number"
+                          min="0"
                           required
                           value={catMarkup}
                           onChange={(e) => {
@@ -2560,16 +2714,21 @@ export const AdminDashboardPage: React.FC = () => {
                         <input
                           type="number"
                           step="0.01"
+                          min="0.01"
                           required
                           value={catCustomerRate}
-                          onChange={(e) => setCatCustomerRate(e.target.value)}
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono font-bold"
+                          onChange={(e) => {
+                            setCatCustomerRate(e.target.value);
+                            recalcMarkupFromCustomer(catProviderRate, e.target.value);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-violet-300 bg-white font-mono font-bold"
                         />
                       </label>
                       <label className="space-y-1">
                         <span className="font-semibold text-slate-700">Min Qty</span>
                         <input
                           type="number"
+                          min="1"
                           required
                           value={catMin}
                           onChange={(e) => setCatMin(e.target.value)}
@@ -2580,6 +2739,7 @@ export const AdminDashboardPage: React.FC = () => {
                         <span className="font-semibold text-slate-700">Max Qty</span>
                         <input
                           type="number"
+                          min="1"
                           required
                           value={catMax}
                           onChange={(e) => setCatMax(e.target.value)}
@@ -2588,30 +2748,90 @@ export const AdminDashboardPage: React.FC = () => {
                       </label>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                      <label className="inline-flex items-center gap-2 font-semibold text-slate-700">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                      <label className="space-y-1">
+                        <span className="font-semibold text-slate-700">Start Time</span>
                         <input
-                          type="checkbox"
-                          checked={catKind === 'legacy_restricted' ? false : catActive}
-                          disabled={catKind === 'legacy_restricted'}
-                          onChange={(e) => setCatActive(e.target.checked)}
+                          type="text"
+                          value={catStartTime}
+                          onChange={(e) => setCatStartTime(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
                         />
-                        <span>Published in live storefront</span>
                       </label>
+                      <label className="space-y-1">
+                        <span className="font-semibold text-slate-700">Speed</span>
+                        <input
+                          type="text"
+                          value={catSpeed}
+                          onChange={(e) => setCatSpeed(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="font-semibold text-slate-700">Avg Time</span>
+                        <input
+                          type="text"
+                          value={catAvgTime}
+                          onChange={(e) => setCatAvgTime(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="font-semibold text-slate-700">Refill / Guarantee Label</span>
+                        <input
+                          type="text"
+                          value={catRefillLabel}
+                          onChange={(e) => setCatRefillLabel(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+                        />
+                      </label>
+                    </div>
+
+                    <label className="block space-y-1">
+                      <span className="font-semibold text-slate-700">Description</span>
+                      <textarea
+                        rows={2}
+                        value={catDescription}
+                        onChange={(e) => setCatDescription(e.target.value)}
+                        placeholder="Shown to customers on the Place New Campaign Order page."
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+                      />
+                    </label>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <div className="flex flex-wrap items-center gap-4">
+                        <label className="inline-flex items-center gap-2 font-semibold text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={catKind === 'legacy_restricted' ? false : catActive}
+                            disabled={catKind === 'legacy_restricted'}
+                            onChange={(e) => setCatActive(e.target.checked)}
+                          />
+                          <span>Published in live storefront</span>
+                        </label>
+                        <label className="inline-flex items-center gap-2 font-semibold text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={catRefill}
+                            onChange={(e) => setCatRefill(e.target.checked)}
+                          />
+                          <span>Refill supported</span>
+                        </label>
+                      </div>
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => setCatalogFormOpen(false)}
-                          className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold"
+                          className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold cursor-pointer"
                         >
                           Cancel
                         </button>
                         <button
                           type="submit"
                           disabled={savingService}
-                          className="px-4 py-1.5 rounded-lg bg-slate-900 text-white font-semibold cursor-pointer"
+                          className="px-4 py-1.5 rounded-lg bg-slate-900 text-white font-semibold cursor-pointer disabled:opacity-60"
                         >
-                          {savingService ? 'Saving...' : 'Save to Neon Catalog'}
+                          {savingService ? 'Saving...' : 'Save Plan to Catalog'}
                         </button>
                       </div>
                     </div>
@@ -2622,7 +2842,7 @@ export const AdminDashboardPage: React.FC = () => {
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 text-slate-500 font-semibold">
-                        <th className="py-2 pr-3">ID / LuvSMM</th>
+                        <th className="py-2 pr-3">Plan ID / LuvSMM ID</th>
                         <th className="py-2 pr-3">Service</th>
                         <th className="py-2 pr-3">Class</th>
                         <th className="py-2 pr-3 text-right">Wholesale</th>
@@ -2633,59 +2853,164 @@ export const AdminDashboardPage: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {filteredCatalog.map((svc) => (
-                        <tr key={svc.id} className="hover:bg-slate-50">
-                          <td className="py-2.5 pr-3 font-mono tabular-nums">
-                            <div className="font-bold text-slate-900">#{svc.id}</div>
-                            <div className="text-[11px] text-slate-500">
-                              {svc.providerServiceId ? `Prov #${svc.providerServiceId}` : 'Unmapped'}
-                            </div>
-                          </td>
-                          <td className="py-2.5 pr-3 max-w-[260px]">
-                            <div className="font-semibold text-slate-900 truncate">{svc.name}</div>
-                            <div className="text-[11px] text-slate-500">{svc.platform} · {svc.category}</div>
-                          </td>
-                          <td className="py-2.5 pr-3 font-mono text-[11px]">
-                            {svc.serviceKind === 'legacy_restricted' ? (
-                              <span className="text-red-700 font-semibold">legacy_restricted</span>
-                            ) : (
-                              <span className="text-emerald-700 font-semibold">{svc.serviceKind ?? 'ad_campaign'}</span>
-                            )}
-                          </td>
-                          <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-slate-600">
-                            {formatInr(svc.providerRatePer1kInr ?? svc.ratePer1kInr)}
-                          </td>
-                          <td className="py-2.5 pr-3 text-right font-mono tabular-nums font-bold text-slate-900">
-                            {formatInr(svc.ratePer1kInr)}
-                          </td>
-                          <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-slate-700">
-                            {svc.markupPercent ?? 0}%
-                          </td>
-                          <td className="py-2.5 pr-3">
-                            <button
-                              type="button"
-                              onClick={() => handleToggleCatalogActive(svc)}
-                              disabled={togglingServiceId === svc.id}
-                              className={`px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer ${
-                                svc.isActive
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : 'bg-slate-100 text-slate-600 border-slate-200'
-                              }`}
-                            >
-                              {svc.isActive ? 'Active' : svc.serviceKind === 'legacy_restricted' ? 'Policy Locked' : 'Paused'}
-                            </button>
-                          </td>
-                          <td className="py-2.5 text-right">
-                            <button
-                              type="button"
-                              onClick={() => populateCatalogForm(svc)}
-                              className="px-2.5 py-1 rounded border border-slate-200 text-slate-700 hover:bg-slate-100 font-semibold cursor-pointer"
-                            >
-                              Edit
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {filteredCatalog.map((svc) => {
+                        const isInlineEditing = inlineEditId === svc.id;
+                        return (
+                          <tr key={svc.id} className={isInlineEditing ? 'bg-violet-50/50' : 'hover:bg-slate-50'}>
+                            <td className="py-2.5 pr-3 font-mono tabular-nums align-top">
+                              <div className="font-bold text-slate-900">Plan #{svc.id}</div>
+                              {isInlineEditing ? (
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={inlineProviderId}
+                                  onChange={(e) => setInlineProviderId(e.target.value)}
+                                  placeholder="LuvSMM ID"
+                                  aria-label={`LuvSMM service ID for plan ${svc.id}`}
+                                  className="mt-1 w-24 px-1.5 py-1 rounded border border-violet-300 bg-white text-[11px] font-mono"
+                                />
+                              ) : (
+                                <div className={`text-[11px] ${svc.providerServiceId ? 'text-emerald-700 font-semibold' : 'text-amber-700'}`}>
+                                  {svc.providerServiceId
+                                    ? `${svc.providerName === 'luvsmm' ? 'LuvSMM' : 'Prov'} #${svc.providerServiceId}`
+                                    : 'Unmapped (manual)'}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3 max-w-[260px]">
+                              <div className="font-semibold text-slate-900 truncate">{svc.name}</div>
+                              <div className="text-[11px] text-slate-500">{svc.platform} · {svc.category}</div>
+                            </td>
+                            <td className="py-2.5 pr-3 font-mono text-[11px]">
+                              {svc.serviceKind === 'legacy_restricted' ? (
+                                <span className="text-red-700 font-semibold">legacy_restricted</span>
+                              ) : (
+                                <span className="text-emerald-700 font-semibold">{svc.serviceKind ?? 'ad_campaign'}</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-slate-600">
+                              {isInlineEditing ? (
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={inlineProviderRate}
+                                  onChange={(e) => {
+                                    const w = e.target.value;
+                                    setInlineProviderRate(w);
+                                    const wNum = Number(w);
+                                    const mNum = Number(inlineMarkup);
+                                    if (Number.isFinite(wNum) && wNum >= 0 && Number.isFinite(mNum) && mNum >= 0) {
+                                      setInlineCustomerRate((wNum * (1 + mNum / 100)).toFixed(2));
+                                    }
+                                  }}
+                                  aria-label={`Wholesale rate for plan ${svc.id}`}
+                                  className="w-20 px-1.5 py-1 rounded border border-slate-300 bg-white text-right text-[11px] font-mono"
+                                />
+                              ) : (
+                                formatInr(svc.providerRatePer1kInr ?? svc.ratePer1kInr)
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3 text-right font-mono tabular-nums font-bold text-slate-900">
+                              {isInlineEditing ? (
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0.01"
+                                  value={inlineCustomerRate}
+                                  onChange={(e) => {
+                                    const c = e.target.value;
+                                    setInlineCustomerRate(c);
+                                    const wNum = Number(inlineProviderRate);
+                                    const cNum = Number(c);
+                                    if (Number.isFinite(wNum) && wNum > 0 && Number.isFinite(cNum) && cNum >= 0) {
+                                      setInlineMarkup(String(Math.max(0, Math.round(((cNum - wNum) / wNum) * 100))));
+                                    }
+                                  }}
+                                  aria-label={`Customer rate for plan ${svc.id}`}
+                                  className="w-20 px-1.5 py-1 rounded border border-violet-300 bg-white text-right text-[11px] font-mono font-bold"
+                                />
+                              ) : (
+                                formatInr(svc.ratePer1kInr)
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-slate-700">
+                              {isInlineEditing ? (
+                                <input
+                                  type="number"
+                                  min="0"
+                                  value={inlineMarkup}
+                                  onChange={(e) => {
+                                    const m = e.target.value;
+                                    setInlineMarkup(m);
+                                    const wNum = Number(inlineProviderRate);
+                                    const mNum = Number(m);
+                                    if (Number.isFinite(wNum) && wNum >= 0 && Number.isFinite(mNum) && mNum >= 0) {
+                                      setInlineCustomerRate((wNum * (1 + mNum / 100)).toFixed(2));
+                                    }
+                                  }}
+                                  aria-label={`Markup percent for plan ${svc.id}`}
+                                  className="w-16 px-1.5 py-1 rounded border border-slate-300 bg-white text-right text-[11px] font-mono"
+                                />
+                              ) : (
+                                `${svc.markupPercent ?? 0}%`
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleCatalogActive(svc)}
+                                disabled={togglingServiceId === svc.id}
+                                className={`px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer ${
+                                  svc.isActive
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                                }`}
+                              >
+                                {svc.isActive ? 'Active' : svc.serviceKind === 'legacy_restricted' ? 'Policy Locked' : 'Paused'}
+                              </button>
+                            </td>
+                            <td className="py-2.5 text-right whitespace-nowrap">
+                              {isInlineEditing ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={savingInlineId === svc.id}
+                                    onClick={() => void handleSaveInlineEdit(svc)}
+                                    className="px-2.5 py-1 rounded bg-violet-600 text-white hover:bg-violet-700 font-semibold cursor-pointer disabled:opacity-60"
+                                  >
+                                    {savingInlineId === svc.id ? 'Saving...' : 'Save'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setInlineEditId(null)}
+                                    className="px-2 py-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => startInlineEdit(svc)}
+                                    className="px-2.5 py-1 rounded border border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100 font-semibold cursor-pointer"
+                                  >
+                                    Price / ID
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => populateCatalogForm(svc)}
+                                    className="px-2.5 py-1 rounded border border-slate-200 text-slate-700 hover:bg-slate-100 font-semibold cursor-pointer"
+                                  >
+                                    Edit
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

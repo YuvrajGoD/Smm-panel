@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import pg from 'pg';
-import { SMM_SERVICES } from '../../src/data/services.ts';
+import { isCatalogServiceOrderable, SMM_SERVICES } from '../../src/data/services.ts';
 import type {
   AdminAuditLog,
   AdminCustomerSummary,
@@ -484,6 +484,7 @@ export class NeonPaymentStore implements PaymentStore {
   readonly durable = true;
 
   private readonly pool: PgPoolLike;
+  private catalogSeeded = false;
 
   constructor(pool: PgPoolLike) {
     this.pool = pool;
@@ -1430,10 +1431,11 @@ export class NeonPaymentStore implements PaymentStore {
   }
 
   private async ensureCatalogSeeded(): Promise<void> {
+    if (this.catalogSeeded) return;
     const countRes = await this.pool.query(`SELECT COUNT(*)::int AS cnt FROM service_catalog`);
     const count = Number(countRes.rows[0]?.cnt ?? 0);
-    if (count > 0) return;
-    for (const svc of SMM_SERVICES) {
+    const toSeed = count === 0 ? SMM_SERVICES : SMM_SERVICES.filter(isCatalogServiceOrderable);
+    for (const svc of toSeed) {
       const providerRatePaise = Math.round((svc.providerRatePer1kInr ?? svc.ratePer1kInr) * 100);
       const customerRatePaise = Math.round(svc.ratePer1kInr * 100);
       await this.pool.query(
@@ -1476,6 +1478,7 @@ export class NeonPaymentStore implements PaymentStore {
         ]
       );
     }
+    this.catalogSeeded = true;
   }
 
   async listCatalogServices(options?: { activeOnly?: boolean }): Promise<SmmService[]> {

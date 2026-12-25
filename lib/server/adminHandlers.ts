@@ -754,6 +754,100 @@ export async function handleAdmin(
         return;
       }
 
+      if (action === 'quick_update') {
+        const serviceId = Number(body?.serviceId);
+        if (!Number.isSafeInteger(serviceId) || serviceId <= 0) {
+          sendJson(res, 400, { error: 'Invalid serviceId.' });
+          return;
+        }
+        const existing = await store.getCatalogService(serviceId);
+        if (!existing) {
+          sendJson(res, 404, { error: 'Service not found.' });
+          return;
+        }
+        const hasProviderId =
+          body?.providerServiceId !== undefined;
+        const providerServiceId = !hasProviderId
+          ? (existing.providerServiceId ?? null)
+          : body?.providerServiceId === null || body?.providerServiceId === ''
+            ? null
+            : Number(body.providerServiceId);
+        if (
+          providerServiceId !== null &&
+          (!Number.isSafeInteger(providerServiceId) || providerServiceId <= 0)
+        ) {
+          sendJson(res, 400, { error: 'LuvSMM service ID must be a positive integer or empty.' });
+          return;
+        }
+
+        const providerRatePer1kInr =
+          body?.providerRatePer1kInr !== undefined
+            ? Number(body.providerRatePer1kInr)
+            : (existing.providerRatePer1kInr ?? existing.ratePer1kInr);
+        const ratePer1kInr =
+          body?.ratePer1kInr !== undefined
+            ? Number(body.ratePer1kInr)
+            : existing.ratePer1kInr;
+        if (
+          !Number.isFinite(providerRatePer1kInr) ||
+          providerRatePer1kInr < 0 ||
+          !Number.isFinite(ratePer1kInr) ||
+          ratePer1kInr <= 0
+        ) {
+          sendJson(res, 400, { error: 'Provide valid wholesale (>= 0) and customer (> 0) rates.' });
+          return;
+        }
+
+        const computedMarkup =
+          providerRatePer1kInr > 0
+            ? Math.round(((ratePer1kInr - providerRatePer1kInr) / providerRatePer1kInr) * 100)
+            : (existing.markupPercent ?? 0);
+        const markupPercent =
+          body?.markupPercent !== undefined && Number.isFinite(Number(body.markupPercent))
+            ? Math.max(0, Math.min(1000, Math.round(Number(body.markupPercent))))
+            : Math.max(0, Math.min(1000, computedMarkup));
+
+        const saved = await store.upsertCatalogService({
+          serviceId: existing.id,
+          providerServiceId,
+          providerName: existing.providerName ?? 'luvsmm',
+          providerCurrency: existing.providerCurrency ?? 'USD',
+          platform: existing.platform,
+          category: existing.category,
+          name: existing.name,
+          type: existing.type,
+          serviceKind: existing.serviceKind ?? 'ad_campaign',
+          providerRatePer1kInr,
+          ratePer1kInr,
+          markupPercent,
+          min: existing.min,
+          max: existing.max,
+          avgTime: existing.avgTime,
+          startTime: existing.startTime,
+          speed: existing.speed,
+          refill: existing.refill,
+          refillLabel: existing.refillLabel,
+          cancel: false,
+          dropRate: existing.dropRate,
+          description: existing.description,
+          isActive: Boolean(existing.isActive),
+        });
+        await store.logAdminAction({
+          actorEmail: auth.admin.email,
+          action: 'catalog_quick_update_pricing',
+          targetType: 'service_catalog',
+          targetId: String(saved.id),
+          details: {
+            providerServiceId: saved.providerServiceId ?? null,
+            providerRatePer1kInr: saved.providerRatePer1kInr,
+            ratePer1kInr: saved.ratePer1kInr,
+            markupPercent: saved.markupPercent,
+          },
+        });
+        sendJson(res, 200, { service: saved });
+        return;
+      }
+
       const serviceId = Number(body?.serviceId);
       const name = typeof body?.name === 'string' ? body.name.trim() : '';
       const category = typeof body?.category === 'string' ? body.category.trim() : '';

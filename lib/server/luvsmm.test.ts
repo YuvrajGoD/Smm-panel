@@ -271,12 +271,12 @@ test('[MOCKED POOL] Server-gated Admin RBAC enforces 401/403, owner-only staff m
     const { pool } = createMockPgPool();
     const store = new NeonPaymentStore(pool);
 
-    // Public catalog lists ONLY the 3 active legitimate ad/traffic services (1526, 2071, 9001)
+    // Public catalog lists ONLY the 4 active legitimate ad/traffic services (1137, 1526, 2071, 9001)
     const pubCatRes = makeRes();
     await handleCatalog(makeReq({ method: 'GET' }), pubCatRes.res, { store });
     assert.equal(pubCatRes.statusCode, 200);
     const activeIds = (pubCatRes.jsonBody.services as { id: number }[]).map((s) => s.id).sort((a, b) => a - b);
-    assert.deepEqual(activeIds, [1526, 2071, 9001]);
+    assert.deepEqual(activeIds, [1137, 1526, 2071, 9001]);
 
     // Public Contact Us saves lead into Neon (HTTP 201)
     const contactRes = makeRes();
@@ -379,6 +379,33 @@ test('[MOCKED POOL] Server-gated Admin RBAC enforces 401/403, owner-only staff m
     const refreshedCatalog = await store.listCatalogServices({ activeOnly: true });
     const svc9001 = refreshedCatalog.find((s) => s.id === 9001);
     assert.equal(svc9001?.ratePer1kInr, 15);
+
+    // Admin quick_update edits plan #1137 price & LuvSMM service ID without clearing other fields
+    const quick1137 = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          action: 'quick_update',
+          serviceId: 1137,
+          providerServiceId: 4488,
+          providerRatePer1kInr: 10,
+          ratePer1kInr: 18,
+          markupPercent: 80,
+        }),
+      }),
+      quick1137.res,
+      'catalog',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(quick1137.statusCode, 200);
+    const svc1137 = (await store.getCatalogService(1137))!;
+    assert.equal(svc1137.name, 'Instagram Organic Views');
+    assert.equal(svc1137.providerServiceId, 4488);
+    assert.equal(svc1137.providerRatePer1kInr, 10);
+    assert.equal(svc1137.ratePer1kInr, 18);
+    assert.equal(svc1137.markupPercent, 80);
+    assert.equal(svc1137.isActive, true);
   } finally {
     if (prevOwner === undefined) delete process.env.ADMIN_OWNER_EMAIL;
     else process.env.ADMIN_OWNER_EMAIL = prevOwner;
