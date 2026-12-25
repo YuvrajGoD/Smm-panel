@@ -128,7 +128,7 @@ export const ADVANTAGE_CARDS = [
   },
   {
     title: 'Instant Automated UPI',
-    body: 'Deposit effortlessly using Paytm QR, PhonePe, GPay, UPI IDs, cards, and crypto with 0% extra gateway surcharges.',
+    body: 'Deposit effortlessly using FamGateway dynamic UPI QR (Paytm, PhonePe, Google Pay & BHIM UPI) with 0% extra gateway surcharges.',
     footer: 'Instant Balance Credit',
     href: '/dashboard?tab=funds',
     tone: 'blue' as const,
@@ -202,9 +202,9 @@ export const TESTIMONIALS = [
     initials: 'SA',
     category: 'International Client',
     service: 'TikTok & Facebook Monetization Followers',
-    headline: '“Fastest international crypto and card payments with instant balance.”',
+    headline: '“Fast UPI wallet credits and predictable campaign pacing.”',
     quote:
-      'Operating an agency in Dubai, we need reliable multi-currency deposits. PulseSMM allows us to pay via USDT crypto and international cards without arbitrary fee surcharges. Their wholesale rates let us maintain a 70%+ markup on retainer packages.',
+      'Managing ad campaigns for regional clients requires dependable wallet billing. FamGateway UPI QR credits clear within seconds, letting us launch creator campaigns without payment delays.',
     date: '2 weeks ago',
   },
   {
@@ -288,7 +288,7 @@ export const FAQ_ITEMS: Record<(typeof FAQ_CATEGORIES)[number], { q: string; a: 
     },
     {
       q: 'Are deposits credited automatically?',
-      a: 'Yes. UPI, Paytm QR, PhonePe, GPay, and Binance Pay/USDT deposits are verified and credited automatically to your panel wallet within seconds.',
+      a: 'Yes. FamGateway UPI QR deposits via Paytm, PhonePe, Google Pay, and BHIM UPI are verified and credited automatically to your panel wallet.',
     },
   ],
   'Social Media Growth': [
@@ -323,10 +323,10 @@ export const FAQ_ITEMS: Record<(typeof FAQ_CATEGORIES)[number], { q: string; a: 
 
 export const PAYMENT_GATEWAYS = [
   { name: 'Paytm UPI / QR', note: '0% Fee · Instant' },
-  { name: 'PhonePe & GPay', note: 'Auto Verify · 24/7' },
-  { name: 'Binance Pay / USDT', note: 'Global · TRC20/BEP20' },
-  { name: 'Debit / Credit Cards', note: 'Visa / Mastercard' },
-  { name: 'JazzCash / Easypaisa', note: 'Pakistan Support' },
+  { name: 'PhonePe UPI', note: 'Auto Verify · 24/7' },
+  { name: 'Google Pay (GPay)', note: 'UPI QR & Intent' },
+  { name: 'BHIM & RuPay UPI', note: 'Zero Surcharge' },
+  { name: 'FamGateway Direct', note: 'Webhook Verified' },
 ];
 
 export const FEATURED_GUIDES = [
@@ -357,7 +357,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
         heading: 'Pricing & Payment Friction',
         body: [
           'International SMM panels typically bill exclusively in USD or EUR, adding 3.5%–5% forex markup plus gateway surcharges for Indian agencies paying with debit cards.',
-          'An Indian wholesale SMM panel like PulseSMM accepts direct UPI, Paytm QR, PhonePe, and GPay with 0% deposit fees while keeping USD and USDT crypto support open for international resellers.',
+          'An Indian wholesale SMM panel like PulseSMM accepts direct UPI, Paytm QR, PhonePe, and GPay via FamGateway with 0% deposit fees while supporting multi-currency display across your dashboard.',
         ],
       },
       {
@@ -524,31 +524,31 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
       { name: 'action', type: 'string', required: true, description: 'Set value to services' },
     ],
     snippets: {
-      curl: `curl -X POST https://pulsesmm.com/api/v2 \\\n  -d "key=YOUR_API_KEY" \\\n  -d "action=services"`,
-      php: `<?php\n$post = ['key' => 'YOUR_API_KEY', 'action' => 'services'];\n$ch = curl_init('https://pulsesmm.com/api/v2');\ncurl_setopt($ch, CURLOPT_RETURNTRANSFER, true);\ncurl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($post));\n$response = curl_exec($ch);\ncurl_close($ch);\necho $response;`,
-      python: `import requests\n\nresp = requests.post("https://pulsesmm.com/api/v2", data={\n    "key": "YOUR_API_KEY",\n    "action": "services"\n})\nprint(resp.json())`,
-      node: `const params = new URLSearchParams({ key: 'YOUR_API_KEY', action: 'services' });\nconst res = await fetch('https://pulsesmm.com/api/v2', { method: 'POST', body: params });\nconsole.log(await res.json());`,
+      curl: `curl -X POST https://smm-panel-beta-tan.vercel.app/api/v2 \\\n  -d "key=YOUR_API_KEY" \\\n  -d "action=services"`,
+      php: `<?php\n$post = ['key' => 'YOUR_API_KEY', 'action' => 'services'];\n$ch = curl_init('https://smm-panel-beta-tan.vercel.app/api/v2');\ncurl_setopt($ch, CURLOPT_RETURNTRANSFER, true);\ncurl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($post));\n$response = curl_exec($ch);\ncurl_close($ch);\necho $response;`,
+      python: `import requests\n\nresp = requests.post("https://smm-panel-beta-tan.vercel.app/api/v2", data={\n    "key": "YOUR_API_KEY",\n    "action": "services"\n})\nprint(resp.json())`,
+      node: `const params = new URLSearchParams({ key: 'YOUR_API_KEY', action: 'services' });\nconst res = await fetch('https://smm-panel-beta-tan.vercel.app/api/v2', { method: 'POST', body: params });\nconsole.log(await res.json());`,
     },
     responseJson: `[
   {
-    "service": 1012,
-    "name": "Instagram Indian Real Followers - Zero Drop",
+    "service": 9001,
+    "name": "Website Traffic from India [Google Search Organic Referrer]",
     "type": "Default",
-    "category": "Instagram Indian Followers",
-    "rate": "42.10",
-    "min": "100",
-    "max": "100000",
-    "refill": true,
+    "category": "Website Traffic (Organic & Referral)",
+    "rate": "12.00",
+    "min": "1000",
+    "max": "1000000",
+    "refill": false,
     "cancel": true
   },
   {
-    "service": 2110,
-    "name": "YouTube Views (High Retention) - Non Drop",
+    "service": 1526,
+    "name": "YouTube AdWords Views [Google Ads In-Stream Discovery]",
     "type": "Default",
-    "category": "YouTube Growth",
-    "rate": "54.93",
+    "category": "YouTube Google AdWords Campaigns",
+    "rate": "50.40",
     "min": "500",
-    "max": "1000000",
+    "max": "5000000",
     "refill": true,
     "cancel": true
   }
@@ -559,24 +559,24 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
     title: 'Add Order',
     action: 'add',
     badge: 'POST',
-    description: 'Submit a new single or drip-feed order directly into the automated fulfillment pipeline.',
+    description: 'Submit a new single or drip-feed campaign order directly into the automated fulfillment pipeline.',
     params: [
       { name: 'key', type: 'string', required: true, description: 'Your unique API secret key.' },
       { name: 'action', type: 'string', required: true, description: 'Set value to add' },
       { name: 'service', type: 'integer', required: true, description: 'Service ID from the services list.' },
-      { name: 'link', type: 'string', required: true, description: 'Public link to target profile or post.' },
+      { name: 'link', type: 'string', required: true, description: 'Public link to target campaign URL or video.' },
       { name: 'quantity', type: 'integer', required: true, description: 'Desired order quantity within min/max limits.' },
       { name: 'runs', type: 'integer', required: false, description: 'Optional Drip-Feed number of runs.' },
       { name: 'interval', type: 'integer', required: false, description: 'Optional Drip-Feed interval in minutes.' },
     ],
     snippets: {
-      curl: `curl -X POST https://pulsesmm.com/api/v2 \\\n  -d "key=YOUR_API_KEY" \\\n  -d "action=add" \\\n  -d "service=1012" \\\n  -d "link=https://instagram.com/pulsesmm" \\\n  -d "quantity=1000"`,
-      php: `<?php\n$post = [\n  'key' => 'YOUR_API_KEY',\n  'action' => 'add',\n  'service' => 1012,\n  'link' => 'https://instagram.com/pulsesmm',\n  'quantity' => 1000\n];\n$ch = curl_init('https://pulsesmm.com/api/v2');\ncurl_setopt($ch, CURLOPT_RETURNTRANSFER, true);\ncurl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($post));\necho curl_exec($ch);`,
-      python: `import requests\n\nresp = requests.post("https://pulsesmm.com/api/v2", data={\n    "key": "YOUR_API_KEY",\n    "action": "add",\n    "service": 1012,\n    "link": "https://instagram.com/pulsesmm",\n    "quantity": 1000\n})\nprint(resp.json())`,
-      node: `const params = new URLSearchParams({\n  key: 'YOUR_API_KEY',\n  action: 'add',\n  service: '1012',\n  link: 'https://instagram.com/pulsesmm',\n  quantity: '1000'\n});\nconst res = await fetch('https://pulsesmm.com/api/v2', { method: 'POST', body: params });\nconsole.log(await res.json());`,
+      curl: `curl -X POST https://smm-panel-beta-tan.vercel.app/api/v2 \\\n  -d "key=YOUR_API_KEY" \\\n  -d "action=add" \\\n  -d "service=9001" \\\n  -d "link=https://example.com" \\\n  -d "quantity=1000"`,
+      php: `<?php\n$post = [\n  'key' => 'YOUR_API_KEY',\n  'action' => 'add',\n  'service' => 9001,\n  'link' => 'https://example.com',\n  'quantity' => 1000\n];\n$ch = curl_init('https://smm-panel-beta-tan.vercel.app/api/v2');\ncurl_setopt($ch, CURLOPT_RETURNTRANSFER, true);\ncurl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($post));\necho curl_exec($ch);`,
+      python: `import requests\n\nresp = requests.post("https://smm-panel-beta-tan.vercel.app/api/v2", data={\n    "key": "YOUR_API_KEY",\n    "action": "add",\n    "service": 9001,\n    "link": "https://example.com",\n    "quantity": 1000\n})\nprint(resp.json())`,
+      node: `const params = new URLSearchParams({\n  key: 'YOUR_API_KEY',\n  action: 'add',\n  service: '9001',\n  link: 'https://example.com',\n  quantity: '1000'\n});\nconst res = await fetch('https://smm-panel-beta-tan.vercel.app/api/v2', { method: 'POST', body: params });\nconsole.log(await res.json());`,
     },
     responseJson: `{
-  "order": 849201
+  "order": 100001
 }`,
   },
   {
@@ -591,10 +591,10 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
       { name: 'order', type: 'integer', required: true, description: 'Order ID returned by add.' },
     ],
     snippets: {
-      curl: `curl -X POST https://pulsesmm.com/api/v2 \\\n  -d "key=YOUR_API_KEY" \\\n  -d "action=status" \\\n  -d "order=849201"`,
+      curl: `curl -X POST https://smm-panel-beta-tan.vercel.app/api/v2 \\\n  -d "key=YOUR_API_KEY" \\\n  -d "action=status" \\\n  -d "order=849201"`,
       php: `<?php\n$post = ['key' => 'YOUR_API_KEY', 'action' => 'status', 'order' => 849201];`,
-      python: `requests.post("https://pulsesmm.com/api/v2", data={"key": "YOUR_API_KEY", "action": "status", "order": 849201})`,
-      node: `fetch('https://pulsesmm.com/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'status', order: '849201' }) })`,
+      python: `requests.post("https://smm-panel-beta-tan.vercel.app/api/v2", data={"key": "YOUR_API_KEY", "action": "status", "order": 849201})`,
+      node: `fetch('https://smm-panel-beta-tan.vercel.app/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'status', order: '849201' }) })`,
     },
     responseJson: `{
   "charge": "42.10",
@@ -616,10 +616,10 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
       { name: 'orders', type: 'string', required: true, description: 'Comma-separated order IDs (max 100).' },
     ],
     snippets: {
-      curl: `curl -X POST https://pulsesmm.com/api/v2 -d "key=YOUR_API_KEY" -d "action=status" -d "orders=849201,849202"`,
+      curl: `curl -X POST https://smm-panel-beta-tan.vercel.app/api/v2 -d "key=YOUR_API_KEY" -d "action=status" -d "orders=849201,849202"`,
       php: `<?php\n$post = ['key' => 'YOUR_API_KEY', 'action' => 'status', 'orders' => '849201,849202'];`,
-      python: `requests.post("https://pulsesmm.com/api/v2", data={"key": "YOUR_API_KEY", "action": "status", "orders": "849201,849202"})`,
-      node: `fetch('https://pulsesmm.com/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'status', orders: '849201,849202' }) })`,
+      python: `requests.post("https://smm-panel-beta-tan.vercel.app/api/v2", data={"key": "YOUR_API_KEY", "action": "status", "orders": "849201,849202"})`,
+      node: `fetch('https://smm-panel-beta-tan.vercel.app/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'status', orders: '849201,849202' }) })`,
     },
     responseJson: `{
   "849201": { "charge": "42.10", "start_count": "1420", "status": "Completed", "remains": "0", "currency": "INR" },
@@ -638,10 +638,10 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
       { name: 'order', type: 'integer', required: true, description: 'Order ID eligible for refill.' },
     ],
     snippets: {
-      curl: `curl -X POST https://pulsesmm.com/api/v2 -d "key=YOUR_API_KEY" -d "action=refill" -d "order=849201"`,
+      curl: `curl -X POST https://smm-panel-beta-tan.vercel.app/api/v2 -d "key=YOUR_API_KEY" -d "action=refill" -d "order=849201"`,
       php: `<?php\n$post = ['key' => 'YOUR_API_KEY', 'action' => 'refill', 'order' => 849201];`,
-      python: `requests.post("https://pulsesmm.com/api/v2", data={"key": "YOUR_API_KEY", "action": "refill", "order": 849201})`,
-      node: `fetch('https://pulsesmm.com/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'refill', order: '849201' }) })`,
+      python: `requests.post("https://smm-panel-beta-tan.vercel.app/api/v2", data={"key": "YOUR_API_KEY", "action": "refill", "order": 849201})`,
+      node: `fetch('https://smm-panel-beta-tan.vercel.app/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'refill', order: '849201' }) })`,
     },
     responseJson: `{
   "refill": "49201"
@@ -659,10 +659,10 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
       { name: 'orders', type: 'string', required: true, description: 'Comma-separated order IDs (max 100).' },
     ],
     snippets: {
-      curl: `curl -X POST https://pulsesmm.com/api/v2 -d "key=YOUR_API_KEY" -d "action=refill" -d "orders=849201,849202"`,
+      curl: `curl -X POST https://smm-panel-beta-tan.vercel.app/api/v2 -d "key=YOUR_API_KEY" -d "action=refill" -d "orders=849201,849202"`,
       php: `<?php\n$post = ['key' => 'YOUR_API_KEY', 'action' => 'refill', 'orders' => '849201,849202'];`,
-      python: `requests.post("https://pulsesmm.com/api/v2", data={"key": "YOUR_API_KEY", "action": "refill", "orders": "849201,849202"})`,
-      node: `fetch('https://pulsesmm.com/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'refill', orders: '849201,849202' }) })`,
+      python: `requests.post("https://smm-panel-beta-tan.vercel.app/api/v2", data={"key": "YOUR_API_KEY", "action": "refill", "orders": "849201,849202"})`,
+      node: `fetch('https://smm-panel-beta-tan.vercel.app/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'refill', orders: '849201,849202' }) })`,
     },
     responseJson: `[
   { "order": 849201, "refill": 49201 },
@@ -681,10 +681,10 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
       { name: 'refill', type: 'integer', required: true, description: 'Refill job ID.' },
     ],
     snippets: {
-      curl: `curl -X POST https://pulsesmm.com/api/v2 -d "key=YOUR_API_KEY" -d "action=refill_status" -d "refill=49201"`,
+      curl: `curl -X POST https://smm-panel-beta-tan.vercel.app/api/v2 -d "key=YOUR_API_KEY" -d "action=refill_status" -d "refill=49201"`,
       php: `<?php\n$post = ['key' => 'YOUR_API_KEY', 'action' => 'refill_status', 'refill' => 49201];`,
-      python: `requests.post("https://pulsesmm.com/api/v2", data={"key": "YOUR_API_KEY", "action": "refill_status", "refill": 49201})`,
-      node: `fetch('https://pulsesmm.com/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'refill_status', refill: '49201' }) })`,
+      python: `requests.post("https://smm-panel-beta-tan.vercel.app/api/v2", data={"key": "YOUR_API_KEY", "action": "refill_status", "refill": 49201})`,
+      node: `fetch('https://smm-panel-beta-tan.vercel.app/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'refill_status', refill: '49201' }) })`,
     },
     responseJson: `{
   "status": "Completed"
@@ -702,10 +702,10 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
       { name: 'refills', type: 'string', required: true, description: 'Comma-separated refill IDs.' },
     ],
     snippets: {
-      curl: `curl -X POST https://pulsesmm.com/api/v2 -d "key=YOUR_API_KEY" -d "action=refill_status" -d "refills=49201,49202"`,
+      curl: `curl -X POST https://smm-panel-beta-tan.vercel.app/api/v2 -d "key=YOUR_API_KEY" -d "action=refill_status" -d "refills=49201,49202"`,
       php: `<?php\n$post = ['key' => 'YOUR_API_KEY', 'action' => 'refill_status', 'refills' => '49201,49202'];`,
-      python: `requests.post("https://pulsesmm.com/api/v2", data={"key": "YOUR_API_KEY", "action": "refill_status", "refills": "49201,49202"})`,
-      node: `fetch('https://pulsesmm.com/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'refill_status', refills: '49201,49202' }) })`,
+      python: `requests.post("https://smm-panel-beta-tan.vercel.app/api/v2", data={"key": "YOUR_API_KEY", "action": "refill_status", "refills": "49201,49202"})`,
+      node: `fetch('https://smm-panel-beta-tan.vercel.app/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'refill_status', refills: '49201,49202' }) })`,
     },
     responseJson: `[
   { "refill": 49201, "status": "Completed" },
@@ -724,10 +724,10 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
       { name: 'orders', type: 'string', required: true, description: 'Comma-separated order IDs (max 100).' },
     ],
     snippets: {
-      curl: `curl -X POST https://pulsesmm.com/api/v2 -d "key=YOUR_API_KEY" -d "action=cancel" -d "orders=849201"`,
+      curl: `curl -X POST https://smm-panel-beta-tan.vercel.app/api/v2 -d "key=YOUR_API_KEY" -d "action=cancel" -d "orders=849201"`,
       php: `<?php\n$post = ['key' => 'YOUR_API_KEY', 'action' => 'cancel', 'orders' => '849201'];`,
-      python: `requests.post("https://pulsesmm.com/api/v2", data={"key": "YOUR_API_KEY", "action": "cancel", "orders": "849201"})`,
-      node: `fetch('https://pulsesmm.com/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'cancel', orders: '849201' }) })`,
+      python: `requests.post("https://smm-panel-beta-tan.vercel.app/api/v2", data={"key": "YOUR_API_KEY", "action": "cancel", "orders": "849201"})`,
+      node: `fetch('https://smm-panel-beta-tan.vercel.app/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'cancel', orders: '849201' }) })`,
     },
     responseJson: `[
   { "order": 849201, "cancel": 1 }
@@ -744,10 +744,10 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
       { name: 'action', type: 'string', required: true, description: 'Set value to balance' },
     ],
     snippets: {
-      curl: `curl -X POST https://pulsesmm.com/api/v2 -d "key=YOUR_API_KEY" -d "action=balance"`,
+      curl: `curl -X POST https://smm-panel-beta-tan.vercel.app/api/v2 -d "key=YOUR_API_KEY" -d "action=balance"`,
       php: `<?php\n$post = ['key' => 'YOUR_API_KEY', 'action' => 'balance'];`,
-      python: `requests.post("https://pulsesmm.com/api/v2", data={"key": "YOUR_API_KEY", "action": "balance"})`,
-      node: `fetch('https://pulsesmm.com/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'balance' }) })`,
+      python: `requests.post("https://smm-panel-beta-tan.vercel.app/api/v2", data={"key": "YOUR_API_KEY", "action": "balance"})`,
+      node: `fetch('https://smm-panel-beta-tan.vercel.app/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'balance' }) })`,
     },
     responseJson: `{
   "balance": "67724.32",
@@ -762,7 +762,7 @@ export const PHP_SDK_CLASS = `<?php
  * Direct wholesale node communication for automated resellers.
  */
 class PulseSMMAPI {
-  private $api_url = 'https://pulsesmm.com/api/v2';
+  private $api_url = 'https://smm-panel-beta-tan.vercel.app/api/v2';
   private $api_key;
 
   public function __construct($api_key) {

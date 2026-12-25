@@ -49,7 +49,7 @@ const HOME_FAQS = [
   },
   {
     q: 'Which payment methods are supported?',
-    a: 'You can add funds inside your dashboard using UPI, Paytm QR, PhonePe, GPay, debit/credit cards, USDT crypto, and regional wallets.',
+    a: 'You can add funds in INR inside your dashboard using FamGateway dynamic UPI QR (Paytm, PhonePe, Google Pay, and BHIM UPI) with 0% gateway fee.',
   },
 ];
 
@@ -96,7 +96,7 @@ export const HomePage: React.FC = () => {
                 { icon: Zap, title: 'Fast Delivery', sub: 'Automated Dispatch' },
                 { icon: RefreshCw, title: 'Refill Protection', sub: 'Non-Drop Options' },
                 { icon: Headphones, title: '24/7 Support', sub: 'Live Ticket Support' },
-                { icon: ShieldCheck, title: 'Secure Payments', sub: 'UPI, Cards & Crypto' },
+                { icon: ShieldCheck, title: 'Secure Payments', sub: 'FamGateway UPI QR' },
               ].map((item) => {
                 const Icon = item.icon;
                 return (

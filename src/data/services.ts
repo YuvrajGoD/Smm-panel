@@ -32,7 +32,7 @@ export const HOME_SHOWCASE_PLATFORMS: Exclude<PlatformKey, 'All'>[] = [
   'Spotify',
 ];
 
-export const SMM_SERVICES: SmmService[] = [
+const RAW_SMM_SERVICES: SmmService[] = [
   // Instagram
   {
     id: 1012,
@@ -134,11 +134,11 @@ export const SMM_SERVICES: SmmService[] = [
     description: 'Submit one comment per line to receive authentic contextual engagement from realistic Indian accounts.',
   },
 
-  // YouTube
+  // YouTube (Legitimate Google AdWords TrueView Campaigns)
   {
     id: 1526,
     platform: 'YouTube',
-    category: 'YouTube 100% REAL Adword Views | PROVIDER',
+    category: 'YouTube Official AdWords Campaigns | PROVIDER',
     name: 'YouTube AdWords Views [Worldwide Skip Ads] - MIN 10K package',
     type: 'Default',
     ratePer1kInr: 84.0,
@@ -155,11 +155,16 @@ export const SMM_SERVICES: SmmService[] = [
     featured: true,
     rating: 4.9,
     reviewsCount: '11.2K',
+    serviceKind: 'ad_campaign',
+    isActive: true,
+    providerServiceId: 1526,
+    providerRatePer1kInr: 67.2,
+    markupPercent: 25,
   },
   {
     id: 2071,
     platform: 'YouTube',
-    category: 'YouTube 100% REAL Adword Views | PROVIDER',
+    category: 'YouTube Official AdWords Campaigns | PROVIDER',
     name: 'YouTube AdWords Views [Worldwide Skip Ads] - MIN 50K package',
     type: 'Default',
     ratePer1kInr: 50.4,
@@ -173,6 +178,11 @@ export const SMM_SERVICES: SmmService[] = [
     cancel: false,
     dropRate: '0%',
     description: 'Bulk wholesale TrueView AdWords distribution tailored for music labels, movie teasers, and brand launches.',
+    serviceKind: 'ad_campaign',
+    isActive: true,
+    providerServiceId: 2071,
+    providerRatePer1kInr: 40.32,
+    markupPercent: 25,
   },
   {
     id: 2110,
@@ -582,6 +592,11 @@ export const SMM_SERVICES: SmmService[] = [
     featured: true,
     rating: 4.8,
     reviewsCount: '4.8K',
+    serviceKind: 'traffic',
+    isActive: true,
+    providerServiceId: 9001,
+    providerRatePer1kInr: 9.6,
+    markupPercent: 25,
   },
 
   // Snapchat, Discord, Reddit, Pinterest, Other
@@ -694,3 +709,28 @@ export const SMM_SERVICES: SmmService[] = [
     description: 'Elevate high-intent Quora answers to increase organic referral clicks.',
   },
 ];
+
+export const SMM_SERVICES: SmmService[] = RAW_SMM_SERVICES.map((svc) => {
+  const isLegit = svc.serviceKind === 'ad_campaign' || svc.serviceKind === 'traffic';
+  const markupPercent = svc.markupPercent ?? 25;
+  const providerRate =
+    svc.providerRatePer1kInr ?? Math.round((svc.ratePer1kInr / (1 + markupPercent / 100)) * 100) / 100;
+  return {
+    ...svc,
+    serviceKind: svc.serviceKind ?? 'legacy_restricted',
+    isActive: typeof svc.isActive === 'boolean' ? svc.isActive : isLegit,
+    providerServiceId: svc.providerServiceId !== undefined ? svc.providerServiceId : isLegit ? svc.id : null,
+    providerRatePer1kInr: providerRate,
+    markupPercent,
+  };
+});
+
+export function isCatalogServiceOrderable(svc: SmmService | undefined): boolean {
+  if (!svc) return false;
+  return svc.isActive === true && (svc.serviceKind === 'ad_campaign' || svc.serviceKind === 'traffic');
+}
+
+export function getActiveCatalogServices(catalog: SmmService[] = SMM_SERVICES): SmmService[] {
+  return catalog.filter(isCatalogServiceOrderable);
+}
+

@@ -16,6 +16,12 @@ import {
   handleOrders,
   handleTickets,
 } from './lib/server/commerceHandlers.ts';
+import { handleAdmin } from './lib/server/adminHandlers.ts';
+import {
+  handleCatalog,
+  handleContact,
+  handleNotifications,
+} from './lib/server/siteHandlers.ts';
 import type { ApiRequest, ApiResponse } from './lib/server/security.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -113,6 +119,31 @@ app.post('/api/child-panels', (req: Request, res: Response) => {
 
 app.post('/api/v2', (req: Request, res: Response) => {
   void handleApiV2(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.get('/api/catalog', (req: Request, res: Response) => {
+  void handleCatalog(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.post('/api/contact', (req: Request, res: Response) => {
+  void handleContact(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.get('/api/notifications', (req: Request, res: Response) => {
+  void handleNotifications(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.post('/api/notifications', (req: Request, res: Response) => {
+  void handleNotifications(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.all('/api/admin', (req: Request, res: Response) => {
+  void handleAdmin(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.all('/api/admin/:route', (req: Request, res: Response) => {
+  const route = typeof req.params.route === 'string' ? req.params.route : '';
+  void handleAdmin(req as unknown as ApiRequest, res as unknown as ApiResponse, route);
 });
 
 app.use('/api', (req: Request, res: Response, next: NextFunction) => {

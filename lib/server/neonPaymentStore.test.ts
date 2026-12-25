@@ -47,8 +47,16 @@ interface MockDbState {
   smmOrders: Map<number, Record<string, unknown>>;
   supportTickets: Map<number, Record<string, unknown>>;
   childPanels: Map<string, Record<string, unknown>>;
+  serviceCatalog: Map<number, Record<string, unknown>>;
+  orderNotifications: Map<number, Record<string, unknown>>;
+  contactInquiries: Map<number, Record<string, unknown>>;
+  adminStaff: Map<string, Record<string, unknown>>;
+  adminAuditLogs: Array<Record<string, unknown>>;
   nextOrderId: number;
   nextTicketId: number;
+  nextNotificationId: number;
+  nextInquiryId: number;
+  nextAuditId: number;
 }
 
 function createEmptyDbState(): MockDbState {
@@ -61,8 +69,16 @@ function createEmptyDbState(): MockDbState {
     smmOrders: new Map(),
     supportTickets: new Map(),
     childPanels: new Map(),
+    serviceCatalog: new Map(),
+    orderNotifications: new Map(),
+    contactInquiries: new Map(),
+    adminStaff: new Map(),
+    adminAuditLogs: [],
     nextOrderId: 100001,
     nextTicketId: 1001,
+    nextNotificationId: 1,
+    nextInquiryId: 1,
+    nextAuditId: 1,
   };
 }
 
@@ -76,8 +92,16 @@ function cloneDbState(state: MockDbState): MockDbState {
     smmOrders: new Map(Array.from(state.smmOrders.entries()).map(([k, v]) => [k, { ...v }])),
     supportTickets: new Map(Array.from(state.supportTickets.entries()).map(([k, v]) => [k, { ...v }])),
     childPanels: new Map(Array.from(state.childPanels.entries()).map(([k, v]) => [k, { ...v }])),
+    serviceCatalog: new Map(Array.from(state.serviceCatalog.entries()).map(([k, v]) => [k, { ...v }])),
+    orderNotifications: new Map(Array.from(state.orderNotifications.entries()).map(([k, v]) => [k, { ...v }])),
+    contactInquiries: new Map(Array.from(state.contactInquiries.entries()).map(([k, v]) => [k, { ...v }])),
+    adminStaff: new Map(Array.from(state.adminStaff.entries()).map(([k, v]) => [k, { ...v }])),
+    adminAuditLogs: state.adminAuditLogs.map((r) => ({ ...r })),
     nextOrderId: state.nextOrderId,
     nextTicketId: state.nextTicketId,
+    nextNotificationId: state.nextNotificationId,
+    nextInquiryId: state.nextInquiryId,
+    nextAuditId: state.nextAuditId,
   };
 }
 
@@ -295,6 +319,15 @@ export function createMockPgPool(
       return { rows: [{ ...row }], rowCount: 1 };
     }
 
+    if (sql.startsWith('UPDATE wallet_accounts') && sql.includes('SET balance_paise = $2')) {
+      const uid = String(values[0]);
+      const acct = db.walletAccounts.get(uid);
+      if (!acct) throw new Error('wallet_accounts row missing');
+      acct.balance_paise = BigInt(String(values[1]));
+      acct.updated_at = values[2] as Date;
+      return { rows: [{ balance_paise: acct.balance_paise.toString() }], rowCount: 1 };
+    }
+
     if (sql.startsWith('UPDATE wallet_accounts')) {
       if (options?.failOnUpdateWalletAccount) {
         throw new Error('simulated mid-transaction database crash');
@@ -360,7 +393,8 @@ export function createMockPgPool(
       const [
         uid, service_id, service_name, platform, target_link,
         quantity, charge_paise, drip_runs, drip_interval_minutes,
-        refill_allowed, cancel_allowed, now,
+        refill_allowed, cancel_allowed, provider_name, provider_service_id,
+        provider_cost_paise, profit_paise, now,
       ] = values;
       const row: Record<string, unknown> = {
         order_id: orderId,
@@ -379,7 +413,16 @@ export function createMockPgPool(
         refill_requested: false,
         refill_allowed: Boolean(refill_allowed),
         cancel_allowed: Boolean(cancel_allowed),
+        provider_name: String(provider_name ?? 'manual'),
+        provider_service_id: provider_service_id != null ? Number(provider_service_id) : null,
+        provider_order_id: null,
+        dispatch_status: 'pending_dispatch',
+        provider_cost_paise: String(provider_cost_paise ?? 0),
+        profit_paise: String(profit_paise ?? charge_paise),
+        failure_reason: null,
+        last_synced_at: null,
         created_at: now,
+        updated_at: now,
       };
       db.smmOrders.set(orderId, row);
       return { rows: [{ ...row }], rowCount: 1 };
@@ -401,6 +444,149 @@ export function createMockPgPool(
       return { rows: [], rowCount: 0 };
     }
 
+    if (sql.includes('FROM smm_orders WHERE order_id = $1') && !sql.includes('uid =')) {
+      const row = db.smmOrders.get(Number(values[0]));
+      return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
+    }
+
+    if (sql.includes('FROM smm_orders ORDER BY order_id DESC')) {
+      const limit = Number(values[0] ?? 200);
+      const rows = Array.from(db.smmOrders.values())
+        .sort((a, b) => Number(b.order_id) - Number(a.order_id))
+        .slice(0, limit)
+        .map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+
+    if (sql.startsWith('UPDATE smm_orders') && sql.includes("dispatch_status = 'dispatch_failed'")) {
+      const [orderId, reason, now] = values;
+      const row = db.smmOrders.get(Number(orderId));
+      if (!row || row.status === 'Cancelled') return { rows: [], rowCount: 0 };
+      row.status = 'Cancelled';
+      row.dispatch_status = 'dispatch_failed';
+      row.cancel_allowed = false;
+      row.remains = 0;
+      row.provider_cost_paise = '0';
+      row.profit_paise = '0';
+      row.failure_reason = String(reason);
+      row.last_synced_at = now;
+      row.updated_at = now;
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.startsWith('UPDATE smm_orders') && sql.includes('SET dispatch_status = $2')) {
+      const [
+        orderId,
+        dispatchStatus,
+        providerName,
+        providerServiceId,
+        providerOrderId,
+        providerCostPaise,
+        failureReason,
+        now,
+      ] = values;
+      const row = db.smmOrders.get(Number(orderId));
+      if (!row) return { rows: [], rowCount: 0 };
+      row.dispatch_status = String(dispatchStatus);
+      if (providerName != null) row.provider_name = String(providerName);
+      if (providerServiceId != null) row.provider_service_id = Number(providerServiceId);
+      if (providerOrderId != null) row.provider_order_id = String(providerOrderId);
+      if (providerCostPaise != null) {
+        row.provider_cost_paise = String(providerCostPaise);
+      }
+      row.profit_paise = String(BigInt(String(row.charge_paise)) - BigInt(String(row.provider_cost_paise ?? 0)));
+      row.failure_reason = failureReason ?? null;
+      if (dispatchStatus === 'dispatched' && row.status === 'Pending') row.status = 'In Progress';
+      row.last_synced_at = now;
+      row.updated_at = now;
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.startsWith('UPDATE smm_orders SET last_synced_at = $2')) {
+      const [orderId, now] = values;
+      const row = db.smmOrders.get(Number(orderId));
+      if (!row) return { rows: [], rowCount: 0 };
+      row.last_synced_at = now;
+      row.updated_at = now;
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.startsWith('UPDATE smm_orders') && sql.includes("SET status = 'Cancelled', dispatch_status = 'synced'")) {
+      const [orderId, now] = values;
+      const row = db.smmOrders.get(Number(orderId));
+      if (!row) return { rows: [], rowCount: 0 };
+      row.status = 'Cancelled';
+      row.dispatch_status = 'synced';
+      row.remains = 0;
+      row.cancel_allowed = false;
+      row.provider_cost_paise = '0';
+      row.profit_paise = '0';
+      row.last_synced_at = now;
+      row.updated_at = now;
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.startsWith('UPDATE smm_orders') && sql.includes("SET status = 'Partial', dispatch_status = 'synced'")) {
+      const [orderId, startCount, remains, costPaise, profitPaise, now] = values;
+      const row = db.smmOrders.get(Number(orderId));
+      if (!row) return { rows: [], rowCount: 0 };
+      row.status = 'Partial';
+      row.dispatch_status = 'synced';
+      row.start_count = Number(startCount);
+      row.remains = Number(remains);
+      row.cancel_allowed = false;
+      row.provider_cost_paise = String(costPaise);
+      row.profit_paise = String(profitPaise);
+      row.last_synced_at = now;
+      row.updated_at = now;
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.startsWith('UPDATE smm_orders') && sql.includes("SET status = $2, dispatch_status = 'synced'")) {
+      const [orderId, status, startCount, remains, cancelAllowed, costPaise, profitPaise, now] = values;
+      const row = db.smmOrders.get(Number(orderId));
+      if (!row) return { rows: [], rowCount: 0 };
+      row.status = String(status);
+      row.dispatch_status = 'synced';
+      row.start_count = Number(startCount);
+      row.remains = Number(remains);
+      row.cancel_allowed = Boolean(cancelAllowed);
+      row.provider_cost_paise = String(costPaise);
+      row.profit_paise = String(profitPaise);
+      row.last_synced_at = now;
+      row.updated_at = now;
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.startsWith('UPDATE smm_orders') && sql.includes('SET status = COALESCE($2, status)')) {
+      const [
+        orderId,
+        status,
+        dispatchStatus,
+        hasProviderOrderId,
+        providerOrderId,
+        providerCostPaise,
+        hasFailureReason,
+        failureReason,
+        now,
+      ] = values;
+      const row = db.smmOrders.get(Number(orderId));
+      if (!row) return { rows: [], rowCount: 0 };
+      if (status != null) row.status = String(status);
+      if (dispatchStatus != null) row.dispatch_status = String(dispatchStatus);
+      if (hasProviderOrderId) row.provider_order_id = providerOrderId ?? null;
+      if (providerCostPaise != null) row.provider_cost_paise = String(providerCostPaise);
+      row.profit_paise = String(BigInt(String(row.charge_paise)) - BigInt(String(row.provider_cost_paise ?? 0)));
+      if (hasFailureReason) row.failure_reason = failureReason ?? null;
+      if (status === 'Completed') {
+        row.remains = 0;
+        row.cancel_allowed = false;
+      }
+      row.last_synced_at = now;
+      row.updated_at = now;
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
     if (sql.startsWith('UPDATE smm_orders') && sql.includes("SET status = 'Cancelled'")) {
       const [orderId, uid] = values;
       const row = db.smmOrders.get(Number(orderId));
@@ -410,6 +596,8 @@ export function createMockPgPool(
       row.status = 'Cancelled';
       row.cancel_allowed = false;
       row.remains = 0;
+      row.provider_cost_paise = '0';
+      row.profit_paise = '0';
       return { rows: [{ ...row }], rowCount: 1 };
     }
 
@@ -425,12 +613,30 @@ export function createMockPgPool(
     }
 
     if (sql.startsWith('INSERT INTO wallet_transactions')) {
-      const [tx_id, uid, , delta_paise, balance_after_paise, reference_id, description, created_at] = values;
-      const tx_type = sql.includes("'order_debit'")
-        ? 'order_debit'
-        : sql.includes("'order_refund'")
-        ? 'order_refund'
-        : 'child_panel_debit';
+      const [tx_id, uid, txOrDelta, maybeDelta, maybeBal, maybeRef, maybeDesc, maybeCreated] = values;
+      let tx_type = 'order_debit';
+      let delta_paise = maybeDelta;
+      let balance_after_paise = maybeBal;
+      let reference_id = maybeRef;
+      let description = maybeDesc;
+      let created_at = maybeCreated;
+
+      if (sql.includes('$1, $2, $3, $4, $5, $6, $7, $8')) {
+        tx_type = String(txOrDelta);
+      } else {
+        tx_type = sql.includes("'order_debit'")
+          ? 'order_debit'
+          : sql.includes("'order_refund'")
+          ? 'order_refund'
+          : sql.includes("'provider_failure_refund'")
+          ? 'provider_failure_refund'
+          : 'child_panel_debit';
+        delta_paise = txOrDelta;
+        balance_after_paise = maybeDelta;
+        reference_id = maybeBal;
+        description = maybeRef;
+        created_at = maybeDesc;
+      }
       db.walletTransactions.set(String(tx_id), {
         tx_id: String(tx_id),
         uid: String(uid),
@@ -442,6 +648,123 @@ export function createMockPgPool(
         created_at,
       });
       return { rows: [], rowCount: 1 };
+    }
+
+    if (sql.startsWith('INSERT INTO order_notifications')) {
+      const id = db.nextNotificationId++;
+      let uid = String(values[0]);
+      let order_id: number | null = null;
+      let kind = 'order_completed';
+      let message = '';
+      let created_at = new Date();
+      if (sql.includes("'dispatch_failed_refunded'") || sql.includes("'partial_refunded'") || sql.includes("'order_completed'") || sql.includes("'ticket_replied'")) {
+        kind = sql.includes("'dispatch_failed_refunded'")
+          ? 'dispatch_failed_refunded'
+          : sql.includes("'partial_refunded'")
+          ? 'partial_refunded'
+          : sql.includes("'ticket_replied'")
+          ? 'ticket_replied'
+          : 'order_completed';
+        order_id = values[1] != null ? Number(values[1]) : null;
+        message = String(values[2]);
+        created_at = values[3] as Date;
+      }
+      const row = { notification_id: id, uid, order_id, kind, message, is_read: false, created_at };
+      db.orderNotifications.set(id, row);
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.includes('FROM order_notifications WHERE uid = $1')) {
+      const rows = Array.from(db.orderNotifications.values())
+        .filter((r) => r.uid === String(values[0]))
+        .sort((a, b) => new Date(b.created_at as Date).getTime() - new Date(a.created_at as Date).getTime())
+        .map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+
+    if (sql.startsWith('UPDATE order_notifications')) {
+      const uid = String(values[0]);
+      const ids = Array.isArray(values[1]) ? new Set((values[1] as number[]).map(Number)) : null;
+      for (const row of db.orderNotifications.values()) {
+        if (row.uid === uid && (!ids || ids.has(Number(row.notification_id)))) {
+          row.is_read = true;
+        }
+      }
+      return { rows: [], rowCount: 0 };
+    }
+
+    if (sql.includes('COUNT(*)::int AS cnt FROM service_catalog')) {
+      return { rows: [{ cnt: db.serviceCatalog.size }], rowCount: 1 };
+    }
+
+    if (sql.startsWith('INSERT INTO service_catalog')) {
+      const [
+        service_id,
+        provider_service_id,
+        platform,
+        category,
+        name,
+        service_type,
+        service_kind,
+        provider_rate_per_1k_paise,
+        customer_rate_per_1k_paise,
+        markup_percent,
+        min_qty,
+        max_qty,
+        avg_time,
+        start_time,
+        speed,
+        refill_allowed,
+        refill_label,
+        cancel_allowed,
+        drop_rate,
+        description,
+        is_active,
+      ] = values;
+      const id = Number(service_id);
+      if (sql.includes('ON CONFLICT (service_id) DO NOTHING') && db.serviceCatalog.has(id)) {
+        return { rows: [], rowCount: 0 };
+      }
+      const row: Record<string, unknown> = {
+        service_id: id,
+        provider_service_id: provider_service_id != null ? Number(provider_service_id) : null,
+        platform: String(platform),
+        category: String(category),
+        name: String(name),
+        service_type: String(service_type),
+        service_kind: String(service_kind),
+        provider_rate_per_1k_paise: String(provider_rate_per_1k_paise),
+        customer_rate_per_1k_paise: String(customer_rate_per_1k_paise),
+        markup_percent: Number(markup_percent),
+        min_qty: Number(min_qty),
+        max_qty: Number(max_qty),
+        avg_time: String(avg_time),
+        start_time: String(start_time),
+        speed: String(speed),
+        refill_allowed: Boolean(refill_allowed),
+        refill_label: String(refill_label),
+        cancel_allowed: Boolean(cancel_allowed),
+        drop_rate: String(drop_rate),
+        description: String(description),
+        is_active: Boolean(is_active),
+        updated_at: new Date(),
+      };
+      db.serviceCatalog.set(id, row);
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.includes('FROM service_catalog WHERE service_id = $1')) {
+      const row = db.serviceCatalog.get(Number(values[0]));
+      return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
+    }
+
+    if (sql.includes('FROM service_catalog')) {
+      const activeOnly = sql.includes('WHERE is_active = TRUE');
+      const rows = Array.from(db.serviceCatalog.values())
+        .filter((r) => !activeOnly || (Boolean(r.is_active) && (r.service_kind === 'ad_campaign' || r.service_kind === 'traffic')))
+        .sort((a, b) => Number(a.service_id) - Number(b.service_id))
+        .map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
     }
 
     if (sql.startsWith('INSERT INTO support_tickets')) {
@@ -469,7 +792,14 @@ export function createMockPgPool(
       return { rows, rowCount: rows.length };
     }
 
-    if (sql.startsWith('UPDATE support_tickets')) {
+    if (sql.includes('FROM support_tickets ORDER BY updated_at DESC')) {
+      const rows = Array.from(db.supportTickets.values())
+        .sort((a, b) => new Date(b.updated_at as Date).getTime() - new Date(a.updated_at as Date).getTime())
+        .map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+
+    if (sql.startsWith('UPDATE support_tickets') && sql.includes('WHERE ticket_id = $1 AND uid = $2')) {
       const [ticketId, uid, now, msgJson] = values;
       const row = db.supportTickets.get(Number(ticketId));
       if (!row || row.uid !== String(uid)) {
@@ -481,6 +811,171 @@ export function createMockPgPool(
       row.status = 'Open';
       row.updated_at = now;
       return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.startsWith('UPDATE support_tickets') && sql.includes('WHERE ticket_id = $1')) {
+      const [ticketId, nextStatus, now, msgJson] = values;
+      const row = db.supportTickets.get(Number(ticketId));
+      if (!row) return { rows: [], rowCount: 0 };
+      const prevMsgs = Array.isArray(row.messages_json) ? row.messages_json : [];
+      const added = JSON.parse(String(msgJson)) as unknown[];
+      row.messages_json = [...prevMsgs, ...added];
+      row.status = String(nextStatus);
+      row.updated_at = now;
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.startsWith('INSERT INTO contact_inquiries')) {
+      const inquiry_id = db.nextInquiryId++;
+      const [name, email, message, uid, now] = values;
+      const row = {
+        inquiry_id,
+        name: String(name),
+        email: String(email),
+        message: String(message),
+        uid: uid ?? null,
+        status: 'New',
+        admin_note: null,
+        created_at: now,
+        updated_at: now,
+      };
+      db.contactInquiries.set(inquiry_id, row);
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.includes('FROM contact_inquiries ORDER BY created_at DESC')) {
+      const rows = Array.from(db.contactInquiries.values())
+        .sort((a, b) => new Date(b.created_at as Date).getTime() - new Date(a.created_at as Date).getTime())
+        .map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+
+    if (sql.startsWith('UPDATE contact_inquiries')) {
+      const [inquiryId, status, adminNote] = values;
+      const row = db.contactInquiries.get(Number(inquiryId));
+      if (!row) return { rows: [], rowCount: 0 };
+      if (status != null) row.status = String(status);
+      if (adminNote != null) row.admin_note = String(adminNote);
+      row.updated_at = new Date();
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.includes('FROM admin_staff WHERE email = $1')) {
+      const row = db.adminStaff.get(String(values[0]));
+      return { rows: row ? [{ active: row.active }] : [], rowCount: row ? 1 : 0 };
+    }
+
+    if (sql.includes('FROM admin_staff ORDER BY created_at ASC')) {
+      const rows = Array.from(db.adminStaff.values()).map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+
+    if (sql.startsWith('INSERT INTO admin_staff')) {
+      const [email, role, active, addedBy] = values;
+      const row = {
+        email: String(email),
+        role: String(role),
+        active: Boolean(active),
+        added_by: String(addedBy),
+        created_at: new Date(),
+      };
+      db.adminStaff.set(String(email), row);
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.startsWith('INSERT INTO admin_audit_logs')) {
+      const [actorEmail, action, targetType, targetId, detailsJson] = values;
+      const row = {
+        audit_id: db.nextAuditId++,
+        actor_email: String(actorEmail),
+        action: String(action),
+        target_type: String(targetType),
+        target_id: String(targetId),
+        details_json: JSON.parse(String(detailsJson)),
+        created_at: new Date(),
+      };
+      db.adminAuditLogs.push(row);
+      return { rows: [], rowCount: 1 };
+    }
+
+    if (sql.includes('FROM admin_audit_logs')) {
+      const rows = [...db.adminAuditLogs].reverse().slice(0, Number(values[0] ?? 100));
+      return { rows, rowCount: rows.length };
+    }
+
+    if (sql.includes('AS liability_paise FROM wallet_accounts')) {
+      let liability = 0n;
+      for (const a of db.walletAccounts.values()) liability += a.balance_paise;
+      return { rows: [{ total_users: db.walletAccounts.size, liability_paise: liability.toString() }], rowCount: 1 };
+    }
+
+    if (sql.includes('AS deposits_paise FROM wallet_ledger')) {
+      let dep = 0n;
+      for (const l of db.walletLedger.values()) dep += BigInt(String(l.verified_amount_paise));
+      return { rows: [{ deposits_paise: dep.toString() }], rowCount: 1 };
+    }
+
+    if (sql.includes('AS pending_orders')) {
+      let pending = 0;
+      let rev = 0n;
+      let cost = 0n;
+      let profit = 0n;
+      for (const o of db.smmOrders.values()) {
+        if (o.status === 'Pending' || o.status === 'In Progress' || o.status === 'Processing') pending++;
+        if (o.status !== 'Cancelled') {
+          rev += BigInt(String(o.charge_paise));
+          cost += BigInt(String(o.provider_cost_paise ?? 0));
+          profit += BigInt(String(o.profit_paise ?? o.charge_paise));
+        }
+      }
+      return {
+        rows: [
+          {
+            total_orders: db.smmOrders.size,
+            pending_orders: pending,
+            revenue_paise: rev.toString(),
+            cost_paise: cost.toString(),
+            profit_paise: profit.toString(),
+          },
+        ],
+        rowCount: 1,
+      };
+    }
+
+    if (sql.includes('AS open_tickets FROM support_tickets')) {
+      const open = Array.from(db.supportTickets.values()).filter((t) => t.status === 'Open').length;
+      return { rows: [{ open_tickets: open }], rowCount: 1 };
+    }
+
+    if (sql.includes('AS new_inquiries FROM contact_inquiries')) {
+      const cnt = Array.from(db.contactInquiries.values()).filter((i) => i.status === 'New').length;
+      return { rows: [{ new_inquiries: cnt }], rowCount: 1 };
+    }
+
+    if (sql.includes('FROM wallet_accounts wa')) {
+      const rows = Array.from(db.walletAccounts.values()).map((wa) => {
+        const sess = Array.from(db.paymentSessions.values()).find((s) => s.uid === wa.uid);
+        const ledgerCount = Array.from(db.walletLedger.values()).filter((l) => l.uid === wa.uid).length;
+        return {
+          uid: wa.uid,
+          balance_paise: wa.balance_paise.toString(),
+          spent_paise: wa.spent_paise.toString(),
+          total_orders: wa.total_orders,
+          created_at: wa.created_at,
+          updated_at: wa.updated_at,
+          email: sess?.email ?? null,
+          ledger_count: ledgerCount,
+        };
+      });
+      return { rows, rowCount: rows.length };
+    }
+
+    if (sql.includes('FROM payment_sessions ORDER BY created_at DESC')) {
+      return { rows: Array.from(db.paymentSessions.values()).map((s) => ({ ...s })), rowCount: db.paymentSessions.size };
+    }
+
+    if (sql.includes('FROM wallet_ledger ORDER BY verified_at DESC')) {
+      return { rows: Array.from(db.walletLedger.values()).map((l) => ({ ...l })), rowCount: db.walletLedger.size };
     }
 
     if (sql.startsWith('INSERT INTO child_panels')) {
@@ -548,8 +1043,16 @@ export function createMockPgPool(
               backingState.smmOrders = txSnapshot.smmOrders;
               backingState.supportTickets = txSnapshot.supportTickets;
               backingState.childPanels = txSnapshot.childPanels;
+              backingState.serviceCatalog = txSnapshot.serviceCatalog;
+              backingState.orderNotifications = txSnapshot.orderNotifications;
+              backingState.contactInquiries = txSnapshot.contactInquiries;
+              backingState.adminStaff = txSnapshot.adminStaff;
+              backingState.adminAuditLogs = txSnapshot.adminAuditLogs;
               backingState.nextOrderId = txSnapshot.nextOrderId;
               backingState.nextTicketId = txSnapshot.nextTicketId;
+              backingState.nextNotificationId = txSnapshot.nextNotificationId;
+              backingState.nextInquiryId = txSnapshot.nextInquiryId;
+              backingState.nextAuditId = txSnapshot.nextAuditId;
             }
             txSnapshot = null;
             inTx = false;

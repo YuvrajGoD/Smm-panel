@@ -1,7 +1,6 @@
 import React from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Lock } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
-import { SMM_SERVICES } from '../data/services';
 import type { PlatformPageConfig } from '../types/smm';
 import { formatCurrency } from '../utils/panelLogic';
 
@@ -17,9 +16,9 @@ const PLATFORM_SWITCH_LINKS = [
 ];
 
 export const PlatformLandingPage: React.FC<{ config: PlatformPageConfig }> = ({ config }) => {
-  const { user, navigate, currency, setLoginModalOpen } = usePanel();
+  const { user, navigate, currency, setLoginModalOpen, catalogServices } = usePanel();
   const [openFaq, setOpenFaq] = React.useState<number | null>(0);
-  const matchingServices = SMM_SERVICES.filter((s) => s.platform === config.platform);
+  const matchingServices = catalogServices.filter((s) => s.platform === config.platform);
 
   const handleOrderAction = (svcId?: number) => {
     if (!user) {
@@ -199,6 +198,24 @@ export const PlatformLandingPage: React.FC<{ config: PlatformPageConfig }> = ({ 
               ))}
             </tbody>
           </table>
+          {matchingServices.length === 0 && (
+            <div className="p-8 text-center space-y-3">
+              <p className="text-sm font-bold text-slate-900">
+                No {config.platform} services are active in the current catalog
+              </p>
+              <p className="text-xs text-slate-600 max-w-lg mx-auto">
+                Only approved advertising and website traffic campaigns are open for ordering. Browse active YouTube AdWords and Website Traffic services below.
+              </p>
+              <button
+                type="button"
+                onClick={() => navigate('/services')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer"
+              >
+                <span>Browse Active Ad &amp; Traffic Services</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
         </div>
       </section>
 

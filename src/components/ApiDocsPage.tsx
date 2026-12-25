@@ -14,9 +14,15 @@ export const ApiDocsPage: React.FC = () => {
   const apiBaseUrl =
     typeof window !== 'undefined' && window.location?.origin
       ? `${window.location.origin}/api/v2`
-      : '/api/v2';
-  const activeSnippet = activeEndpoint.snippets[lang].replaceAll('https://pulsesmm.com/api/v2', apiBaseUrl);
-  const activePhpSdk = PHP_SDK_CLASS.replaceAll('https://pulsesmm.com/api/v2', apiBaseUrl);
+      : 'https://smm-panel-beta-tan.vercel.app/api/v2';
+  const activeSnippet = activeEndpoint.snippets[lang].replaceAll(
+    'https://smm-panel-beta-tan.vercel.app/api/v2',
+    apiBaseUrl
+  );
+  const activePhpSdk = PHP_SDK_CLASS.replaceAll(
+    'https://smm-panel-beta-tan.vercel.app/api/v2',
+    apiBaseUrl
+  );
 
   const copy = (text: string, label: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});

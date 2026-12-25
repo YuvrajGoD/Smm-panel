@@ -96,18 +96,32 @@ CREATE TRIGGER trg_wallet_ledger_immutable
   EXECUTE FUNCTION prevent_wallet_ledger_mutation();
 
 -- =============================================================================
--- Append-only ledger for order debits, order refunds, and child panel debits
+-- Append-only ledger for order debits, order refunds, admin adjustments & panels
 -- =============================================================================
 CREATE TABLE IF NOT EXISTS wallet_transactions (
   tx_id TEXT PRIMARY KEY CHECK (char_length(tx_id) BETWEEN 6 AND 64),
   uid TEXT NOT NULL REFERENCES wallet_accounts(uid) ON DELETE RESTRICT,
-  tx_type TEXT NOT NULL CHECK (tx_type IN ('order_debit', 'order_refund', 'child_panel_debit')),
+  tx_type TEXT NOT NULL CHECK (tx_type IN ('order_debit', 'order_refund', 'child_panel_debit', 'admin_credit', 'admin_debit', 'provider_failure_refund')),
   delta_paise BIGINT NOT NULL,
   balance_after_paise BIGINT NOT NULL CHECK (balance_after_paise >= 0),
   reference_id TEXT NOT NULL,
   description TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Upgrade wallet_transactions check constraint safely on existing installations
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'wallet_transactions_tx_type_check'
+  ) THEN
+    ALTER TABLE wallet_transactions DROP CONSTRAINT wallet_transactions_tx_type_check;
+  END IF;
+  ALTER TABLE wallet_transactions
+    ADD CONSTRAINT wallet_transactions_tx_type_check
+    CHECK (tx_type IN ('order_debit', 'order_refund', 'child_panel_debit', 'admin_credit', 'admin_debit', 'provider_failure_refund'));
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_wallet_transactions_uid_created
   ON wallet_transactions (uid, created_at DESC);
@@ -119,7 +133,7 @@ CREATE TRIGGER trg_wallet_transactions_immutable
   EXECUTE FUNCTION prevent_wallet_ledger_mutation();
 
 -- =============================================================================
--- Server-authoritative SMM Orders, Support Tickets & Child Panels
+-- Server-authoritative SMM Orders, Provider Tracking, Catalog, Tickets & Panels
 -- =============================================================================
 CREATE SEQUENCE IF NOT EXISTS smm_orders_id_seq START WITH 100001;
 
@@ -140,12 +154,77 @@ CREATE TABLE IF NOT EXISTS smm_orders (
   refill_requested BOOLEAN NOT NULL DEFAULT FALSE,
   refill_allowed BOOLEAN NOT NULL DEFAULT FALSE,
   cancel_allowed BOOLEAN NOT NULL DEFAULT FALSE,
+  provider_name TEXT NOT NULL DEFAULT 'manual',
+  provider_service_id INTEGER,
+  provider_order_id TEXT,
+  dispatch_status TEXT NOT NULL DEFAULT 'pending_dispatch' CHECK (dispatch_status IN ('pending_dispatch', 'dispatched', 'dispatch_failed', 'synced', 'manual')),
+  provider_cost_paise BIGINT NOT NULL DEFAULT 0 CHECK (provider_cost_paise >= 0),
+  profit_paise BIGINT NOT NULL DEFAULT 0,
+  failure_reason TEXT,
+  last_synced_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Upgrade existing smm_orders installations safely
+ALTER TABLE smm_orders
+  ADD COLUMN IF NOT EXISTS provider_name TEXT NOT NULL DEFAULT 'manual',
+  ADD COLUMN IF NOT EXISTS provider_service_id INTEGER,
+  ADD COLUMN IF NOT EXISTS provider_order_id TEXT,
+  ADD COLUMN IF NOT EXISTS dispatch_status TEXT NOT NULL DEFAULT 'pending_dispatch',
+  ADD COLUMN IF NOT EXISTS provider_cost_paise BIGINT NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS profit_paise BIGINT NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS failure_reason TEXT,
+  ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ;
+
 CREATE INDEX IF NOT EXISTS idx_smm_orders_uid_created
   ON smm_orders (uid, order_id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_smm_orders_dispatch_status
+  ON smm_orders (dispatch_status, status);
+
+CREATE TABLE IF NOT EXISTS service_catalog (
+  service_id INTEGER PRIMARY KEY CHECK (service_id > 0),
+  provider_service_id INTEGER,
+  platform TEXT NOT NULL,
+  category TEXT NOT NULL,
+  name TEXT NOT NULL,
+  service_type TEXT NOT NULL DEFAULT 'Default',
+  service_kind TEXT NOT NULL CHECK (service_kind IN ('ad_campaign', 'traffic', 'legacy_restricted')),
+  provider_rate_per_1k_paise BIGINT NOT NULL DEFAULT 0 CHECK (provider_rate_per_1k_paise >= 0),
+  customer_rate_per_1k_paise BIGINT NOT NULL CHECK (customer_rate_per_1k_paise >= 0),
+  markup_percent INTEGER NOT NULL DEFAULT 25 CHECK (markup_percent >= 0 AND markup_percent <= 1000),
+  min_qty INTEGER NOT NULL CHECK (min_qty > 0),
+  max_qty INTEGER NOT NULL CHECK (max_qty >= min_qty),
+  avg_time TEXT NOT NULL DEFAULT '0 - 1 hour',
+  start_time TEXT NOT NULL DEFAULT '0 - 1 hour',
+  speed TEXT NOT NULL DEFAULT 'Automated',
+  refill_allowed BOOLEAN NOT NULL DEFAULT FALSE,
+  refill_label TEXT NOT NULL DEFAULT 'Guaranteed Delivery',
+  cancel_allowed BOOLEAN NOT NULL DEFAULT TRUE,
+  drop_rate TEXT NOT NULL DEFAULT '0%',
+  description TEXT NOT NULL DEFAULT '',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_service_catalog_active
+  ON service_catalog (is_active, platform, service_id);
+
+CREATE SEQUENCE IF NOT EXISTS order_notifications_id_seq START WITH 1;
+
+CREATE TABLE IF NOT EXISTS order_notifications (
+  notification_id BIGINT PRIMARY KEY DEFAULT nextval('order_notifications_id_seq'),
+  uid TEXT NOT NULL REFERENCES wallet_accounts(uid) ON DELETE RESTRICT,
+  order_id BIGINT,
+  kind TEXT NOT NULL CHECK (kind IN ('dispatch_failed_refunded', 'partial_refunded', 'order_completed', 'ticket_replied')),
+  message TEXT NOT NULL CHECK (char_length(message) BETWEEN 1 AND 500),
+  is_read BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_notifications_uid_created
+  ON order_notifications (uid, is_read, created_at DESC);
 
 CREATE SEQUENCE IF NOT EXISTS support_tickets_id_seq START WITH 1001;
 
@@ -163,6 +242,52 @@ CREATE TABLE IF NOT EXISTS support_tickets (
 
 CREATE INDEX IF NOT EXISTS idx_support_tickets_uid_updated
   ON support_tickets (uid, updated_at DESC);
+
+CREATE SEQUENCE IF NOT EXISTS contact_inquiries_id_seq START WITH 1;
+
+CREATE TABLE IF NOT EXISTS contact_inquiries (
+  inquiry_id BIGINT PRIMARY KEY DEFAULT nextval('contact_inquiries_id_seq'),
+  name TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+  email TEXT NOT NULL CHECK (char_length(email) BETWEEN 3 AND 254),
+  message TEXT NOT NULL CHECK (char_length(message) BETWEEN 1 AND 4000),
+  uid TEXT,
+  status TEXT NOT NULL DEFAULT 'New' CHECK (status IN ('New', 'Reviewed', 'Replied', 'Closed')),
+  admin_note TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_contact_inquiries_created
+  ON contact_inquiries (status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS admin_staff (
+  email TEXT PRIMARY KEY CHECK (char_length(email) BETWEEN 3 AND 254),
+  role TEXT NOT NULL DEFAULT 'staff' CHECK (role IN ('owner', 'staff')),
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  added_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE SEQUENCE IF NOT EXISTS admin_audit_logs_id_seq START WITH 1;
+
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+  audit_id BIGINT PRIMARY KEY DEFAULT nextval('admin_audit_logs_id_seq'),
+  actor_email TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  details_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created
+  ON admin_audit_logs (created_at DESC);
+
+DROP TRIGGER IF EXISTS trg_admin_audit_logs_immutable ON admin_audit_logs;
+CREATE TRIGGER trg_admin_audit_logs_immutable
+  BEFORE UPDATE OR DELETE ON admin_audit_logs
+  FOR EACH ROW
+  EXECUTE FUNCTION prevent_wallet_ledger_mutation();
 
 CREATE TABLE IF NOT EXISTS child_panels (
   panel_id TEXT PRIMARY KEY CHECK (char_length(panel_id) BETWEEN 4 AND 64),

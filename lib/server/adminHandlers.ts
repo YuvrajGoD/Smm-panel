@@ -1,0 +1,745 @@
+import type {
+  ContactInquiry,
+  OrderDispatchStatus,
+  OrderStatus,
+  PlatformKey,
+  ServiceKind,
+  SupportTicket,
+} from '../../src/types/smm.ts';
+import {
+  cancelLuvSmmOrders,
+  fetchLuvSmmBalance,
+  fetchLuvSmmOrderStatus,
+  fetchLuvSmmServices,
+  submitLuvSmmOrder,
+} from './luvsmmClient.ts';
+import {
+  getPaymentStore,
+  isDatabaseConfigured,
+  isProductionDatabaseMissing,
+  type PaymentStore,
+} from './paymentStore.ts';
+import {
+  auditLog,
+  enforceRateLimit,
+  getAdminOwnerEmail,
+  getCanonicalAppUrl,
+  getFamGatewayConfig,
+  getLuvSmmConfig,
+  isAllowedBrowserOrigin,
+  readJsonBody,
+  sendJson,
+  verifyAdminCaller,
+  verifyFirebaseBearerToken,
+  type ApiRequest,
+  type ApiResponse,
+} from './security.ts';
+
+const VALID_ORDER_STATUSES = new Set<OrderStatus>([
+  'Pending',
+  'In Progress',
+  'Processing',
+  'Completed',
+  'Partial',
+  'Cancelled',
+]);
+const VALID_DISPATCH_STATUSES = new Set<OrderDispatchStatus>([
+  'pending_dispatch',
+  'dispatched',
+  'dispatch_failed',
+  'synced',
+  'manual',
+]);
+const VALID_TICKET_STATUSES = new Set<SupportTicket['status']>(['Open', 'Answered', 'Closed']);
+const VALID_INQUIRY_STATUSES = new Set<ContactInquiry['status']>(['New', 'Reviewed', 'Replied', 'Closed']);
+const VALID_SERVICE_KINDS = new Set<ServiceKind>(['ad_campaign', 'traffic', 'legacy_restricted']);
+const VALID_SERVICE_TYPES = new Set<'Default' | 'Custom Comments' | 'Drip-feed'>([
+  'Default',
+  'Custom Comments',
+  'Drip-feed',
+]);
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export interface AdminHandlerDeps {
+  store?: PaymentStore;
+  verifyUser?: typeof verifyFirebaseBearerToken;
+  fetchImpl?: typeof fetch;
+  luvsmmConfig?: { apiKey: string; apiUrl: string } | null;
+}
+
+export async function handleAdmin(
+  req: ApiRequest,
+  res: ApiResponse,
+  explicitRoute?: string,
+  deps?: AdminHandlerDeps
+): Promise<void> {
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Method not allowed.' });
+    return;
+  }
+  if (!enforceRateLimit(req, res, 'admin_ip', 90, 60_000)) return;
+
+  if (!deps?.store && isProductionDatabaseMissing()) {
+    sendJson(res, 503, { error: 'Admin database is not configured.' });
+    return;
+  }
+
+  const store = deps?.store ?? getPaymentStore();
+  const auth = await verifyAdminCaller(req, store, deps?.verifyUser ?? verifyFirebaseBearerToken);
+  if (auth.status === 'unauthenticated') {
+    sendJson(res, 401, { isAdmin: false, error: 'Authentication required.' });
+    return;
+  }
+  if (auth.status === 'forbidden') {
+    auditLog('admin_forbidden_attempt', { route: explicitRoute || 'unknown' });
+    sendJson(res, 403, {
+      isAdmin: false,
+      error: 'Forbidden: admin access is restricted to verified owner and authorized staff.',
+    });
+    return;
+  }
+
+  if (!enforceRateLimit(req, res, 'admin_user', 60, 60_000, auth.admin.uid)) return;
+
+  if (req.method === 'POST' && !isAllowedBrowserOrigin(req)) {
+    sendJson(res, 403, { error: 'Cross-origin admin request blocked.' });
+    return;
+  }
+
+  const rawRoute =
+    explicitRoute ?? (Array.isArray(req.query?.route) ? req.query?.route[0] : req.query?.route) ?? '';
+  const route = rawRoute.trim().toLowerCase().replace(/^\/+/, '');
+  const luvsmmCfg = deps?.luvsmmConfig !== undefined ? deps.luvsmmConfig : getLuvSmmConfig();
+
+  try {
+    if (route === 'session' && req.method === 'GET') {
+      sendJson(res, 200, {
+        isAdmin: true,
+        role: auth.admin.role,
+        email: auth.admin.email,
+        ownerEmail: getAdminOwnerEmail(),
+        canonicalAppUrl: getCanonicalAppUrl(),
+      });
+      return;
+    }
+
+    if (route === 'overview' && req.method === 'GET') {
+      const stats = await store.getAdminOverviewStats();
+      let luvsmmBalance: { balance: number; currency: string } | null = null;
+      let luvsmmError: string | null = null;
+      if (luvsmmCfg) {
+        const bal = await fetchLuvSmmBalance({
+          apiKey: luvsmmCfg.apiKey,
+          apiUrl: luvsmmCfg.apiUrl,
+          fetchImpl: deps?.fetchImpl,
+        });
+        if (bal.ok) {
+          luvsmmBalance = { balance: bal.balance, currency: bal.currency };
+        } else {
+          luvsmmError = bal.error;
+        }
+      }
+      sendJson(res, 200, {
+        stats,
+        luvsmmConfigured: Boolean(luvsmmCfg),
+        luvsmmBalance,
+        luvsmmError,
+        famgatewayConfigured: Boolean(getFamGatewayConfig()),
+        databaseConfigured: isDatabaseConfigured(),
+        canonicalAppUrl: getCanonicalAppUrl(),
+        ownerEmail: getAdminOwnerEmail(),
+        role: auth.admin.role,
+      });
+      return;
+    }
+
+    if (route === 'orders') {
+      if (req.method === 'GET') {
+        const orders = await store.listAllOrdersForAdmin(200);
+        sendJson(res, 200, { orders, luvsmmConfigured: Boolean(luvsmmCfg) });
+        return;
+      }
+
+      const body = await readJsonBody(req);
+      const action = typeof body?.action === 'string' ? body.action.trim() : '';
+
+      if (action === 'sync_provider') {
+        if (!luvsmmCfg) {
+          sendJson(res, 503, { error: 'LUVSMM_API_KEY is not configured on the server.' });
+          return;
+        }
+        const targetId = body?.orderId !== undefined ? Number(body.orderId) : undefined;
+        const allOrders = await store.listAllOrdersForAdmin(200);
+        const candidates = allOrders.filter((o) => {
+          if (targetId && o.id !== targetId) return false;
+          return Boolean(o.providerOrderId) && o.status !== 'Completed' && o.status !== 'Cancelled';
+        });
+        if (candidates.length === 0) {
+          sendJson(res, 200, { syncedCount: 0, refundedCount: 0, orders: allOrders });
+          return;
+        }
+
+        const statusRes = await fetchLuvSmmOrderStatus({
+          apiKey: luvsmmCfg.apiKey,
+          apiUrl: luvsmmCfg.apiUrl,
+          providerOrderIds: candidates.map((c) => c.providerOrderId!),
+          fetchImpl: deps?.fetchImpl,
+        });
+        if (!statusRes.ok) {
+          sendJson(res, 502, { error: statusRes.error });
+          return;
+        }
+
+        let syncedCount = 0;
+        let refundedCount = 0;
+        for (const ord of candidates) {
+          const item = ord.providerOrderId ? statusRes.items[ord.providerOrderId] : undefined;
+          if (!item) continue;
+          const resSync = await store.syncOrderStatusFromProviderAtomic({
+            orderId: ord.id,
+            status: item.status,
+            startCount: item.startCount,
+            remains: item.remains,
+            providerChargePaise: item.chargePaise,
+          });
+          if (resSync) {
+            syncedCount += 1;
+            if (resSync.refundedPaise > 0) refundedCount += 1;
+          }
+        }
+        await store.logAdminAction({
+          actorEmail: auth.admin.email,
+          action: 'admin_sync_luvsmm_orders',
+          targetType: 'smm_order',
+          targetId: targetId ? String(targetId) : 'batch',
+          details: { syncedCount, refundedCount },
+        });
+        const refreshed = await store.listAllOrdersForAdmin(200);
+        sendJson(res, 200, { syncedCount, refundedCount, orders: refreshed });
+        return;
+      }
+
+      if (action === 'retry_dispatch') {
+        const orderId = Number(body?.orderId);
+        if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+          sendJson(res, 400, { error: 'Invalid orderId.' });
+          return;
+        }
+        if (!luvsmmCfg) {
+          sendJson(res, 503, { error: 'LUVSMM_API_KEY is not configured on the server.' });
+          return;
+        }
+        const order = await store.getOrderByIdForAdmin(orderId);
+        if (!order) {
+          sendJson(res, 404, { error: 'Order not found.' });
+          return;
+        }
+        if (order.status === 'Cancelled') {
+          sendJson(res, 400, { error: 'Cancelled orders cannot be re-dispatched.' });
+          return;
+        }
+        if (order.providerOrderId) {
+          sendJson(res, 409, { error: `Order already has provider ID #${order.providerOrderId}.` });
+          return;
+        }
+        const svc = await store.getCatalogService(order.serviceId);
+        const providerServiceId = order.providerServiceId ?? svc?.providerServiceId ?? null;
+        if (!providerServiceId) {
+          sendJson(res, 400, { error: 'No LuvSMM provider service ID is mapped to this service.' });
+          return;
+        }
+
+        const disp = await submitLuvSmmOrder({
+          apiKey: luvsmmCfg.apiKey,
+          apiUrl: luvsmmCfg.apiUrl,
+          providerServiceId,
+          link: order.link,
+          quantity: order.dripFeed ? Math.max(1, Math.floor(order.quantity / order.dripFeed.runs)) : order.quantity,
+          runs: order.dripFeed?.runs,
+          intervalMinutes: order.dripFeed?.intervalMinutes,
+          fetchImpl: deps?.fetchImpl,
+        });
+        if (!disp.ok) {
+          sendJson(res, disp.retryable ? 502 : 400, { error: disp.error });
+          return;
+        }
+        const updated = await store.recordOrderDispatchResult({
+          orderId: order.id,
+          dispatchStatus: 'dispatched',
+          providerName: 'luvsmm',
+          providerServiceId,
+          providerOrderId: disp.providerOrderId,
+          failureReason: null,
+        });
+        await store.logAdminAction({
+          actorEmail: auth.admin.email,
+          action: 'order_retry_dispatch',
+          targetType: 'smm_order',
+          targetId: String(order.id),
+          details: { providerOrderId: disp.providerOrderId },
+        });
+        sendJson(res, 200, { order: updated });
+        return;
+      }
+
+      if (action === 'update_status') {
+        const orderId = Number(body?.orderId);
+        if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+          sendJson(res, 400, { error: 'Invalid orderId.' });
+          return;
+        }
+        const status = typeof body?.status === 'string' ? (body.status as OrderStatus) : undefined;
+        const dispatchStatus =
+          typeof body?.dispatchStatus === 'string'
+            ? (body.dispatchStatus as OrderDispatchStatus)
+            : undefined;
+        if (status && !VALID_ORDER_STATUSES.has(status)) {
+          sendJson(res, 400, { error: 'Invalid order status.' });
+          return;
+        }
+        if (dispatchStatus && !VALID_DISPATCH_STATUSES.has(dispatchStatus)) {
+          sendJson(res, 400, { error: 'Invalid dispatch status.' });
+          return;
+        }
+        const providerCostInr =
+          body?.providerCostInr !== undefined ? Number(body.providerCostInr) : undefined;
+        if (
+          providerCostInr !== undefined &&
+          (!Number.isFinite(providerCostInr) || providerCostInr < 0 || providerCostInr > 1_000_000)
+        ) {
+          sendJson(res, 400, { error: 'Invalid provider cost amount.' });
+          return;
+        }
+
+        const updated = await store.adminUpdateOrderStatus({
+          orderId,
+          status,
+          dispatchStatus,
+          providerOrderId:
+            body?.providerOrderId === null
+              ? null
+              : typeof body?.providerOrderId === 'string'
+                ? body.providerOrderId.trim().slice(0, 64)
+                : undefined,
+          providerCostPaise:
+            providerCostInr !== undefined ? Math.round(providerCostInr * 100) : undefined,
+          failureReason:
+            body?.failureReason === null
+              ? null
+              : typeof body?.failureReason === 'string'
+                ? body.failureReason.trim().slice(0, 240)
+                : undefined,
+          refundFull: Boolean(body?.refundFull),
+          actorEmail: auth.admin.email,
+        });
+        if (!updated) {
+          sendJson(res, 404, { error: 'Order not found.' });
+          return;
+        }
+        sendJson(res, 200, updated);
+        return;
+      }
+
+      sendJson(res, 400, { error: 'Unsupported admin order action.' });
+      return;
+    }
+
+    if (route === 'refunds' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const orderId = Number(body?.orderId);
+      const reason =
+        typeof body?.reason === 'string' && body.reason.trim()
+          ? body.reason.trim().slice(0, 240)
+          : `Admin refund by ${auth.admin.email}`;
+      if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+        sendJson(res, 400, { error: 'Invalid orderId.' });
+        return;
+      }
+      const existing = await store.getOrderByIdForAdmin(orderId);
+      if (!existing) {
+        sendJson(res, 404, { error: 'Order not found.' });
+        return;
+      }
+      if (existing.providerOrderId && luvsmmCfg && body?.tryProviderCancel !== false) {
+        await cancelLuvSmmOrders({
+          apiKey: luvsmmCfg.apiKey,
+          apiUrl: luvsmmCfg.apiUrl,
+          providerOrderIds: [existing.providerOrderId],
+          fetchImpl: deps?.fetchImpl,
+        });
+      }
+      const refunded = await store.adminUpdateOrderStatus({
+        orderId,
+        failureReason: reason,
+        refundFull: true,
+        actorEmail: auth.admin.email,
+      });
+      if (!refunded) {
+        sendJson(res, 404, { error: 'Order not found.' });
+        return;
+      }
+      sendJson(res, 200, refunded);
+      return;
+    }
+
+    if (route === 'customers') {
+      if (req.method === 'GET') {
+        const customers = await store.listAllCustomersForAdmin(200);
+        sendJson(res, 200, { customers });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const uid = typeof body?.uid === 'string' ? body.uid.trim() : '';
+      const amountInr = Number(body?.amountInr);
+      const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
+      if (!uid || uid.length > 128) {
+        sendJson(res, 400, { error: 'Invalid customer UID.' });
+        return;
+      }
+      if (!Number.isFinite(amountInr) || amountInr === 0 || Math.abs(amountInr) > 50_000) {
+        sendJson(res, 400, { error: 'Adjustment amount must be non-zero between -₹50,000 and +₹50,000.' });
+        return;
+      }
+      const deltaPaise = Math.round(amountInr * 100);
+      if (deltaPaise === 0) {
+        sendJson(res, 400, { error: 'Adjustment must be at least ₹0.01.' });
+        return;
+      }
+      if (reason.length < 3 || reason.length > 200) {
+        sendJson(res, 400, { error: 'Provide an adjustment reason (3–200 characters).' });
+        return;
+      }
+      const adjusted = await store.adjustCustomerWalletAtomic({
+        uid,
+        deltaPaise,
+        reason,
+        actorEmail: auth.admin.email,
+      });
+      if (!adjusted.ok) {
+        sendJson(res, 400, { error: adjusted.error || 'Unable to adjust wallet.' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, balanceInr: adjusted.balancePaise / 100 });
+      return;
+    }
+
+    if (route === 'payments' && req.method === 'GET') {
+      const payments = await store.listAllPaymentsForAdmin(150);
+      sendJson(res, 200, payments);
+      return;
+    }
+
+    if (route === 'tickets') {
+      if (req.method === 'GET') {
+        const tickets = await store.listAllTicketsForAdmin(150);
+        sendJson(res, 200, { tickets });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const ticketId = Number(body?.ticketId);
+      const text = typeof body?.text === 'string' ? body.text.trim() : '';
+      const status = typeof body?.status === 'string' ? (body.status as SupportTicket['status']) : undefined;
+      if (!Number.isSafeInteger(ticketId) || ticketId <= 0) {
+        sendJson(res, 400, { error: 'Invalid ticketId.' });
+        return;
+      }
+      if (!text || text.length > 2000) {
+        sendJson(res, 400, { error: 'Reply must be between 1 and 2000 characters.' });
+        return;
+      }
+      if (status && !VALID_TICKET_STATUSES.has(status)) {
+        sendJson(res, 400, { error: 'Invalid ticket status.' });
+        return;
+      }
+      const updated = await store.adminReplyTicket({
+        ticketId,
+        text,
+        status,
+        actorEmail: auth.admin.email,
+      });
+      if (!updated) {
+        sendJson(res, 404, { error: 'Ticket not found.' });
+        return;
+      }
+      sendJson(res, 200, { ticket: updated });
+      return;
+    }
+
+    if (route === 'inquiries') {
+      if (req.method === 'GET') {
+        const inquiries = await store.listContactInquiries();
+        sendJson(res, 200, { inquiries });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const inquiryId = Number(body?.inquiryId);
+      const status = typeof body?.status === 'string' ? (body.status as ContactInquiry['status']) : undefined;
+      const adminNote = typeof body?.adminNote === 'string' ? body.adminNote.trim().slice(0, 1000) : undefined;
+      if (!Number.isSafeInteger(inquiryId) || inquiryId <= 0) {
+        sendJson(res, 400, { error: 'Invalid inquiryId.' });
+        return;
+      }
+      if (status && !VALID_INQUIRY_STATUSES.has(status)) {
+        sendJson(res, 400, { error: 'Invalid inquiry status.' });
+        return;
+      }
+      const updated = await store.updateContactInquiry(inquiryId, { status, adminNote });
+      if (!updated) {
+        sendJson(res, 404, { error: 'Contact inquiry not found.' });
+        return;
+      }
+      await store.logAdminAction({
+        actorEmail: auth.admin.email,
+        action: 'inquiry_admin_update',
+        targetType: 'contact_inquiry',
+        targetId: String(inquiryId),
+        details: { status: updated.status },
+      });
+      sendJson(res, 200, { inquiry: updated });
+      return;
+    }
+
+    if (route === 'catalog') {
+      if (req.method === 'GET') {
+        const services = await store.listCatalogServices({ activeOnly: false });
+        sendJson(res, 200, { services });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const action = typeof body?.action === 'string' ? body.action.trim() : 'upsert';
+      if (action === 'toggle_active') {
+        const serviceId = Number(body?.serviceId);
+        if (!Number.isSafeInteger(serviceId) || serviceId <= 0) {
+          sendJson(res, 400, { error: 'Invalid serviceId.' });
+          return;
+        }
+        const existing = await store.getCatalogService(serviceId);
+        if (!existing) {
+          sendJson(res, 404, { error: 'Service not found.' });
+          return;
+        }
+        const nextActive = Boolean(body?.isActive);
+        if (nextActive && existing.serviceKind === 'legacy_restricted') {
+          sendJson(res, 400, {
+            error:
+              'Legacy restricted services cannot be activated. Only legitimate ad_campaign or traffic services can be sold.',
+          });
+          return;
+        }
+        const saved = await store.upsertCatalogService({
+          serviceId: existing.id,
+          providerServiceId: existing.providerServiceId ?? null,
+          platform: existing.platform,
+          category: existing.category,
+          name: existing.name,
+          type: existing.type,
+          serviceKind: existing.serviceKind ?? 'ad_campaign',
+          providerRatePer1kInr: existing.providerRatePer1kInr ?? existing.ratePer1kInr,
+          ratePer1kInr: existing.ratePer1kInr,
+          markupPercent: existing.markupPercent ?? 25,
+          min: existing.min,
+          max: existing.max,
+          avgTime: existing.avgTime,
+          startTime: existing.startTime,
+          speed: existing.speed,
+          refill: existing.refill,
+          refillLabel: existing.refillLabel,
+          cancel: existing.cancel,
+          dropRate: existing.dropRate,
+          description: existing.description,
+          isActive: nextActive,
+        });
+        await store.logAdminAction({
+          actorEmail: auth.admin.email,
+          action: nextActive ? 'catalog_enable_service' : 'catalog_disable_service',
+          targetType: 'service_catalog',
+          targetId: String(saved.id),
+          details: { name: saved.name },
+        });
+        sendJson(res, 200, { service: saved });
+        return;
+      }
+
+      const serviceId = Number(body?.serviceId);
+      const name = typeof body?.name === 'string' ? body.name.trim() : '';
+      const category = typeof body?.category === 'string' ? body.category.trim() : '';
+      const platform = (typeof body?.platform === 'string' ? body.platform.trim() : 'Website Traffic') as Exclude<
+        PlatformKey,
+        'All'
+      >;
+      const serviceKind = (typeof body?.serviceKind === 'string' ? body.serviceKind : 'ad_campaign') as ServiceKind;
+      const type = (typeof body?.type === 'string' ? body.type : 'Default') as
+        | 'Default'
+        | 'Custom Comments'
+        | 'Drip-feed';
+      const providerRatePer1kInr = Number(body?.providerRatePer1kInr ?? 0);
+      const ratePer1kInr = Number(body?.ratePer1kInr ?? 0);
+      const markupPercent = Math.round(Number(body?.markupPercent ?? 25));
+      const min = Math.floor(Number(body?.min ?? 100));
+      const max = Math.floor(Number(body?.max ?? 100000));
+      const providerServiceId =
+        body?.providerServiceId !== undefined && body?.providerServiceId !== null && body?.providerServiceId !== ''
+          ? Number(body.providerServiceId)
+          : null;
+
+      if (!Number.isSafeInteger(serviceId) || serviceId <= 0) {
+        sendJson(res, 400, { error: 'Service ID must be a positive integer.' });
+        return;
+      }
+      if (!name || name.length > 200 || !category || category.length > 160) {
+        sendJson(res, 400, { error: 'Provide a valid service name and category.' });
+        return;
+      }
+      if (!VALID_SERVICE_KINDS.has(serviceKind) || !VALID_SERVICE_TYPES.has(type)) {
+        sendJson(res, 400, { error: 'Invalid service classification or type.' });
+        return;
+      }
+      if (
+        !Number.isFinite(providerRatePer1kInr) ||
+        providerRatePer1kInr < 0 ||
+        !Number.isFinite(ratePer1kInr) ||
+        ratePer1kInr <= 0
+      ) {
+        sendJson(res, 400, { error: 'Provide valid wholesale and customer rates.' });
+        return;
+      }
+      if (!Number.isSafeInteger(min) || min <= 0 || !Number.isSafeInteger(max) || max < min) {
+        sendJson(res, 400, { error: 'Minimum quantity must be positive and <= maximum quantity.' });
+        return;
+      }
+      if (providerServiceId !== null && (!Number.isSafeInteger(providerServiceId) || providerServiceId <= 0)) {
+        sendJson(res, 400, { error: 'Provider service ID must be a positive integer.' });
+        return;
+      }
+
+      const isActive = serviceKind === 'legacy_restricted' ? false : Boolean(body?.isActive);
+      const saved = await store.upsertCatalogService({
+        serviceId,
+        providerServiceId,
+        platform,
+        category,
+        name,
+        type,
+        serviceKind,
+        providerRatePer1kInr,
+        ratePer1kInr,
+        markupPercent: Math.max(0, Math.min(1000, Number.isFinite(markupPercent) ? markupPercent : 25)),
+        min,
+        max,
+        avgTime: typeof body?.avgTime === 'string' && body.avgTime.trim() ? body.avgTime.trim().slice(0, 60) : '0 - 1 hour',
+        startTime:
+          typeof body?.startTime === 'string' && body.startTime.trim() ? body.startTime.trim().slice(0, 60) : '0 - 1 hour',
+        speed: typeof body?.speed === 'string' && body.speed.trim() ? body.speed.trim().slice(0, 60) : 'Automated',
+        refill: Boolean(body?.refill),
+        refillLabel:
+          typeof body?.refillLabel === 'string' && body.refillLabel.trim()
+            ? body.refillLabel.trim().slice(0, 60)
+            : 'Guaranteed Delivery',
+        cancel: body?.cancel !== undefined ? Boolean(body.cancel) : true,
+        dropRate: typeof body?.dropRate === 'string' && body.dropRate.trim() ? body.dropRate.trim().slice(0, 24) : '0%',
+        description:
+          typeof body?.description === 'string'
+            ? body.description.trim().slice(0, 1000)
+            : 'Managed advertising & creator promotion campaign.',
+        isActive,
+      });
+      await store.logAdminAction({
+        actorEmail: auth.admin.email,
+        action: 'catalog_upsert_service',
+        targetType: 'service_catalog',
+        targetId: String(saved.id),
+        details: {
+          name: saved.name,
+          providerServiceId: saved.providerServiceId ?? null,
+          ratePer1kInr: saved.ratePer1kInr,
+          isActive: saved.isActive,
+        },
+      });
+      sendJson(res, 200, { service: saved });
+      return;
+    }
+
+    if (route === 'luvsmm' && req.method === 'GET') {
+      if (!luvsmmCfg) {
+        sendJson(res, 200, { configured: false, balance: null, services: [] });
+        return;
+      }
+      const op = String(
+        (Array.isArray(req.query?.op) ? req.query?.op[0] : req.query?.op) || 'balance'
+      ).toLowerCase();
+      if (op === 'services') {
+        const svcs = await fetchLuvSmmServices({
+          apiKey: luvsmmCfg.apiKey,
+          apiUrl: luvsmmCfg.apiUrl,
+          fetchImpl: deps?.fetchImpl,
+        });
+        if (!svcs.ok) {
+          sendJson(res, 502, { configured: true, error: svcs.error });
+          return;
+        }
+        sendJson(res, 200, { configured: true, services: svcs.services });
+        return;
+      }
+      const bal = await fetchLuvSmmBalance({
+        apiKey: luvsmmCfg.apiKey,
+        apiUrl: luvsmmCfg.apiUrl,
+        fetchImpl: deps?.fetchImpl,
+      });
+      if (!bal.ok) {
+        sendJson(res, 502, { configured: true, error: bal.error });
+        return;
+      }
+      sendJson(res, 200, { configured: true, balance: bal.balance, currency: bal.currency });
+      return;
+    }
+
+    if (route === 'staff') {
+      if (req.method === 'GET') {
+        const staff = await store.listAdminStaff();
+        sendJson(res, 200, { staff, ownerEmail: getAdminOwnerEmail() });
+        return;
+      }
+      if (auth.admin.role !== 'owner') {
+        sendJson(res, 403, { error: 'Only the primary owner can add or modify admin staff.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const active = body?.active !== undefined ? Boolean(body.active) : true;
+      if (!email || email.length > 254 || !EMAIL_RE.test(email)) {
+        sendJson(res, 400, { error: 'Enter a valid staff Google email address.' });
+        return;
+      }
+      if (email === getAdminOwnerEmail()) {
+        sendJson(res, 400, { error: 'Owner email is always active via server configuration.' });
+        return;
+      }
+      const member = await store.upsertAdminStaff({
+        email,
+        role: 'staff',
+        active,
+        addedBy: auth.admin.email,
+      });
+      await store.logAdminAction({
+        actorEmail: auth.admin.email,
+        action: active ? 'admin_staff_enabled' : 'admin_staff_disabled',
+        targetType: 'admin_staff',
+        targetId: member.email,
+        details: { active: member.active },
+      });
+      sendJson(res, 200, { member });
+      return;
+    }
+
+    if (route === 'audit-logs' && req.method === 'GET') {
+      const logs = await store.listAdminAuditLogs(150);
+      sendJson(res, 200, { logs });
+      return;
+    }
+
+    sendJson(res, 404, { error: 'Admin endpoint not found.' });
+  } catch {
+    auditLog('admin_route_failed', { route });
+    sendJson(res, 503, { error: 'Admin operation failed right now.' });
+  }
+}

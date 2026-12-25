@@ -32,6 +32,22 @@
   ],
   "rewrites": [
     {
+      "source": "/api/admin/:path*",
+      "destination": "/api/admin?route=:path*"
+    },
+    {
+      "source": "/api/catalog",
+      "destination": "/api/site?route=catalog"
+    },
+    {
+      "source": "/api/contact",
+      "destination": "/api/site?route=contact"
+    },
+    {
+      "source": "/api/notifications",
+      "destination": "/api/site?route=notifications"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

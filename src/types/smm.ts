@@ -18,6 +18,8 @@ export type PlatformKey =
   | 'Pinterest'
   | 'Other';
 
+export type ServiceKind = 'ad_campaign' | 'traffic' | 'legacy_restricted';
+
 export interface SmmService {
   id: number;
   platform: Exclude<PlatformKey, 'All'>;
@@ -38,6 +40,11 @@ export interface SmmService {
   featured?: boolean;
   rating?: number;
   reviewsCount?: string;
+  serviceKind?: ServiceKind;
+  isActive?: boolean;
+  providerServiceId?: number | null;
+  providerRatePer1kInr?: number;
+  markupPercent?: number;
 }
 
 export type OrderStatus =
@@ -48,8 +55,16 @@ export type OrderStatus =
   | 'Partial'
   | 'Cancelled';
 
+export type OrderDispatchStatus =
+  | 'pending_dispatch'
+  | 'dispatched'
+  | 'dispatch_failed'
+  | 'synced'
+  | 'manual';
+
 export interface SmmOrder {
   id: number;
+  uid?: string;
   serviceId: number;
   serviceName: string;
   platform: Exclude<PlatformKey, 'All'>;
@@ -67,6 +82,92 @@ export interface SmmOrder {
   refillRequested?: boolean;
   refillAllowed: boolean;
   cancelAllowed: boolean;
+  providerName?: string;
+  providerServiceId?: number | null;
+  providerOrderId?: string | null;
+  dispatchStatus?: OrderDispatchStatus;
+  providerCostInr?: number;
+  profitInr?: number;
+  failureReason?: string | null;
+  lastSyncedAt?: string | null;
+}
+
+export interface OrderNotification {
+  id: number;
+  orderId?: number | null;
+  kind: 'dispatch_failed_refunded' | 'partial_refunded' | 'order_completed' | 'ticket_replied';
+  message: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface ContactInquiry {
+  id: number;
+  name: string;
+  email: string;
+  message: string;
+  uid?: string | null;
+  status: 'New' | 'Reviewed' | 'Replied' | 'Closed';
+  adminNote?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminStaffMember {
+  email: string;
+  role: 'owner' | 'staff';
+  active: boolean;
+  addedBy: string;
+  createdAt: string;
+}
+
+export interface AdminAuditLog {
+  id: number;
+  actorEmail: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AdminCustomerSummary {
+  uid: string;
+  email?: string | null;
+  balanceInr: number;
+  spentInr: number;
+  totalOrders: number;
+  ledgerCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminPaymentSessionRow {
+  sessionId: string;
+  uid: string;
+  email: string;
+  mode: string;
+  externalOrderId?: string | null;
+  amountInr: number;
+  bonusInr: number;
+  totalCreditInr: number;
+  status: string;
+  paymentRef?: string | null;
+  createdAt: string;
+  creditedAt?: string | null;
+}
+
+export interface AdminPaymentLedgerRow {
+  transactionId: string;
+  uid: string;
+  sessionId: string;
+  gatewayOrderId: string;
+  transactionReference: string;
+  verifiedAmountInr: number;
+  bonusInr: number;
+  totalCreditInr: number;
+  source: 'webhook' | 'poll';
+  verifiedAt: string;
 }
 
 export interface WalletDeposit {

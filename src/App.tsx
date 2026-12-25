@@ -12,6 +12,7 @@ import { ServicesPage } from './components/ServicesPage';
 import { ApiDocsPage } from './components/ApiDocsPage';
 import { SignupPage } from './components/SignupPage';
 import { DashboardPage } from './components/DashboardPage';
+import { AdminDashboardPage } from './components/AdminDashboardPage';
 import { BlogArticlePage, BlogIndexPage } from './components/BlogPages';
 import { PlatformLandingPage } from './components/PlatformLandingPage';
 import {
@@ -36,6 +37,7 @@ const PageRouter: React.FC = () => {
     if (pathname === '/api') return <ApiDocsPage />;
     if (pathname === '/signup') return <SignupPage />;
     if (pathname === '/dashboard') return <DashboardPage />;
+    if (pathname === '/admin') return <AdminDashboardPage />;
     if (pathname === '/blog') return <BlogIndexPage />;
     if (pathname.startsWith('/blog/')) {
       return <BlogArticlePage slug={pathname.replace('/blog/', '')} />;

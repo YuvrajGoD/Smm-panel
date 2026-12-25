@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   Copy,
   Globe,
@@ -17,7 +18,6 @@ import { usePanel } from '../context/PanelContext';
 import { formatCooldownLabel, useActionCooldowns } from '../hooks/useActionCooldown';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { AddFundsPanel } from './AddFundsPanel';
-import { SMM_SERVICES } from '../data/services';
 import type { CurrencyCode, OrderStatus, SupportTicket } from '../types/smm';
 import {
   calculateOrderCharge,
@@ -61,6 +61,11 @@ export const DashboardPage: React.FC = () => {
     orders,
     tickets,
     childPanels,
+    catalogServices,
+    notifications,
+    dismissNotifications,
+    syncingOrders,
+    syncMyOrders,
     searchParams,
     loginWithGoogle,
     authLoading,
@@ -90,14 +95,14 @@ export const DashboardPage: React.FC = () => {
   };
 
   // New Order State
-  const initialServiceId = Number(searchParams.get('service')) || 1012;
+  const initialServiceId = Number(searchParams.get('service')) || catalogServices[0]?.id || 9001;
   const [serviceId, setServiceId] = useState(initialServiceId);
   const selectedService = useMemo(
-    () => SMM_SERVICES.find((s) => s.id === serviceId) ?? SMM_SERVICES[0],
-    [serviceId]
+    () => catalogServices.find((s) => s.id === serviceId) ?? catalogServices[0],
+    [catalogServices, serviceId]
   );
   const [orderLink, setOrderLink] = useState(searchParams.get('link') || '');
-  const [orderQty, setOrderQty] = useState<number>(Number(searchParams.get('qty')) || selectedService.min);
+  const [orderQty, setOrderQty] = useState<number>(Number(searchParams.get('qty')) || selectedService?.min || 500);
   const [isDrip, setIsDrip] = useState(false);
   const [runs, setRuns] = useState(5);
   const [intervalMin, setIntervalMin] = useState(60);
@@ -107,7 +112,7 @@ export const DashboardPage: React.FC = () => {
   // Mass Order State
   const [massText, setMassText] = useState('');
   const [submittingMass, setSubmittingMass] = useState(false);
-  const massParsed = useMemo(() => parseMassOrderLines(massText, SMM_SERVICES), [massText]);
+  const massParsed = useMemo(() => parseMassOrderLines(massText, catalogServices), [massText, catalogServices]);
 
   // Orders Filter & Loading
   const [statusFilter, setStatusFilter] = useState<'All' | OrderStatus>('All');
@@ -147,10 +152,13 @@ export const DashboardPage: React.FC = () => {
     const t = searchParams.get('tab') as DashTab | null;
     if (t && VALID_TABS.has(t)) setTab(t);
     const sid = Number(searchParams.get('service'));
-    if (sid && SMM_SERVICES.some((s) => s.id === sid)) {
+    if (sid && catalogServices.some((s) => s.id === sid)) {
       setServiceId(sid);
+    } else if (catalogServices.length > 0 && !catalogServices.some((s) => s.id === serviceId)) {
+      setServiceId(catalogServices[0].id);
+      setOrderQty(catalogServices[0].min);
     }
-  }, [searchParams]);
+  }, [searchParams, catalogServices, serviceId]);
 
   const authGoogleCooldown = getRemaining('auth_google');
   const orderCooldown = getRemaining('new_order');
@@ -222,10 +230,16 @@ export const DashboardPage: React.FC = () => {
     );
   }
 
-  const orderCharge = calculateOrderCharge(selectedService.ratePer1kInr, orderQty, isDrip ? runs : 1);
+  const orderCharge = selectedService
+    ? calculateOrderCharge(selectedService.ratePer1kInr, orderQty, isDrip ? runs : 1)
+    : 0;
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedService) {
+      setOrderError('No active campaign services are available right now.');
+      return;
+    }
     const validation = validateNewOrder(selectedService, orderLink, orderQty, user.balanceInr, isDrip, runs);
     if (!validation.valid) {
       setOrderError(validation.error || 'Invalid order details.');
@@ -266,7 +280,7 @@ export const DashboardPage: React.FC = () => {
     }
     const items = validLines
       .map((line) => {
-        const svc = SMM_SERVICES.find((s) => s.id === line.serviceId);
+        const svc = catalogServices.find((s) => s.id === line.serviceId);
         return svc ? { service: svc, link: line.link, quantity: line.quantity } : null;
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
@@ -491,6 +505,39 @@ export const DashboardPage: React.FC = () => {
         </div>
       </div>
 
+      {/* Unread Failure / Refund Notifications */}
+      {notifications.some((n) => !n.isRead) && (
+        <div
+          role="region"
+          aria-label="Order notifications"
+          className="rounded-2xl border border-amber-200 bg-amber-50/90 p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-4"
+        >
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-2 text-xs font-extrabold text-amber-900">
+              <AlertCircle className="h-4 w-4 text-amber-700 shrink-0" aria-hidden="true" />
+              <span>Order &amp; Wallet Updates</span>
+            </div>
+            <ul className="space-y-1 text-xs text-amber-900">
+              {notifications
+                .filter((n) => !n.isRead)
+                .slice(0, 4)
+                .map((n) => (
+                  <li key={n.id}>
+                    <span className="font-mono font-bold">Order #{n.orderId}</span> · {n.message}
+                  </li>
+                ))}
+            </ul>
+          </div>
+          <button
+            type="button"
+            onClick={() => void dismissNotifications()}
+            className="px-3.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-bold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Dismiss Alerts
+          </button>
+        </div>
+      )}
+
       {/* Main Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Sidebar Navigation */}
@@ -531,11 +578,19 @@ export const DashboardPage: React.FC = () => {
           <div key={tab} className="anim-panel-enter">
           {/* NEW ORDER */}
           {tab === 'new' && (
+            !selectedService ? (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-8 text-center space-y-2">
+                <div className="text-sm font-bold text-slate-900">No active services in catalog</div>
+                <p className="text-xs text-slate-600">
+                  An administrator needs to enable at least one advertising or traffic campaign service.
+                </p>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
               <form onSubmit={(e) => void handlePlaceOrder(e)} className="xl:col-span-8 space-y-4">
                 <div>
-                  <h2 className="text-xl font-extrabold text-slate-900">Place New Wholesale Order</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">Instant automated dispatch via direct provider nodes.</p>
+                  <h2 className="text-xl font-extrabold text-slate-900">Place New Campaign Order</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">Active advertising &amp; website traffic catalog with automatic LuvSMM dispatch.</p>
                 </div>
 
                 {orderError && (
@@ -550,16 +605,16 @@ export const DashboardPage: React.FC = () => {
                   </label>
                   <select
                     id="ord-service"
-                    value={serviceId}
+                    value={selectedService.id}
                     onChange={(e) => {
                       const nextId = Number(e.target.value);
                       setServiceId(nextId);
-                      const nextSvc = SMM_SERVICES.find((s) => s.id === nextId);
+                      const nextSvc = catalogServices.find((s) => s.id === nextId);
                       if (nextSvc) setOrderQty(nextSvc.min);
                     }}
                     className="w-full px-3.5 pr-9 py-2.5 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500 truncate"
                   >
-                    {SMM_SERVICES.map((s) => (
+                    {catalogServices.map((s) => (
                       <option key={s.id} value={s.id}>
                         #{s.id} · {s.platform} — {s.name} ({formatCurrency(s.ratePer1kInr, currency)}/1k)
                       </option>
@@ -569,7 +624,7 @@ export const DashboardPage: React.FC = () => {
 
                 <div>
                   <label htmlFor="ord-link" className="block text-xs font-bold text-slate-700 mb-1.5">
-                    Target Link or Username
+                    Target Campaign Link
                   </label>
                   <input
                     id="ord-link"
@@ -577,7 +632,7 @@ export const DashboardPage: React.FC = () => {
                     maxLength={512}
                     value={orderLink}
                     onChange={(e) => setOrderLink(e.target.value)}
-                    placeholder="https://www.instagram.com/yourhandle/"
+                    placeholder="https://www.youtube.com/watch?v=... or https://yoursite.com"
                     className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
                   />
                 </div>
@@ -689,6 +744,7 @@ export const DashboardPage: React.FC = () => {
                 <p className="text-slate-600 leading-relaxed pt-2">{selectedService.description}</p>
               </div>
             </div>
+            )
           )}
 
           {/* MASS ORDER */}
@@ -761,14 +817,25 @@ export const DashboardPage: React.FC = () => {
             <div className="space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <h2 className="text-xl font-extrabold text-slate-900">Orders History</h2>
-                <input
-                  type="search"
-                  value={orderSearch}
-                  onChange={(e) => setOrderSearch(e.target.value)}
-                  placeholder="Search order ID, link, service..."
-                  aria-label="Search orders"
-                  className="px-3.5 py-2 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500 w-full sm:w-64"
-                />
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <input
+                    type="search"
+                    value={orderSearch}
+                    onChange={(e) => setOrderSearch(e.target.value)}
+                    placeholder="Search order ID, link, service..."
+                    aria-label="Search orders"
+                    className="px-3.5 py-2 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500 flex-1 sm:w-64"
+                  />
+                  <button
+                    type="button"
+                    disabled={syncingOrders}
+                    onClick={() => void syncMyOrders()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncingOrders ? 'animate-spin' : ''}`} />
+                    <span>{syncingOrders ? 'Syncing...' : 'Sync Status'}</span>
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
@@ -801,10 +868,22 @@ export const DashboardPage: React.FC = () => {
                   <tbody className="divide-y divide-slate-100">
                     {visibleOrders.map((o) => (
                       <tr key={o.id} className="hover:bg-slate-50/70">
-                        <td className="py-3 px-4 font-mono font-bold text-slate-900 tabular-nums">#{o.id}</td>
+                        <td className="py-3 px-4 font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                          <div>#{o.id}</div>
+                          {o.providerOrderId && (
+                            <div className="text-[10px] font-normal text-slate-500">
+                              Ref #{o.providerOrderId}
+                            </div>
+                          )}
+                        </td>
                         <td className="py-3 px-4 max-w-xs">
                           <div className="font-semibold text-slate-900 truncate">{o.serviceName}</div>
                           <div className="text-[11px] text-slate-500 truncate mt-0.5">{o.link}</div>
+                          {o.failureReason && (
+                            <div className="text-[11px] text-red-700 mt-0.5 truncate" title={o.failureReason}>
+                              {o.failureReason}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right font-mono font-bold text-violet-700 tabular-nums whitespace-nowrap">
                           {formatCurrency(o.chargeInr, currency)}
@@ -826,6 +905,19 @@ export const DashboardPage: React.FC = () => {
                           >
                             {o.status}
                           </span>
+                          {o.dispatchStatus && (
+                            <span className="block text-[10px] font-medium text-slate-500">
+                              {o.dispatchStatus === 'dispatched'
+                                ? 'Provider Dispatched'
+                                : o.dispatchStatus === 'synced'
+                                  ? 'Provider Synced'
+                                  : o.dispatchStatus === 'manual'
+                                    ? 'Queued for Dispatch'
+                                    : o.dispatchStatus === 'dispatch_failed'
+                                      ? 'Dispatch Failed'
+                                      : 'Pending Dispatch'}
+                            </span>
+                          )}
                           {o.refillRequested && (
                             <span className="block text-[10px] text-emerald-600">Refill active</span>
                           )}

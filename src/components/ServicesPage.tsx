@@ -10,7 +10,6 @@ import {
   X,
 } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
-import { PLATFORMS, SMM_SERVICES } from '../data/services';
 import type { CurrencyCode, PlatformKey, SmmService } from '../types/smm';
 import {
   CURRENCY_RATES,
@@ -21,7 +20,7 @@ import {
 } from '../utils/panelLogic';
 
 export const ServicesPage: React.FC = () => {
-  const { user, currency, setCurrency, navigate, setLoginModalOpen, toast } = usePanel();
+  const { user, currency, setCurrency, navigate, setLoginModalOpen, toast, catalogServices } = usePanel();
   const [platform, setPlatform] = useState<PlatformKey>('All');
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('All Categories');
@@ -32,14 +31,19 @@ export const ServicesPage: React.FC = () => {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [activeService, setActiveService] = useState<SmmService | null>(null);
 
+  const availablePlatforms = useMemo<PlatformKey[]>(() => {
+    const distinct = Array.from(new Set(catalogServices.map((s) => s.platform)));
+    return ['All', ...distinct];
+  }, [catalogServices]);
+
   const availableCategories = useMemo(() => {
-    const base = platform === 'All' ? SMM_SERVICES : SMM_SERVICES.filter((s) => s.platform === platform);
+    const base = platform === 'All' ? catalogServices : catalogServices.filter((s) => s.platform === platform);
     return ['All Categories', ...Array.from(new Set(base.map((s) => s.category)))];
-  }, [platform]);
+  }, [catalogServices, platform]);
 
   const filtered = useMemo(
     () =>
-      filterAndSortServices(SMM_SERVICES, {
+      filterAndSortServices(catalogServices, {
         platform,
         category,
         search,
@@ -47,7 +51,7 @@ export const ServicesPage: React.FC = () => {
         cancelOnly,
         sort: user ? sort : sort === 'price_asc' || sort === 'price_desc' ? 'default' : sort,
       }),
-    [platform, category, search, refillOnly, cancelOnly, sort, user]
+    [catalogServices, platform, category, search, refillOnly, cancelOnly, sort, user]
   );
 
   const grouped = useMemo(() => groupServicesByCategory(filtered), [filtered]);
@@ -122,13 +126,13 @@ export const ServicesPage: React.FC = () => {
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5">
             <div className="text-[11px] font-semibold text-slate-500">Services</div>
             <div className="text-sm font-bold text-slate-900 font-mono tabular-nums mt-0.5">
-              {SMM_SERVICES.length} Available
+              {catalogServices.length} Active
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5">
             <div className="text-[11px] font-semibold text-slate-500">Categories</div>
             <div className="text-sm font-bold text-slate-900 font-mono tabular-nums mt-0.5">
-              {new Set(SMM_SERVICES.map((s) => s.category)).size} Active
+              {new Set(catalogServices.map((s) => s.category)).size} Active
             </div>
           </div>
         </div>
@@ -137,12 +141,12 @@ export const ServicesPage: React.FC = () => {
       {/* Filters Panel */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
         <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
-          <span>Filter by Platform</span>
+          <span>Active Ad &amp; Traffic Services</span>
           <span>{platform === 'All' ? 'All Platforms' : platform}</span>
         </div>
 
         <div className="flex items-center gap-2 overflow-x-auto sm:flex-wrap no-scrollbar pb-1">
-          {PLATFORMS.map((p) => (
+          {availablePlatforms.map((p) => (
             <button
               key={p}
               type="button"

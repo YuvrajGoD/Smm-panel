@@ -1,6 +1,13 @@
-import { SMM_SERVICES } from '../../src/data/services.ts';
-import type { CurrencyCode, SmmService, SupportTicket } from '../../src/types/smm.ts';
+import { isCatalogServiceOrderable } from '../../src/data/services.ts';
+import type { CurrencyCode, SmmOrder, SmmService, SupportTicket } from '../../src/types/smm.ts';
 import { calculateOrderCharge, orderChargeInrToPaise } from '../../src/utils/panelLogic.ts';
+import {
+  cancelLuvSmmOrders,
+  computeWholesaleCostPaise,
+  fetchLuvSmmOrderStatus,
+  refillLuvSmmOrder,
+  submitLuvSmmOrder,
+} from './luvsmmClient.ts';
 import {
   getPaymentStore,
   isProductionDatabaseMissing,
@@ -10,6 +17,7 @@ import {
 import {
   auditLog,
   enforceRateLimit,
+  getLuvSmmConfig,
   isAllowedBrowserOrigin,
   readJsonBody,
   readRawBodyBuffer,
@@ -19,7 +27,6 @@ import {
   type ApiResponse,
 } from './security.ts';
 
-const SERVICE_BY_ID = new Map<number, SmmService>(SMM_SERVICES.map((s) => [s.id, s]));
 const VALID_TICKET_CATEGORIES = new Set<SupportTicket['category']>([
   'Order Issue',
   'Refill Request',
@@ -48,17 +55,23 @@ function validateTargetLink(raw: unknown): { ok: true; link: string } | { ok: fa
 }
 
 function buildValidatedOrderItem(params: {
+  service: SmmService | undefined;
   serviceIdRaw: unknown;
   linkRaw: unknown;
   quantityRaw: unknown;
   isDripFeed?: boolean;
   runsRaw?: unknown;
   intervalRaw?: unknown;
-}): { ok: true; item: ServerOrderItemInput } | { ok: false; error: string } {
-  const serviceId = Number(params.serviceIdRaw);
-  const service = Number.isInteger(serviceId) ? SERVICE_BY_ID.get(serviceId) : undefined;
+}): { ok: true; item: ServerOrderItemInput; service: SmmService } | { ok: false; error: string } {
+  const { service } = params;
   if (!service) {
     return { ok: false, error: `Service ID #${String(params.serviceIdRaw ?? '')} not found.` };
+  }
+  if (!isCatalogServiceOrderable(service)) {
+    return {
+      ok: false,
+      error: `Service #${service.id} is disabled and unavailable for checkout. Please select an active advertising or traffic service.`,
+    };
   }
 
   const linkRes = validateTargetLink(params.linkRaw);
@@ -87,33 +100,182 @@ function buildValidatedOrderItem(params: {
     ? Math.max(5, Math.min(10080, Number.isFinite(intervalRaw) ? intervalRaw : 60))
     : undefined;
 
+  const totalQty = quantity * runs;
   const chargeInr = calculateOrderCharge(service.ratePer1kInr, quantity, runs);
   const chargePaise = orderChargeInrToPaise(chargeInr);
   if (chargePaise <= 0) {
     return { ok: false, error: 'Calculated order charge is invalid.' };
   }
 
+  const wholesaleRate =
+    typeof service.providerRatePer1kInr === 'number' && service.providerRatePer1kInr >= 0
+      ? service.providerRatePer1kInr
+      : service.ratePer1kInr;
+  const providerCostPaise = computeWholesaleCostPaise(wholesaleRate, totalQty);
+
   return {
     ok: true,
+    service,
     item: {
       serviceId: service.id,
       serviceName: service.name,
       platform: service.platform,
       link: linkRes.link,
-      quantity: quantity * runs,
+      quantity: totalQty,
       chargePaise,
       dripRuns: isDrip ? runs : undefined,
       dripIntervalMinutes: intervalMinutes,
       refillAllowed: service.refill,
       cancelAllowed: service.cancel,
+      providerServiceId: service.providerServiceId ?? null,
+      providerCostPaise,
     },
   };
+}
+
+/**
+ * Phase 2 dispatch outside database transactions so Neon locks are never held across upstream HTTP calls.
+ */
+async function dispatchOrdersToProvider(params: {
+  store: PaymentStore;
+  orders: SmmOrder[];
+  serviceById: Map<number, SmmService>;
+  luvsmmCfg: { apiKey: string; apiUrl: string } | null;
+  fetchImpl?: typeof fetch;
+}): Promise<{ orders: SmmOrder[]; refundedCount: number }> {
+  const updatedOrders: SmmOrder[] = [];
+  let refundedCount = 0;
+
+  for (const order of params.orders) {
+    const svc = params.serviceById.get(order.serviceId);
+    const providerServiceId = order.providerServiceId ?? svc?.providerServiceId ?? null;
+
+    if (!providerServiceId || !params.luvsmmCfg) {
+      const reason = !params.luvsmmCfg
+        ? 'LUVSMM_API_KEY not configured on server (queued for manual/admin dispatch)'
+        : 'No LuvSMM provider service ID mapped (queued for manual dispatch)';
+      const upd = await params.store.recordOrderDispatchResult({
+        orderId: order.id,
+        dispatchStatus: 'manual',
+        providerName: providerServiceId ? 'luvsmm' : 'manual',
+        providerServiceId,
+        failureReason: reason,
+      });
+      updatedOrders.push(upd ?? order);
+      continue;
+    }
+
+    const res = await submitLuvSmmOrder({
+      apiKey: params.luvsmmCfg.apiKey,
+      apiUrl: params.luvsmmCfg.apiUrl,
+      providerServiceId,
+      link: order.link,
+      quantity: order.dripFeed ? Math.max(1, Math.floor(order.quantity / order.dripFeed.runs)) : order.quantity,
+      runs: order.dripFeed?.runs,
+      intervalMinutes: order.dripFeed?.intervalMinutes,
+      fetchImpl: params.fetchImpl,
+    });
+
+    if (res.ok) {
+      const upd = await params.store.recordOrderDispatchResult({
+        orderId: order.id,
+        dispatchStatus: 'dispatched',
+        providerName: 'luvsmm',
+        providerServiceId,
+        providerOrderId: res.providerOrderId,
+        failureReason: null,
+      });
+      auditLog('order_dispatched_luvsmm', { orderId: order.id, providerServiceId });
+      updatedOrders.push(upd ?? order);
+      continue;
+    }
+
+    if (!res.retryable) {
+      const refunded = await params.store.refundFailedDispatchAtomic(order.id, res.error);
+      refundedCount += 1;
+      auditLog('order_dispatch_rejected_refunded', { orderId: order.id, httpStatus: res.httpStatus });
+      updatedOrders.push(refunded?.order ?? order);
+      continue;
+    }
+
+    const retryPending = await params.store.recordOrderDispatchResult({
+      orderId: order.id,
+      dispatchStatus: 'pending_dispatch',
+      providerName: 'luvsmm',
+      providerServiceId,
+      failureReason: res.error,
+    });
+    auditLog('order_dispatch_transient_error', { orderId: order.id, httpStatus: res.httpStatus });
+    updatedOrders.push(retryPending ?? order);
+  }
+
+  return { orders: updatedOrders, refundedCount };
+}
+
+export async function syncUserOrdersWithLuvSmm(params: {
+  store: PaymentStore;
+  uid: string;
+  targetOrderId?: number;
+  luvsmmCfg: { apiKey: string; apiUrl: string } | null;
+  fetchImpl?: typeof fetch;
+}): Promise<{ orders: SmmOrder[]; syncedCount: number; refundedCount: number }> {
+  const existingOrders = await params.store.listOrders(params.uid);
+  if (!params.luvsmmCfg) {
+    return { orders: existingOrders, syncedCount: 0, refundedCount: 0 };
+  }
+
+  const candidates = existingOrders.filter((o) => {
+    if (params.targetOrderId && o.id !== params.targetOrderId) return false;
+    if (!o.providerOrderId) return false;
+    return o.status !== 'Completed' && o.status !== 'Cancelled';
+  });
+  if (candidates.length === 0) {
+    return { orders: existingOrders, syncedCount: 0, refundedCount: 0 };
+  }
+
+  const statusRes = await fetchLuvSmmOrderStatus({
+    apiKey: params.luvsmmCfg.apiKey,
+    apiUrl: params.luvsmmCfg.apiUrl,
+    providerOrderIds: candidates.map((c) => c.providerOrderId!),
+    fetchImpl: params.fetchImpl,
+  });
+  if (!statusRes.ok) {
+    return { orders: existingOrders, syncedCount: 0, refundedCount: 0 };
+  }
+
+  let syncedCount = 0;
+  let refundedCount = 0;
+  for (const order of candidates) {
+    const item = order.providerOrderId ? statusRes.items[order.providerOrderId] : undefined;
+    if (!item) continue;
+    const updated = await params.store.syncOrderStatusFromProviderAtomic({
+      orderId: order.id,
+      status: item.status,
+      startCount: item.startCount,
+      remains: item.remains,
+      providerChargePaise: item.chargePaise,
+    });
+    if (updated) {
+      syncedCount += 1;
+      if (updated.refundedPaise > 0) refundedCount += 1;
+    }
+  }
+
+  const refreshed = await params.store.listOrders(params.uid);
+  return { orders: refreshed, syncedCount, refundedCount };
+}
+
+export interface CommerceHandlerDeps {
+  store?: PaymentStore;
+  verifyUser?: typeof verifyFirebaseBearerToken;
+  fetchImpl?: typeof fetch;
+  luvsmmConfig?: { apiKey: string; apiUrl: string } | null;
 }
 
 export async function handleOrders(
   req: ApiRequest,
   res: ApiResponse,
-  deps?: { store?: PaymentStore; verifyUser?: typeof verifyFirebaseBearerToken }
+  deps?: CommerceHandlerDeps
 ): Promise<void> {
   if (req.method !== 'GET' && req.method !== 'POST') {
     sendJson(res, 405, { error: 'Method not allowed.' });
@@ -137,6 +299,7 @@ export async function handleOrders(
   }
 
   const store = deps?.store ?? getPaymentStore();
+  const luvsmmCfg = deps?.luvsmmConfig !== undefined ? deps.luvsmmConfig : getLuvSmmConfig();
 
   if (req.method === 'GET') {
     try {
@@ -163,7 +326,10 @@ export async function handleOrders(
   const action = body.action;
 
   if (action === 'create') {
+    const serviceId = Number(body.serviceId);
+    const catalogSvc = Number.isInteger(serviceId) ? await store.getCatalogService(serviceId) : null;
     const validated = buildValidatedOrderItem({
+      service: catalogSvc ?? undefined,
       serviceIdRaw: body.serviceId,
       linkRaw: body.link,
       quantityRaw: body.quantity,
@@ -189,13 +355,30 @@ export async function handleOrders(
         sendJson(res, 400, { error: 'Unable to place order.' });
         return;
       }
-      auditLog('order_placed', { count: 1, chargePaise: validated.item.chargePaise });
+
+      const svcMap = new Map<number, SmmService>([[validated.service.id, validated.service]]);
+      const dispatched = await dispatchOrdersToProvider({
+        store,
+        orders: placed.orders,
+        serviceById: svcMap,
+        luvsmmCfg,
+        fetchImpl: deps?.fetchImpl,
+      });
+      const summary = await store.getWalletSummary(user.uid);
+      const finalOrder = dispatched.orders[0] ?? placed.orders[0];
+
+      auditLog('order_placed', {
+        count: 1,
+        chargePaise: validated.item.chargePaise,
+        refundedCount: dispatched.refundedCount,
+      });
       sendJson(res, 200, {
-        order: placed.orders[0],
-        balancePaise: placed.balancePaise,
-        balanceInr: placed.balancePaise / 100,
-        spentInr: placed.spentPaise / 100,
-        totalOrders: placed.totalOrders,
+        order: finalOrder,
+        autoRefunded: dispatched.refundedCount > 0,
+        balancePaise: summary.balancePaise,
+        balanceInr: summary.balanceInr,
+        spentInr: summary.spentInr,
+        totalOrders: summary.totalOrders,
       });
     } catch {
       auditLog('database_tx_failed', { route: 'order_create' });
@@ -209,6 +392,10 @@ export async function handleOrders(
       sendJson(res, 400, { error: 'Provide between 1 and 100 valid order items.' });
       return;
     }
+
+    const catalogList = await store.listCatalogServices({ activeOnly: false });
+    const serviceById = new Map<number, SmmService>(catalogList.map((s) => [s.id, s]));
+
     const items: ServerOrderItemInput[] = [];
     for (let i = 0; i < body.items.length; i += 1) {
       const rawItem = body.items[i];
@@ -217,7 +404,9 @@ export async function handleOrders(
         return;
       }
       const rec = rawItem as Record<string, unknown>;
+      const sid = Number(rec.serviceId);
       const validated = buildValidatedOrderItem({
+        service: Number.isInteger(sid) ? serviceById.get(sid) : undefined,
         serviceIdRaw: rec.serviceId,
         linkRaw: rec.link,
         quantityRaw: rec.quantity,
@@ -242,18 +431,62 @@ export async function handleOrders(
         sendJson(res, 400, { error: 'Unable to place mass orders.' });
         return;
       }
-      auditLog('mass_orders_placed', { count: placed.orders.length });
-      sendJson(res, 200, {
+
+      const dispatched = await dispatchOrdersToProvider({
+        store,
         orders: placed.orders,
-        count: placed.orders.length,
-        balancePaise: placed.balancePaise,
-        balanceInr: placed.balancePaise / 100,
-        spentInr: placed.spentPaise / 100,
-        totalOrders: placed.totalOrders,
+        serviceById,
+        luvsmmCfg,
+        fetchImpl: deps?.fetchImpl,
+      });
+      const summary = await store.getWalletSummary(user.uid);
+
+      auditLog('mass_orders_placed', {
+        count: dispatched.orders.length,
+        refundedCount: dispatched.refundedCount,
+      });
+      sendJson(res, 200, {
+        orders: dispatched.orders,
+        count: dispatched.orders.length,
+        refundedCount: dispatched.refundedCount,
+        balancePaise: summary.balancePaise,
+        balanceInr: summary.balanceInr,
+        spentInr: summary.spentInr,
+        totalOrders: summary.totalOrders,
       });
     } catch {
       auditLog('database_tx_failed', { route: 'order_mass' });
       sendJson(res, 503, { error: 'Database temporarily unavailable. No balance was deducted.' });
+    }
+    return;
+  }
+
+  if (action === 'sync') {
+    const orderId = body.orderId !== undefined ? Number(body.orderId) : undefined;
+    if (orderId !== undefined && (!Number.isSafeInteger(orderId) || orderId <= 0)) {
+      sendJson(res, 400, { error: 'Invalid orderId.' });
+      return;
+    }
+    try {
+      const synced = await syncUserOrdersWithLuvSmm({
+        store,
+        uid: user.uid,
+        targetOrderId: orderId,
+        luvsmmCfg,
+        fetchImpl: deps?.fetchImpl,
+      });
+      const summary = await store.getWalletSummary(user.uid);
+      sendJson(res, 200, {
+        orders: synced.orders,
+        syncedCount: synced.syncedCount,
+        refundedCount: synced.refundedCount,
+        luvsmmConfigured: Boolean(luvsmmCfg),
+        balanceInr: summary.balanceInr,
+        spentInr: summary.spentInr,
+      });
+    } catch {
+      auditLog('order_sync_failed', { route: 'order_sync' });
+      sendJson(res, 503, { error: 'Unable to sync order status right now.' });
     }
     return;
   }
@@ -265,6 +498,17 @@ export async function handleOrders(
       return;
     }
     try {
+      const userOrders = await store.listOrders(user.uid);
+      const existingOrder = userOrders.find((o) => o.id === orderId);
+      if (existingOrder?.providerOrderId && luvsmmCfg) {
+        await cancelLuvSmmOrders({
+          apiKey: luvsmmCfg.apiKey,
+          apiUrl: luvsmmCfg.apiUrl,
+          providerOrderIds: [existingOrder.providerOrderId],
+          fetchImpl: deps?.fetchImpl,
+        });
+      }
+
       const result = await store.cancelOrderAtomic(user.uid, orderId);
       if (result.outcome === 'not_found') {
         sendJson(res, 404, { error: 'Order not found.' });
@@ -302,6 +546,14 @@ export async function handleOrders(
       if (!updated) {
         sendJson(res, 400, { error: 'Order not found or not eligible for auto-refill.' });
         return;
+      }
+      if (updated.providerOrderId && luvsmmCfg) {
+        await refillLuvSmmOrder({
+          apiKey: luvsmmCfg.apiKey,
+          apiUrl: luvsmmCfg.apiUrl,
+          providerOrderId: updated.providerOrderId,
+          fetchImpl: deps?.fetchImpl,
+        });
       }
       sendJson(res, 200, { order: updated });
     } catch {
@@ -542,13 +794,18 @@ async function readApiV2Params(req: ApiRequest): Promise<Record<string, string>>
 }
 
 /**
- * Real wholesale REST API v2 handler matching documented SMM panel endpoints:
+ * Wholesale REST API v2 handler matching documented SMM panel endpoints:
  * POST /api/v2 with `key` and `action` (`services`, `balance`, `add`, `status`, `cancel`, `refill`).
+ * Enforces active advertising & website traffic services only.
  */
 export async function handleApiV2(
   req: ApiRequest,
   res: ApiResponse,
-  deps?: { store?: PaymentStore }
+  deps?: {
+    store?: PaymentStore;
+    fetchImpl?: typeof fetch;
+    luvsmmConfig?: { apiKey: string; apiUrl: string } | null;
+  }
 ): Promise<void> {
   if (req.method !== 'POST') {
     sendJson(res, 405, { error: 'Method not allowed. Use HTTP POST.' });
@@ -571,6 +828,7 @@ export async function handleApiV2(
   }
 
   const store = deps?.store ?? getPaymentStore();
+  const luvsmmCfg = deps?.luvsmmConfig !== undefined ? deps.luvsmmConfig : getLuvSmmConfig();
   let uid: string | null;
   try {
     uid = await store.findUidByApiKey(apiKey);
@@ -587,10 +845,11 @@ export async function handleApiV2(
 
   try {
     if (action === 'services') {
+      const activeServices = await store.listCatalogServices({ activeOnly: true });
       sendJson(
         res,
         200,
-        SMM_SERVICES.map((s) => ({
+        activeServices.map((s) => ({
           service: s.id,
           name: s.name,
           type: s.type,
@@ -615,8 +874,11 @@ export async function handleApiV2(
     }
 
     if (action === 'add') {
+      const sid = Number(params.service);
+      const svc = Number.isInteger(sid) ? await store.getCatalogService(sid) : null;
       const isDrip = params.runs !== undefined;
       const validated = buildValidatedOrderItem({
+        service: svc ?? undefined,
         serviceIdRaw: params.service,
         linkRaw: params.link,
         quantityRaw: params.quantity,
@@ -637,12 +899,33 @@ export async function handleApiV2(
         sendJson(res, 400, { error: 'Unable to create order.' });
         return;
       }
-      sendJson(res, 200, { order: placed.orders[0].id });
+
+      const dispatched = await dispatchOrdersToProvider({
+        store,
+        orders: placed.orders,
+        serviceById: new Map<number, SmmService>([[validated.service.id, validated.service]]),
+        luvsmmCfg,
+        fetchImpl: deps?.fetchImpl,
+      });
+      const finalOrder = dispatched.orders[0] ?? placed.orders[0];
+      if (dispatched.refundedCount > 0) {
+        sendJson(res, 400, {
+          error: finalOrder.failureReason || 'Order rejected upstream and refunded automatically.',
+        });
+        return;
+      }
+      sendJson(res, 200, { order: finalOrder.id });
       return;
     }
 
     if (action === 'status') {
-      const orders = await store.listOrders(uid);
+      const { orders } = await syncUserOrdersWithLuvSmm({
+        store,
+        uid,
+        targetOrderId: params.order ? Number(params.order) : undefined,
+        luvsmmCfg,
+        fetchImpl: deps?.fetchImpl,
+      });
       const byId = new Map(orders.map((o) => [o.id, o]));
       if (params.orders) {
         const ids = params.orders
@@ -692,8 +975,19 @@ export async function handleApiV2(
         sendJson(res, 400, { error: 'Missing order IDs.' });
         return;
       }
+      const userOrders = await store.listOrders(uid);
+      const byId = new Map(userOrders.map((o) => [o.id, o]));
       const results = [];
       for (const id of rawIds) {
+        const hit = byId.get(id);
+        if (hit?.providerOrderId && luvsmmCfg) {
+          await cancelLuvSmmOrders({
+            apiKey: luvsmmCfg.apiKey,
+            apiUrl: luvsmmCfg.apiUrl,
+            providerOrderIds: [hit.providerOrderId],
+            fetchImpl: deps?.fetchImpl,
+          });
+        }
         const cancelled = await store.cancelOrderAtomic(uid, id);
         results.push(
           cancelled.outcome === 'cancelled'
@@ -721,12 +1015,28 @@ export async function handleApiV2(
           sendJson(res, 400, { error: 'Order is not eligible for refill.' });
           return;
         }
+        if (refilled.providerOrderId && luvsmmCfg) {
+          await refillLuvSmmOrder({
+            apiKey: luvsmmCfg.apiKey,
+            apiUrl: luvsmmCfg.apiUrl,
+            providerOrderId: refilled.providerOrderId,
+            fetchImpl: deps?.fetchImpl,
+          });
+        }
         sendJson(res, 200, { refill: String(refilled.id) });
         return;
       }
       const results = [];
       for (const id of rawIds) {
         const refilled = await store.requestOrderRefill(uid, id);
+        if (refilled?.providerOrderId && luvsmmCfg) {
+          await refillLuvSmmOrder({
+            apiKey: luvsmmCfg.apiKey,
+            apiUrl: luvsmmCfg.apiUrl,
+            providerOrderId: refilled.providerOrderId,
+            fetchImpl: deps?.fetchImpl,
+          });
+        }
         results.push(refilled ? { order: id, refill: id } : { order: id, refill: { error: 'Ineligible' } });
       }
       sendJson(res, 200, results);

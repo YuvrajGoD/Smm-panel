@@ -29,7 +29,7 @@ export const BrandLogo: React.FC<{ dark?: boolean }> = ({ dark = false }) => (
 );
 
 export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { pathname, navigate, user, currency, setLoginModalOpen, toasts } = usePanel();
+  const { pathname, navigate, user, isAdmin, currency, setLoginModalOpen, toasts } = usePanel();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const handleLink = (e: React.MouseEvent, href: string) => {
@@ -83,24 +83,39 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
           {/* Action Controls */}
           <div className="hidden lg:flex items-center gap-3 shrink-0">
             {user ? (
-                <button
-                  type="button"
-                  onClick={() => navigate('/dashboard')}
-                  className="anim-press inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-violet-600 text-white text-sm font-semibold hover:bg-violet-700 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {safeHttpsUrl(user.photoURL) && (
-                    <img
-                      src={safeHttpsUrl(user.photoURL)!}
-                      alt={user.username}
-                      referrerPolicy="no-referrer"
-                      className="h-5 w-5 rounded-full object-cover border border-white/40"
-                    />
+                <div className="flex items-center gap-2 shrink-0">
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => navigate('/admin')}
+                      className={`px-3 py-2 rounded-lg border text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        pathname === '/admin'
+                          ? 'border-slate-900 bg-slate-900 text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      Admin
+                    </button>
                   )}
-                  <span>Dashboard</span>
-                  <span className="font-mono text-xs bg-white/20 px-1.5 py-0.5 rounded tabular-nums">
-                    {formatCurrency(user.balanceInr, currency)}
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/dashboard')}
+                    className="anim-press inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-violet-600 text-white text-sm font-semibold hover:bg-violet-700 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {safeHttpsUrl(user.photoURL) && (
+                      <img
+                        src={safeHttpsUrl(user.photoURL)!}
+                        alt={user.username}
+                        referrerPolicy="no-referrer"
+                        className="h-5 w-5 rounded-full object-cover border border-white/40"
+                      />
+                    )}
+                    <span>Dashboard</span>
+                    <span className="font-mono text-xs bg-white/20 px-1.5 py-0.5 rounded tabular-nums">
+                      {formatCurrency(user.balanceInr, currency)}
+                    </span>
+                  </button>
+                </div>
               ) : (
                 <>
                   <a
@@ -153,16 +168,30 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
             ))}
             <div className="pt-3 border-t border-slate-100 flex items-center gap-3">
               {user ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileOpen(false);
-                    navigate('/dashboard');
-                  }}
-                  className="w-full py-2.5 rounded-lg bg-violet-600 text-white text-sm font-semibold cursor-pointer"
-                >
-                  Open Dashboard ({formatCurrency(user.balanceInr, currency)})
-                </button>
+                <div className="w-full flex flex-col gap-2">
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileOpen(false);
+                        navigate('/admin');
+                      }}
+                      className="w-full py-2.5 rounded-lg border border-slate-200 bg-slate-900 text-white text-sm font-semibold cursor-pointer"
+                    >
+                      Open Admin Console
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileOpen(false);
+                      navigate('/dashboard');
+                    }}
+                    className="w-full py-2.5 rounded-lg bg-violet-600 text-white text-sm font-semibold cursor-pointer"
+                  >
+                    Open Dashboard ({formatCurrency(user.balanceInr, currency)})
+                  </button>
+                </div>
               ) : (
                 <>
                   <a

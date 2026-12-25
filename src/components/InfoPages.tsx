@@ -7,6 +7,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
+import { auth } from '../lib/firebase';
 import { formatCooldownLabel, useActionCooldown } from '../hooks/useActionCooldown';
 import { ASSETS, FAQ_CATEGORIES, FAQ_ITEMS, SLA_MATRIX, VIDEO_TUTORIALS } from '../data/siteContent';
 
@@ -198,17 +199,22 @@ export const AboutPage: React.FC = () => {
 };
 
 export const ContactPage: React.FC = () => {
-  const { toast } = usePanel();
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
+  const { toast, user, navigate, setLoginModalOpen } = usePanel();
+  const [name, setName] = useState(user ? `${user.firstName} ${user.lastName}`.trim() || user.username : '');
+  const [email, setEmail] = useState(user?.email || '');
   const [message, setMessage] = useState('');
-  const [submitted, setSubmitted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submittedId, setSubmittedId] = useState<number | null>(null);
+  const [formError, setFormError] = useState('');
   const contactCooldown = useActionCooldown('contact_submit');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || !message.trim()) {
-      toast('Please fill your name, a valid email, and message.', 'error');
+    setFormError('');
+    if (name.trim().length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || message.trim().length < 10) {
+      const msg = 'Enter your name, a valid email, and a message (at least 10 characters).';
+      setFormError(msg);
+      toast(msg, 'error');
       return;
     }
     const check = contactCooldown.consume();
@@ -216,46 +222,99 @@ export const ContactPage: React.FC = () => {
       toast(check.message || 'Please wait before sending another message.', 'error');
       return;
     }
-    setSubmitted(true);
-    toast('Message sent! Our support team responds within 30 minutes.');
+    setSubmitting(true);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const fbUser = auth.currentUser;
+      if (fbUser && fbUser.emailVerified) {
+        const token = await fbUser.getIdToken().catch(() => '');
+        if (token) headers.Authorization = `Bearer ${token}`;
+      }
+      const res = await fetch('/api/contact', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: name.trim(),
+          email: email.trim(),
+          message: message.trim(),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { inquiryId?: number; error?: string };
+      if (!res.ok || !data.inquiryId) {
+        const msg = data.error || 'Unable to submit inquiry right now.';
+        setFormError(msg);
+        toast(msg, 'error');
+        return;
+      }
+      setSubmittedId(data.inquiryId);
+      toast(`Inquiry #${data.inquiryId} saved. Our team will respond via email.`);
+    } catch {
+      const msg = 'Network error while submitting your message.';
+      setFormError(msg);
+      toast(msg, 'error');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-12 grid grid-cols-1 lg:grid-cols-12 gap-8">
       <div className="lg:col-span-5 space-y-5">
-        <div className="text-xs font-bold text-violet-700">24/7 Support Desk</div>
+        <div className="text-xs font-bold text-violet-700">Support Desk</div>
         <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900">Contact PulseSMM</h1>
         <p className="text-sm text-slate-600 leading-relaxed">
-          Use the form to reach our support desk for account help, payment verification, or order questions. Registered users can also open support tickets directly inside the dashboard.
+          Send a general inquiry using the form—every submission is stored in our support queue for review. For existing wallet deposits or campaign order questions, open a tracked ticket directly inside your dashboard.
         </p>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
+          <div className="text-xs font-extrabold text-slate-900">Existing Account Support</div>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Dashboard support tickets link directly to your account UID and order ID for faster troubleshooting.
+          </p>
+          <button
+            type="button"
+            onClick={() => (user ? navigate('/dashboard?tab=tickets') : setLoginModalOpen(true))}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-violet-600 transition-colors cursor-pointer"
+          >
+            <span>{user ? 'Open Dashboard Support Ticket' : 'Sign In to Open Ticket'}</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
       <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
-        {submitted ? (
+        {submittedId ? (
           <div className="py-10 text-center space-y-3">
             <ShieldCheck className="h-12 w-12 text-emerald-600 mx-auto" />
-            <h2 className="text-xl font-extrabold text-slate-900">Thank you for reaching out</h2>
-            <p className="text-sm text-slate-600">We received your inquiry and will reply to {email} shortly.</p>
+            <div className="text-xs font-mono font-bold text-emerald-700">Reference #{submittedId}</div>
+            <h2 className="text-xl font-extrabold text-slate-900">Inquiry Saved Successfully</h2>
+            <p className="text-sm text-slate-600">
+              We recorded your message in our support queue and will reply to <strong className="text-slate-900">{email}</strong>.
+            </p>
             <button
               type="button"
               onClick={() => {
-                setSubmitted(false);
-                setName('');
-                setEmail('');
+                setSubmittedId(null);
                 setMessage('');
               }}
-              className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+              className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               Send another message
             </button>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+            {formError && (
+              <div className="rounded-lg bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700">
+                {formError}
+              </div>
+            )}
             <div>
               <label htmlFor="c-name" className="block text-xs font-bold text-slate-700 mb-1.5">Full Name</label>
               <input
                 id="c-name"
                 type="text"
+                maxLength={120}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Your name"
@@ -267,6 +326,7 @@ export const ContactPage: React.FC = () => {
               <input
                 id="c-email"
                 type="email"
+                maxLength={254}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@agency.com"
@@ -274,10 +334,11 @@ export const ContactPage: React.FC = () => {
               />
             </div>
             <div>
-              <label htmlFor="c-msg" className="block text-xs font-bold text-slate-700 mb-1.5">Message</label>
+              <label htmlFor="c-msg" className="block text-xs font-bold text-slate-700 mb-1.5">Message (min 10 characters)</label>
               <textarea
                 id="c-msg"
                 rows={5}
+                maxLength={4000}
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
                 placeholder="Tell us how we can help..."
@@ -286,10 +347,10 @@ export const ContactPage: React.FC = () => {
             </div>
             <button
               type="submit"
-              disabled={contactCooldown.isCoolingDown}
+              disabled={submitting || contactCooldown.isCoolingDown}
               className="anim-press w-full py-3 rounded-xl bg-violet-600 text-white text-sm font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
             >
-              {formatCooldownLabel('Send Message', contactCooldown.remainingSeconds)}
+              {submitting ? 'Submitting...' : formatCooldownLabel('Send Message', contactCooldown.remainingSeconds)}
             </button>
             {contactCooldown.isCoolingDown && (
               <p className="text-[11px] text-amber-700 text-center tabular-nums">
@@ -318,7 +379,7 @@ export const HowItWorksPage: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {[
           { step: '01', title: 'Create a Free Account', desc: 'Register in seconds with username, email, and WhatsApp—no verification queues or monthly fees.' },
-          { step: '02', title: 'Add Funds Securely', desc: 'Recharge instantly with Paytm UPI QR, PhonePe, GPay, international cards, or Binance Pay / USDT.' },
+          { step: '02', title: 'Add Funds Securely', desc: 'Recharge in INR via FamGateway dynamic UPI QR using Paytm, PhonePe, Google Pay, or BHIM UPI with 0% gateway fee.' },
           { step: '03', title: 'Choose Service & Place Order', desc: 'Browse live wholesale services, paste your public target URL, enter quantity (or enable Drip-Feed), and submit.' },
           { step: '04', title: 'Track Live & Auto-Refill', desc: 'Monitor real-time start count, remains, and completion status—plus trigger 1-click refills anytime.' },
         ].map((item) => (
@@ -521,13 +582,13 @@ export const RegionalPage: React.FC<{ region: 'pakistan' | 'turkey' }> = ({ regi
         </div>
         <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-slate-900">
           {isPk
-            ? 'Best & Cheapest SMM Panel Pakistan (JazzCash & Easypaisa)'
-            : 'Global Wholesale SMM Paneli — Direct API Provider'}
+            ? 'Wholesale Ad & Creator Campaigns (PKR Display)'
+            : 'Global Ad & Traffic Reseller Hub'}
         </h1>
         <p className="text-base text-slate-600 leading-relaxed max-w-3xl">
           {isPk
-            ? 'Fund your wallet directly in PKR with JazzCash, Easypaisa, or USDT crypto. Access wholesale Instagram, YouTube, TikTok, and Telegram services with automatic refill protection.'
-            : 'PulseSMM connects international agencies and Turkish/European panel owners directly to Tier-1 wholesale delivery servers with multi-currency billing in USD, EUR, INR, and PKR.'}
+            ? 'View campaign pricing converted live in PKR inside your dashboard. Wallet deposits settle in INR via FamGateway UPI QR.'
+            : 'PulseSMM connects international agencies to managed YouTube AdWords and website traffic campaigns with multi-currency display in USD, EUR, INR, and PKR.'}
         </p>
         <div className="flex flex-wrap gap-3 pt-2">
           <button

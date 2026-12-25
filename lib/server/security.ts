@@ -253,6 +253,55 @@ export function getFamGatewayConfig(): { apiKey: string; baseUrl: string } | nul
   return { apiKey, baseUrl };
 }
 
+export function getLuvSmmConfig(): { apiKey: string; apiUrl: string } | null {
+  const apiKey = (process.env.LUVSMM_API_KEY || '').trim();
+  if (!apiKey) return null;
+  const rawUrl = (process.env.LUVSMM_API_URL || 'https://luvsmm.com/api/v2').trim();
+  const apiUrl = isSafeExternalHttpsUrl(rawUrl);
+  if (!apiUrl) return null;
+  return { apiKey, apiUrl };
+}
+
+export function getCanonicalAppUrl(): string {
+  const configured = (process.env.APP_URL || '').trim();
+  if (configured && /^https:\/\//i.test(configured)) {
+    return configured.replace(/\/+$/, '');
+  }
+  return 'https://smm-panel-beta-tan.vercel.app';
+}
+
+export function getAdminOwnerEmail(): string {
+  return (process.env.ADMIN_OWNER_EMAIL || 'yuvrajfack@gmail.com').trim().toLowerCase();
+}
+
+export interface VerifiedAdmin extends VerifiedUser {
+  role: 'owner' | 'staff';
+}
+
+export type AdminAuthResult =
+  | { status: 'unauthenticated' }
+  | { status: 'forbidden'; user: VerifiedUser }
+  | { status: 'authorized'; admin: VerifiedAdmin };
+
+export async function verifyAdminCaller(
+  req: ApiRequest,
+  store: { isAdminStaffEmail(email: string): Promise<boolean> },
+  verifyUserFn: typeof verifyFirebaseBearerToken = verifyFirebaseBearerToken
+): Promise<AdminAuthResult> {
+  const user = await verifyUserFn(req);
+  if (!user) return { status: 'unauthenticated' };
+  const normalizedEmail = user.email.trim().toLowerCase();
+  if (!normalizedEmail) return { status: 'unauthenticated' };
+  if (normalizedEmail === getAdminOwnerEmail()) {
+    return { status: 'authorized', admin: { uid: user.uid, email: normalizedEmail, role: 'owner' } };
+  }
+  const isStaff = await store.isAdminStaffEmail(normalizedEmail);
+  if (isStaff) {
+    return { status: 'authorized', admin: { uid: user.uid, email: normalizedEmail, role: 'staff' } };
+  }
+  return { status: 'forbidden', user: { uid: user.uid, email: normalizedEmail } };
+}
+
 export async function verifyFirebaseBearerToken(req: ApiRequest): Promise<VerifiedUser | null> {
   const authHeader = getSingleHeader(req, 'authorization');
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;

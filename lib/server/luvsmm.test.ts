@@ -1,0 +1,372 @@
+import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
+import test from 'node:test';
+import { handleAdmin } from './adminHandlers.ts';
+import { handleOrders } from './commerceHandlers.ts';
+import {
+  computeWholesaleCostPaise,
+  convertProviderChargeToPaise,
+  fetchLuvSmmOrderStatus,
+  normalizeLuvSmmStatus,
+  submitLuvSmmOrder,
+} from './luvsmmClient.ts';
+import { NeonPaymentStore } from './neonPaymentStore.ts';
+import { createMockPgPool } from './neonPaymentStore.test.ts';
+import type { QrSessionRecord } from './paymentStore.ts';
+import { clearRateLimitsForTests, type ApiRequest, type ApiResponse } from './security.ts';
+import { handleCatalog, handleContact } from './siteHandlers.ts';
+
+function makeReq(params: {
+  method: string;
+  rawBody?: string;
+  query?: Record<string, string>;
+  headers?: Record<string, string>;
+}): ApiRequest {
+  const buf = params.rawBody ? Buffer.from(params.rawBody, 'utf8') : undefined;
+  const stream = new Readable({ read() {} });
+  if (buf) stream.push(buf);
+  stream.push(null);
+  const req = stream as unknown as ApiRequest;
+  req.method = params.method;
+  req.headers = params.headers ?? { host: 'localhost:3000', origin: 'http://localhost:3000' };
+  req.ip = '198.51.100.12';
+  req.rawBodyBuffer = buf;
+  req.query = params.query;
+  return req;
+}
+
+function makeRes() {
+  const headers = new Map<string, string>();
+  const holder = {
+    statusCode: 200,
+    jsonBody: {} as Record<string, unknown>,
+    headers,
+    res: {
+      statusCode: 200,
+      setHeader(k: string, v: string | number | readonly string[]) {
+        headers.set(k.toLowerCase(), Array.isArray(v) ? v.join(',') : String(v));
+      },
+      status(code: number) {
+        holder.statusCode = code;
+        return holder.res;
+      },
+      json(body: unknown) {
+        holder.jsonBody = body as Record<string, unknown>;
+      },
+      end(chunk?: string) {
+        if (chunk) holder.jsonBody = JSON.parse(chunk) as Record<string, unknown>;
+      },
+    } as unknown as ApiResponse,
+  };
+  return holder;
+}
+
+function fundedSession(uid = 'user_creator', amountInr = 2000): QrSessionRecord {
+  const now = Date.now();
+  return {
+    sessionId: `QR_${uid}`,
+    uid,
+    email: `${uid}@example.com`,
+    mode: 'famgateway',
+    externalOrderId: `FG_${uid}`,
+    payableAmountInr: amountInr,
+    payableAmountPaise: amountInr * 100,
+    amountInr,
+    amountPaise: amountInr * 100,
+    bonusRate: 0,
+    bonusInr: 0,
+    bonusPaise: 0,
+    totalCreditInr: amountInr,
+    totalCreditPaise: amountInr * 100,
+    status: 'pending',
+    createdAt: now,
+    expiresAt: now + 300_000,
+  };
+}
+
+test('LuvSMM client helpers normalize statuses, compute paise costs, and encode form-urlencoded requests', async () => {
+  assert.equal(normalizeLuvSmmStatus('Awaiting'), 'Pending');
+  assert.equal(normalizeLuvSmmStatus('In progress'), 'In Progress');
+  assert.equal(normalizeLuvSmmStatus('Completed'), 'Completed');
+  assert.equal(normalizeLuvSmmStatus('Partial'), 'Partial');
+  assert.equal(normalizeLuvSmmStatus('Canceled'), 'Cancelled');
+
+  assert.equal(computeWholesaleCostPaise(67.2, 10000), 67200);
+  assert.equal(convertProviderChargeToPaise('1.00', 'USD'), 8400);
+  assert.equal(convertProviderChargeToPaise('67.20', 'INR'), 6720);
+
+  let capturedUrl = '';
+  let capturedBody = '';
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    capturedUrl = String(input);
+    capturedBody = String(init?.body ?? '');
+    return new Response(JSON.stringify({ order: 778899 }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  const submitRes = await submitLuvSmmOrder({
+    apiKey: 'test_luvsmm_secret_123',
+    providerServiceId: 1526,
+    link: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    quantity: 10000,
+    fetchImpl: mockFetch,
+  });
+  assert.equal(submitRes.ok, true);
+  if (submitRes.ok) {
+    assert.equal(submitRes.providerOrderId, '778899');
+  }
+  assert.equal(capturedUrl, 'https://luvsmm.com/api/v2');
+  const params = new URLSearchParams(capturedBody);
+  assert.equal(params.get('key'), 'test_luvsmm_secret_123');
+  assert.equal(params.get('action'), 'add');
+  assert.equal(params.get('service'), '1526');
+  assert.equal(params.get('quantity'), '10000');
+
+  const multiFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        '778899': { status: 'Partial', charge: '40.32', start_count: '1200', remains: '2500', currency: 'INR' },
+      }),
+      { status: 200 }
+    )) as typeof fetch;
+
+  const st = await fetchLuvSmmOrderStatus({
+    apiKey: 'test_luvsmm_secret_123',
+    providerOrderIds: ['778899', '778900'],
+    fetchImpl: multiFetch,
+  });
+  assert.equal(st.ok, true);
+  if (st.ok) {
+    assert.equal(st.items['778899'].status, 'Partial');
+    assert.equal(st.items['778899'].remains, 2500);
+    assert.equal(st.items['778899'].chargePaise, 4032);
+  }
+});
+
+test('[MOCKED PROVIDER] Order dispatch to LuvSMM records provider_order_id + sync refunds partial leftovers; failed dispatch auto-refunds with notification', async () => {
+  clearRateLimitsForTests();
+  const { pool } = createMockPgPool();
+  const store = new NeonPaymentStore(pool);
+
+  await store.saveSession(fundedSession('user_creator', 2000));
+  await store.applyServerVerifiedCreditAtomic({
+    sessionId: 'QR_user_creator',
+    gatewayOrderId: 'FG_user_creator',
+    transactionReference: 'UTR_CREATOR_01',
+    verifiedAmountPaise: 200000,
+    currency: 'INR',
+    source: 'webhook',
+  });
+
+  const creatorVerify = async () => ({ uid: 'user_creator', email: 'creator@example.com' });
+  const luvsmmCfg = { apiKey: 'luvsmm_unit_key', apiUrl: 'https://luvsmm.com/api/v2' };
+
+  // 1) Successful dispatch for YouTube AdWords #1526 (qty 10,000 => ₹840.00 customer charge, ₹672.00 cost)
+  const okFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const body = new URLSearchParams(String(init?.body ?? ''));
+    if (body.get('action') === 'add') {
+      return new Response(JSON.stringify({ order: 551122 }), { status: 200 });
+    }
+    if (body.get('action') === 'status') {
+      return new Response(
+        JSON.stringify({
+          status: 'Partial',
+          charge: '450.00',
+          start_count: '500',
+          remains: '2500',
+          currency: 'INR',
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ error: 'unexpected' }), { status: 400 });
+  }) as typeof fetch;
+
+  const createRes = makeRes();
+  await handleOrders(
+    makeReq({
+      method: 'POST',
+      rawBody: JSON.stringify({
+        action: 'create',
+        serviceId: 1526,
+        link: 'https://www.youtube.com/watch?v=9bZkp7q19f0',
+        quantity: 10000,
+      }),
+    }),
+    createRes.res,
+    { store, verifyUser: creatorVerify, fetchImpl: okFetch, luvsmmConfig: luvsmmCfg }
+  );
+  assert.equal(createRes.statusCode, 200);
+  const placedOrder = createRes.jsonBody.order as {
+    id: number;
+    providerOrderId: string;
+    dispatchStatus: string;
+    status: string;
+  };
+  assert.equal(placedOrder.providerOrderId, '551122');
+  assert.equal(placedOrder.dispatchStatus, 'dispatched');
+  assert.equal(createRes.jsonBody.balancePaise, 200000 - 84000);
+
+  // Sync customer orders -> 2,500 / 10,000 remains (25%) => ₹210.00 refund (₹1,160 + ₹210 = ₹1,370)
+  const syncRes = makeRes();
+  await handleOrders(
+    makeReq({ method: 'POST', rawBody: JSON.stringify({ action: 'sync' }) }),
+    syncRes.res,
+    { store, verifyUser: creatorVerify, fetchImpl: okFetch, luvsmmConfig: luvsmmCfg }
+  );
+  assert.equal(syncRes.statusCode, 200);
+  assert.equal(syncRes.jsonBody.balanceInr, 1370);
+  const notifsAfterSync = await store.listNotifications('user_creator');
+  assert.ok(notifsAfterSync.some((n) => n.kind === 'partial_refunded'));
+
+  // 2) Provider rejects order (400 invalid link) -> auto-refund customer & create failure notification
+  const rejectFetch = (async () =>
+    new Response(JSON.stringify({ error: 'Invalid link format rejected by upstream' }), { status: 200 })) as typeof fetch;
+
+  const failRes = makeRes();
+  await handleOrders(
+    makeReq({
+      method: 'POST',
+      rawBody: JSON.stringify({
+        action: 'create',
+        serviceId: 1526,
+        link: 'https://www.youtube.com/watch?v=invalidvideo',
+        quantity: 10000,
+      }),
+    }),
+    failRes.res,
+    { store, verifyUser: creatorVerify, fetchImpl: rejectFetch, luvsmmConfig: luvsmmCfg }
+  );
+  assert.equal(failRes.statusCode, 200);
+  assert.equal(failRes.jsonBody.autoRefunded, true);
+  // Balance must be unchanged compared to before the rejected order
+  assert.equal(failRes.jsonBody.balancePaise, 200000 - 84000 + 21000);
+  const failedOrder = failRes.jsonBody.order as { status: string; dispatchStatus: string; failureReason: string };
+  assert.equal(failedOrder.status, 'Cancelled');
+  assert.equal(failedOrder.dispatchStatus, 'dispatch_failed');
+  assert.match(failedOrder.failureReason, /Invalid link format/);
+});
+
+test('[MOCKED POOL] Server-gated Admin RBAC enforces 401/403, owner-only staff management, Neon catalog persistence, and Contact Us', async () => {
+  clearRateLimitsForTests();
+  const prevOwner = process.env.ADMIN_OWNER_EMAIL;
+  process.env.ADMIN_OWNER_EMAIL = 'yuvrajfack@gmail.com';
+  try {
+    const { pool } = createMockPgPool();
+    const store = new NeonPaymentStore(pool);
+
+    // Public catalog lists ONLY the 3 active legitimate ad/traffic services (1526, 2071, 9001)
+    const pubCatRes = makeRes();
+    await handleCatalog(makeReq({ method: 'GET' }), pubCatRes.res, { store });
+    assert.equal(pubCatRes.statusCode, 200);
+    const activeIds = (pubCatRes.jsonBody.services as { id: number }[]).map((s) => s.id).sort((a, b) => a - b);
+    assert.deepEqual(activeIds, [1526, 2071, 9001]);
+
+    // Public Contact Us saves lead into Neon (HTTP 201)
+    const contactRes = makeRes();
+    await handleContact(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          name: 'Rohan Sharma',
+          email: 'rohan@agency.in',
+          message: 'Looking for agency bulk pricing on YouTube TrueView campaigns.',
+        }),
+      }),
+      contactRes.res,
+      { store, verifyUser: async () => null }
+    );
+    assert.equal(contactRes.statusCode, 201);
+    assert.equal(contactRes.jsonBody.ok, true);
+
+    const ownerVerify = async () => ({ uid: 'owner_uid', email: 'yuvrajfack@gmail.com' });
+    const customerVerify = async () => ({ uid: 'cust_uid', email: 'random@gmail.com' });
+    const staffVerify = async () => ({ uid: 'staff_uid', email: 'ops@pulsesmm.in' });
+
+    // Unauthenticated admin -> 401
+    const unauth = makeRes();
+    await handleAdmin(makeReq({ method: 'GET' }), unauth.res, 'session', { store, verifyUser: async () => null });
+    assert.equal(unauth.statusCode, 401);
+
+    // Non-admin user -> 403
+    const forbidden = makeRes();
+    await handleAdmin(makeReq({ method: 'GET' }), forbidden.res, 'session', { store, verifyUser: customerVerify });
+    assert.equal(forbidden.statusCode, 403);
+
+    // Owner allowed -> 200 + can add staff
+    const ownerSession = makeRes();
+    await handleAdmin(makeReq({ method: 'GET' }), ownerSession.res, 'session', { store, verifyUser: ownerVerify });
+    assert.equal(ownerSession.statusCode, 200);
+    assert.equal(ownerSession.jsonBody.role, 'owner');
+
+    const addStaffRes = makeRes();
+    await handleAdmin(
+      makeReq({ method: 'POST', rawBody: JSON.stringify({ email: 'ops@pulsesmm.in', active: true }) }),
+      addStaffRes.res,
+      'staff',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(addStaffRes.statusCode, 200);
+
+    // Newly added staff can read inquiries, CANNOT modify staff list (403)
+    const staffInqRes = makeRes();
+    await handleAdmin(makeReq({ method: 'GET' }), staffInqRes.res, 'inquiries', { store, verifyUser: staffVerify });
+    assert.equal(staffInqRes.statusCode, 200);
+    assert.equal((staffInqRes.jsonBody.inquiries as unknown[]).length, 1);
+
+    const staffMutateStaff = makeRes();
+    await handleAdmin(
+      makeReq({ method: 'POST', rawBody: JSON.stringify({ email: 'other@gmail.com', active: true }) }),
+      staffMutateStaff.res,
+      'staff',
+      { store, verifyUser: staffVerify }
+    );
+    assert.equal(staffMutateStaff.statusCode, 403);
+
+    // Admin cannot reactivate legacy_restricted service #1012 (400)
+    const toggleLegacy = makeRes();
+    await handleAdmin(
+      makeReq({ method: 'POST', rawBody: JSON.stringify({ action: 'toggle_active', serviceId: 1012, isActive: true }) }),
+      toggleLegacy.res,
+      'catalog',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(toggleLegacy.statusCode, 400);
+
+    // Admin CAN update price/markup for active service #9001 and persist it
+    const update9001 = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          serviceId: 9001,
+          providerServiceId: 9001,
+          platform: 'Website Traffic',
+          category: 'Website Traffic (Organic & Referral)',
+          name: 'Website Traffic from India [Updated]',
+          type: 'Default',
+          serviceKind: 'traffic',
+          providerRatePer1kInr: 10,
+          markupPercent: 50,
+          ratePer1kInr: 15,
+          min: 1000,
+          max: 1000000,
+          isActive: true,
+        }),
+      }),
+      update9001.res,
+      'catalog',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(update9001.statusCode, 200);
+
+    const refreshedCatalog = await store.listCatalogServices({ activeOnly: true });
+    const svc9001 = refreshedCatalog.find((s) => s.id === 9001);
+    assert.equal(svc9001?.ratePer1kInr, 15);
+  } finally {
+    if (prevOwner === undefined) delete process.env.ADMIN_OWNER_EMAIL;
+    else process.env.ADMIN_OWNER_EMAIL = prevOwner;
+  }
+});

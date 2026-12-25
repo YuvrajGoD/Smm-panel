@@ -96,6 +96,11 @@ test('db/neon/schema.sql includes commerce tables, wallet columns, api_key_hash,
   assert.match(sql, /CREATE TABLE IF NOT EXISTS smm_orders/);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS support_tickets/);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS child_panels/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS service_catalog/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS order_notifications/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS contact_inquiries/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS admin_staff/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS admin_audit_logs/);
 });
 
 test('isProductionDatabaseMissing fails closed on Vercel production, preview, and NODE_ENV=production without DATABASE_URL', () => {
@@ -151,9 +156,8 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
 
   const aliceVerify = async () => ({ uid: 'user_alice', email: 'alice@example.com' });
 
-  // Place single order via service #1012 (ratePer1kInr = 42.1, quantity = 1000 => ₹42.10 = 4210 paise)
-  // Pass tampered client `chargeInr: 0.01` to verify the server ignores client prices
-  const createRes = makeRes();
+  // Legacy artificial engagement service #1012 must be rejected with HTTP 400
+  const restrictedRes = makeRes();
   await handleOrders(
     makeReq({
       method: 'POST',
@@ -161,6 +165,24 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
         action: 'create',
         serviceId: 1012,
         link: 'https://instagram.com/pulsesmm_test',
+        quantity: 1000,
+      }),
+    }),
+    restrictedRes.res,
+    { store, verifyUser: aliceVerify }
+  );
+  assert.equal(restrictedRes.statusCode, 400);
+
+  // Place single order via active traffic service #9001 (ratePer1kInr = 12.0, quantity = 1000 => ₹12.00 = 1200 paise)
+  // Pass tampered client `chargeInr: 0.01` to verify the server ignores client prices
+  const createRes = makeRes();
+  await handleOrders(
+    makeReq({
+      method: 'POST',
+      rawBody: JSON.stringify({
+        action: 'create',
+        serviceId: 9001,
+        link: 'https://smm-panel-beta-tan.vercel.app/services',
         quantity: 1000,
         chargeInr: 0.01,
       }),
@@ -170,9 +192,9 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
   );
   assert.equal(createRes.statusCode, 200);
   const createdOrder = createRes.jsonBody.order as { id: number; chargeInr: number };
-  assert.equal(createdOrder.chargeInr, 42.1);
-  assert.equal(createRes.jsonBody.balancePaise, 245790);
-  assert.equal(createRes.jsonBody.spentInr, 42.1);
+  assert.equal(createdOrder.chargeInr, 12);
+  assert.equal(createRes.jsonBody.balancePaise, 248800);
+  assert.equal(createRes.jsonBody.spentInr, 12);
   assert.equal(createRes.jsonBody.totalOrders, 1);
 
   // Simulate page reload / serverless cold start with a fresh NeonPaymentStore pointing at same DB
@@ -185,7 +207,7 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
   assert.equal(listRes.statusCode, 200);
   assert.equal((listRes.jsonBody.orders as unknown[]).length, 1);
 
-  // Concurrent cancel requests must refund ₹42.10 EXACTLY ONCE
+  // Concurrent cancel requests must refund ₹12.00 EXACTLY ONCE
   const c1 = makeRes();
   const c2 = makeRes();
   await Promise.all([
@@ -206,14 +228,14 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
   assert.equal(finalWallet.balancePaise, 250000);
   assert.equal(finalWallet.spentPaise, 0);
 
-  // Over-budget mass order -> 402 without modifying wallet (100k = ₹4,210 > ₹2,500)
+  // Over-budget mass order -> 402 without modifying wallet (1,000,000 x ₹12/1k = ₹12,000 > ₹2,500)
   const brokeRes = makeRes();
   await handleOrders(
     makeReq({
       method: 'POST',
       rawBody: JSON.stringify({
         action: 'mass',
-        items: [{ serviceId: 1012, link: 'https://instagram.com/a', quantity: 100000 }],
+        items: [{ serviceId: 9001, link: 'https://smm-panel-beta-tan.vercel.app/a', quantity: 1000000 }],
       }),
     }),
     brokeRes.res,
@@ -275,12 +297,12 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
   assert.equal(balRes.jsonBody.balance, '2500.00');
   assert.equal(balRes.jsonBody.currency, 'INR');
 
-  // API v2 add order (#1012 x 1000 = ₹42.10)
+  // API v2 add order (#9001 x 1000 = ₹12.00)
   const addRes = makeRes();
   await handleApiV2(
     makeReq({
       method: 'POST',
-      rawBody: `key=${apiKey}&action=add&service=1012&link=${encodeURIComponent('https://instagram.com/api_v2')}&quantity=1000`,
+      rawBody: `key=${apiKey}&action=add&service=9001&link=${encodeURIComponent('https://smm-panel-beta-tan.vercel.app')}&quantity=1000`,
     }),
     addRes.res,
     { store }
@@ -300,7 +322,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
     { store }
   );
   assert.equal(stRes.statusCode, 200);
-  assert.equal(stRes.jsonBody.charge, '42.10');
+  assert.equal(stRes.jsonBody.charge, '12.00');
   assert.equal(stRes.jsonBody.status, 'Pending');
 
   // Tickets create + reply
@@ -334,7 +356,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
   assert.equal(tReply.statusCode, 200);
   assert.equal((tReply.jsonBody.ticket as { messages: unknown[] }).messages.length, 2);
 
-  // Child panel ₹2,100 debit -> 200 (balance left: 2500 - 42.10 = 2457.90 -> 2457.90 - 2100 = 357.90)
+  // Child panel ₹2,100 debit -> 200 (balance left: 2500 - 12.00 = 2488.00 -> 2488.00 - 2100 = 388.00)
   const cpRes = makeRes();
   await handleChildPanels(
     makeReq({
@@ -345,7 +367,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
     { store, verifyUser: aliceVerify }
   );
   assert.equal(cpRes.statusCode, 200);
-  assert.equal(cpRes.jsonBody.balanceInr, 357.9);
+  assert.equal(cpRes.jsonBody.balanceInr, 388);
 
   // Duplicate domain by another funded user -> 409 domain_taken
   await store.saveSession(makeSession({ sessionId: 'QRCOM0002', uid: 'user_bob', externalOrderId: 'FG_COM_2' }));
