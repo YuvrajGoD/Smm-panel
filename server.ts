@@ -20,6 +20,7 @@ import { handleAdmin } from './lib/server/adminHandlers.ts';
 import {
   handleCatalog,
   handleContact,
+  handleCronSync,
   handleNotifications,
 } from './lib/server/siteHandlers.ts';
 import type { ApiRequest, ApiResponse } from './lib/server/security.ts';
@@ -135,6 +136,10 @@ app.get('/api/notifications', (req: Request, res: Response) => {
 
 app.post('/api/notifications', (req: Request, res: Response) => {
   void handleNotifications(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.all('/api/cron/sync-orders', (req: Request, res: Response) => {
+  void handleCronSync(req as unknown as ApiRequest, res as unknown as ApiResponse);
 });
 
 app.all('/api/admin', (req: Request, res: Response) => {

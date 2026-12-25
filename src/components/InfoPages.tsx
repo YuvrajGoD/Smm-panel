@@ -19,13 +19,13 @@ export const TermsPolicyPage: React.FC<{ heading?: string }> = ({ heading = 'Ter
         <div className="text-xs font-semibold text-violet-700">Legal &amp; Regulatory Framework · Last Updated March 2026</div>
         <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900">{heading}</h1>
         <p className="text-sm sm:text-base text-slate-600 max-w-3xl leading-relaxed">
-          Guidelines governing wholesale service usage, REST API dispatch rules, automated escrow refund SLAs, refill warranties, and data privacy across the PulseSMM infrastructure.
+          Guidelines governing wholesale service usage, REST API dispatch rules, Support Ticket review policies, refill warranties, and data privacy across the PulseSMM infrastructure.
         </p>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-4">
           {[
             { label: 'Average Dispatch SLA', value: '< 2.4s Automated' },
-            { label: 'Auto-Refund Balance', value: '100% Instant Escrow' },
+            { label: 'Refunds & Disputes', value: 'Manual Ticket Review' },
             { label: 'Refill Warranty', value: '30–365 Days / Life' },
             { label: 'Data Protection', value: '256-Bit SSL Encrypted' },
           ].map((k) => (
@@ -69,9 +69,9 @@ export const TermsPolicyPage: React.FC<{ heading?: string }> = ({ heading = 'Ter
         </section>
 
         <section id="refund-policy" className="rounded-2xl border border-slate-200 bg-white p-6 space-y-3">
-          <h2 className="text-xl font-extrabold text-slate-900">03. Refunds &amp; Auto-Refill Warranty</h2>
+          <h2 className="text-xl font-extrabold text-slate-900">03. Refunds, Cancellations &amp; Refill Warranty</h2>
           <p className="text-sm text-slate-600 leading-relaxed">
-            If an order fails or finishes partially due to target link restrictions, unfulfilled balance returns automatically to your panel wallet escrow. Eligible warranty orders include 1-click Refill triggers. Deposited gateway funds are dedicated to service consumption and non-reversible.
+            No automatic refunds or self-service order cancellations are issued. If an order fails upstream, finishes partially, or requires review, please open a Support Ticket with your Order ID. Authorized admins review each case and apply audited manual wallet adjustments where appropriate. Deposited gateway funds are dedicated to service consumption and non-reversible.
           </p>
         </section>
 

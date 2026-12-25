@@ -1,13 +1,14 @@
 import type {
+  BusinessExpenseCategory,
   ContactInquiry,
   OrderDispatchStatus,
   OrderStatus,
   PlatformKey,
+  ProviderCurrency,
   ServiceKind,
   SupportTicket,
 } from '../../src/types/smm.ts';
 import {
-  cancelLuvSmmOrders,
   fetchLuvSmmBalance,
   fetchLuvSmmOrderStatus,
   fetchLuvSmmServices,
@@ -24,6 +25,8 @@ import {
   enforceRateLimit,
   getAdminOwnerEmail,
   getCanonicalAppUrl,
+  getCronSecret,
+  getExchangeRateToInr,
   getFamGatewayConfig,
   getLuvSmmConfig,
   isAllowedBrowserOrigin,
@@ -42,6 +45,7 @@ const VALID_ORDER_STATUSES = new Set<OrderStatus>([
   'Completed',
   'Partial',
   'Cancelled',
+  'Failed',
 ]);
 const VALID_DISPATCH_STATUSES = new Set<OrderDispatchStatus>([
   'pending_dispatch',
@@ -50,13 +54,27 @@ const VALID_DISPATCH_STATUSES = new Set<OrderDispatchStatus>([
   'synced',
   'manual',
 ]);
-const VALID_TICKET_STATUSES = new Set<SupportTicket['status']>(['Open', 'Answered', 'Closed']);
+const VALID_TICKET_STATUSES = new Set<SupportTicket['status']>([
+  'Open',
+  'Under Review',
+  'Awaiting Customer',
+  'Resolved',
+  'Closed',
+  'Answered',
+]);
 const VALID_INQUIRY_STATUSES = new Set<ContactInquiry['status']>(['New', 'Reviewed', 'Replied', 'Closed']);
 const VALID_SERVICE_KINDS = new Set<ServiceKind>(['ad_campaign', 'traffic', 'legacy_restricted']);
 const VALID_SERVICE_TYPES = new Set<'Default' | 'Custom Comments' | 'Drip-feed'>([
   'Default',
   'Custom Comments',
   'Drip-feed',
+]);
+const VALID_PROVIDER_CURRENCIES = new Set<ProviderCurrency>(['INR', 'USD', 'EUR']);
+const VALID_EXPENSE_CATEGORIES = new Set<BusinessExpenseCategory>([
+  'gateway_fee',
+  'provider_topup',
+  'operating_expense',
+  'other',
 ]);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -146,6 +164,11 @@ export async function handleAdmin(
         luvsmmError,
         famgatewayConfigured: Boolean(getFamGatewayConfig()),
         databaseConfigured: isDatabaseConfigured(),
+        cronConfigured: Boolean(getCronSecret()),
+        fxRates: {
+          USD: getExchangeRateToInr('USD'),
+          EUR: getExchangeRateToInr('EUR'),
+        },
         canonicalAppUrl: getCanonicalAppUrl(),
         ownerEmail: getAdminOwnerEmail(),
         role: auth.admin.role,
@@ -163,6 +186,17 @@ export async function handleAdmin(
       const body = await readJsonBody(req);
       const action = typeof body?.action === 'string' ? body.action.trim() : '';
 
+      if (action === 'history') {
+        const orderId = Number(body?.orderId);
+        if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+          sendJson(res, 400, { error: 'Invalid orderId.' });
+          return;
+        }
+        const history = await store.listOrderHistoryForAdmin(orderId);
+        sendJson(res, 200, { history });
+        return;
+      }
+
       if (action === 'sync_provider') {
         if (!luvsmmCfg) {
           sendJson(res, 503, { error: 'LUVSMM_API_KEY is not configured on the server.' });
@@ -172,10 +206,15 @@ export async function handleAdmin(
         const allOrders = await store.listAllOrdersForAdmin(200);
         const candidates = allOrders.filter((o) => {
           if (targetId && o.id !== targetId) return false;
-          return Boolean(o.providerOrderId) && o.status !== 'Completed' && o.status !== 'Cancelled';
+          return (
+            Boolean(o.providerOrderId) &&
+            o.status !== 'Completed' &&
+            o.status !== 'Cancelled' &&
+            o.status !== 'Failed'
+          );
         });
         if (candidates.length === 0) {
-          sendJson(res, 200, { syncedCount: 0, refundedCount: 0, orders: allOrders });
+          sendJson(res, 200, { syncedCount: 0, statusChangedCount: 0, orders: allOrders });
           return;
         }
 
@@ -186,25 +225,33 @@ export async function handleAdmin(
           fetchImpl: deps?.fetchImpl,
         });
         if (!statusRes.ok) {
+          for (const ord of candidates) {
+            await store.recordOrderSyncError(ord.id, statusRes.error);
+          }
           sendJson(res, 502, { error: statusRes.error });
           return;
         }
 
         let syncedCount = 0;
-        let refundedCount = 0;
+        let statusChangedCount = 0;
         for (const ord of candidates) {
           const item = ord.providerOrderId ? statusRes.items[ord.providerOrderId] : undefined;
           if (!item) continue;
           const resSync = await store.syncOrderStatusFromProviderAtomic({
             orderId: ord.id,
             status: item.status,
+            rawStatus: item.rawStatus,
             startCount: item.startCount,
             remains: item.remains,
             providerChargePaise: item.chargePaise,
+            providerCurrency: ord.providerCurrency ?? 'USD',
+            exchangeRateToInr: item.exchangeRateToInr,
+            providerCostRaw: item.rawCharge,
+            source: 'provider_sync',
           });
           if (resSync) {
             syncedCount += 1;
-            if (resSync.refundedPaise > 0) refundedCount += 1;
+            if (resSync.statusChanged) statusChangedCount += 1;
           }
         }
         await store.logAdminAction({
@@ -212,10 +259,10 @@ export async function handleAdmin(
           action: 'admin_sync_luvsmm_orders',
           targetType: 'smm_order',
           targetId: targetId ? String(targetId) : 'batch',
-          details: { syncedCount, refundedCount },
+          details: { syncedCount, statusChangedCount },
         });
         const refreshed = await store.listAllOrdersForAdmin(200);
-        sendJson(res, 200, { syncedCount, refundedCount, orders: refreshed });
+        sendJson(res, 200, { syncedCount, statusChangedCount, orders: refreshed });
         return;
       }
 
@@ -329,7 +376,6 @@ export async function handleAdmin(
               : typeof body?.failureReason === 'string'
                 ? body.failureReason.trim().slice(0, 240)
                 : undefined,
-          refundFull: Boolean(body?.refundFull),
           actorEmail: auth.admin.email,
         });
         if (!updated) {
@@ -347,38 +393,56 @@ export async function handleAdmin(
     if (route === 'refunds' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const orderId = Number(body?.orderId);
-      const reason =
-        typeof body?.reason === 'string' && body.reason.trim()
-          ? body.reason.trim().slice(0, 240)
-          : `Admin refund by ${auth.admin.email}`;
+      const idempotencyKey = typeof body?.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+      const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
+      const amountInrRaw = body?.amountInr !== undefined ? Number(body.amountInr) : undefined;
       if (!Number.isSafeInteger(orderId) || orderId <= 0) {
         sendJson(res, 400, { error: 'Invalid orderId.' });
         return;
       }
+      if (idempotencyKey.length < 8 || idempotencyKey.length > 128) {
+        sendJson(res, 400, { error: 'A unique idempotencyKey (8–128 chars) is required for manual adjustments.' });
+        return;
+      }
+      if (reason.length < 3 || reason.length > 200) {
+        sendJson(res, 400, { error: 'Provide a clear reason (3–200 characters).' });
+        return;
+      }
       const existing = await store.getOrderByIdForAdmin(orderId);
-      if (!existing) {
+      if (!existing || !existing.uid) {
         sendJson(res, 404, { error: 'Order not found.' });
         return;
       }
-      if (existing.providerOrderId && luvsmmCfg && body?.tryProviderCancel !== false) {
-        await cancelLuvSmmOrders({
-          apiKey: luvsmmCfg.apiKey,
-          apiUrl: luvsmmCfg.apiUrl,
-          providerOrderIds: [existing.providerOrderId],
-          fetchImpl: deps?.fetchImpl,
-        });
+      const effectiveInr = amountInrRaw !== undefined ? amountInrRaw : existing.chargeInr;
+      if (!Number.isFinite(effectiveInr) || effectiveInr <= 0 || effectiveInr > 50_000) {
+        sendJson(res, 400, { error: 'Manual adjustment amount must be between ₹0.01 and ₹50,000.' });
+        return;
       }
-      const refunded = await store.adminUpdateOrderStatus({
-        orderId,
-        failureReason: reason,
-        refundFull: true,
+      const adjusted = await store.applyManualAdjustmentAtomic({
+        uid: existing.uid,
+        deltaPaise: Math.round(effectiveInr * 100),
+        reason,
         actorEmail: auth.admin.email,
+        idempotencyKey,
+        orderId: existing.id,
+        ticketId:
+          body?.ticketId !== undefined && Number.isSafeInteger(Number(body.ticketId))
+            ? Number(body.ticketId)
+            : null,
       });
-      if (!refunded) {
-        sendJson(res, 404, { error: 'Order not found.' });
+      if (adjusted.duplicate) {
+        sendJson(res, 409, { error: adjusted.error || 'Duplicate manual adjustment blocked.', duplicate: true });
         return;
       }
-      sendJson(res, 200, refunded);
+      if (!adjusted.ok) {
+        sendJson(res, 400, { error: adjusted.error || 'Unable to apply manual adjustment.' });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        adjustment: adjusted.adjustment,
+        balanceInr: adjusted.balancePaise / 100,
+      });
       return;
     }
 
@@ -392,8 +456,21 @@ export async function handleAdmin(
       const uid = typeof body?.uid === 'string' ? body.uid.trim() : '';
       const amountInr = Number(body?.amountInr);
       const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
+      const idempotencyKey = typeof body?.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+      const orderId =
+        body?.orderId !== undefined && body?.orderId !== '' && body?.orderId !== null
+          ? Number(body.orderId)
+          : null;
+      const ticketId =
+        body?.ticketId !== undefined && body?.ticketId !== '' && body?.ticketId !== null
+          ? Number(body.ticketId)
+          : null;
       if (!uid || uid.length > 128) {
         sendJson(res, 400, { error: 'Invalid customer UID.' });
+        return;
+      }
+      if (!idempotencyKey || idempotencyKey.length < 8 || idempotencyKey.length > 128) {
+        sendJson(res, 400, { error: 'A unique idempotencyKey (8–128 chars) is required.' });
         return;
       }
       if (!Number.isFinite(amountInr) || amountInr === 0 || Math.abs(amountInr) > 50_000) {
@@ -409,17 +486,76 @@ export async function handleAdmin(
         sendJson(res, 400, { error: 'Provide an adjustment reason (3–200 characters).' });
         return;
       }
-      const adjusted = await store.adjustCustomerWalletAtomic({
+      const adjusted = await store.applyManualAdjustmentAtomic({
         uid,
         deltaPaise,
         reason,
         actorEmail: auth.admin.email,
+        idempotencyKey,
+        orderId: orderId && Number.isSafeInteger(orderId) && orderId > 0 ? orderId : null,
+        ticketId: ticketId && Number.isSafeInteger(ticketId) && ticketId > 0 ? ticketId : null,
       });
+      if (adjusted.duplicate) {
+        sendJson(res, 409, { error: adjusted.error || 'Duplicate adjustment blocked.', duplicate: true });
+        return;
+      }
       if (!adjusted.ok) {
         sendJson(res, 400, { error: adjusted.error || 'Unable to adjust wallet.' });
         return;
       }
-      sendJson(res, 200, { ok: true, balanceInr: adjusted.balancePaise / 100 });
+      sendJson(res, 200, {
+        ok: true,
+        adjustment: adjusted.adjustment,
+        balanceInr: adjusted.balancePaise / 100,
+      });
+      return;
+    }
+
+    if (route === 'manual-adjustments' && req.method === 'GET') {
+      const adjustments = await store.listManualAdjustments(150);
+      sendJson(res, 200, { adjustments });
+      return;
+    }
+
+    if (route === 'expenses') {
+      if (req.method === 'GET') {
+        const expenses = await store.listBusinessExpenses(150);
+        sendJson(res, 200, { expenses });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const category = String(body?.category || 'other') as BusinessExpenseCategory;
+      const amountInr = Number(body?.amountInr);
+      const description = typeof body?.description === 'string' ? body.description.trim() : '';
+      const referenceId =
+        typeof body?.referenceId === 'string' ? body.referenceId.trim().slice(0, 120) : null;
+      if (!VALID_EXPENSE_CATEGORIES.has(category)) {
+        sendJson(res, 400, { error: 'Invalid expense category.' });
+        return;
+      }
+      if (!Number.isFinite(amountInr) || amountInr <= 0 || amountInr > 1_000_000) {
+        sendJson(res, 400, { error: 'Expense amount must be between ₹0.01 and ₹10,00,000.' });
+        return;
+      }
+      if (description.length < 3 || description.length > 240) {
+        sendJson(res, 400, { error: 'Provide an expense description (3–240 characters).' });
+        return;
+      }
+      const expense = await store.recordBusinessExpense({
+        category,
+        amountPaise: Math.round(amountInr * 100),
+        description,
+        referenceId,
+        recordedBy: auth.admin.email,
+      });
+      await store.logAdminAction({
+        actorEmail: auth.admin.email,
+        action: 'business_expense_recorded',
+        targetType: 'business_expense',
+        targetId: String(expense.id),
+        details: { category: expense.category, amountInr: expense.amountInr },
+      });
+      sendJson(res, 201, { expense });
       return;
     }
 
@@ -436,13 +572,63 @@ export async function handleAdmin(
         return;
       }
       const body = await readJsonBody(req);
+      const action = typeof body?.action === 'string' ? body.action.trim() : 'reply';
       const ticketId = Number(body?.ticketId);
-      const text = typeof body?.text === 'string' ? body.text.trim() : '';
-      const status = typeof body?.status === 'string' ? (body.status as SupportTicket['status']) : undefined;
       if (!Number.isSafeInteger(ticketId) || ticketId <= 0) {
         sendJson(res, 400, { error: 'Invalid ticketId.' });
         return;
       }
+
+      if (action === 'details') {
+        const all = await store.listAllTicketsForAdmin(200);
+        const ticket = all.find((t) => t.id === ticketId);
+        if (!ticket) {
+          sendJson(res, 404, { error: 'Ticket not found.' });
+          return;
+        }
+        const wallet = await store.getWalletSummary(ticket.uid);
+        const parsedOrderId = ticket.orderId ? Number(ticket.orderId.replace(/[^0-9]/g, '')) : NaN;
+        const linkedOrder =
+          Number.isSafeInteger(parsedOrderId) && parsedOrderId > 0
+            ? await store.getOrderByIdForAdmin(parsedOrderId)
+            : null;
+        const orderHistory = linkedOrder ? await store.listOrderHistoryForAdmin(linkedOrder.id) : [];
+        sendJson(res, 200, {
+          ticket,
+          wallet: {
+            uid: wallet.uid,
+            balanceInr: wallet.balanceInr,
+            spentInr: wallet.spentInr,
+            totalDepositedInr: wallet.totalDepositedInr,
+            totalOrders: wallet.totalOrders,
+          },
+          linkedOrder,
+          orderHistory,
+        });
+        return;
+      }
+
+      if (action === 'internal_note') {
+        const text = typeof body?.text === 'string' ? body.text.trim() : '';
+        if (!text || text.length > 2000) {
+          sendJson(res, 400, { error: 'Internal note must be between 1 and 2000 characters.' });
+          return;
+        }
+        const updated = await store.adminAddTicketInternalNote({
+          ticketId,
+          text,
+          actorEmail: auth.admin.email,
+        });
+        if (!updated) {
+          sendJson(res, 404, { error: 'Ticket not found.' });
+          return;
+        }
+        sendJson(res, 200, { ticket: updated });
+        return;
+      }
+
+      const text = typeof body?.text === 'string' ? body.text.trim() : '';
+      const status = typeof body?.status === 'string' ? (body.status as SupportTicket['status']) : undefined;
       if (!text || text.length > 2000) {
         sendJson(res, 400, { error: 'Reply must be between 1 and 2000 characters.' });
         return;
@@ -502,7 +688,13 @@ export async function handleAdmin(
     if (route === 'catalog') {
       if (req.method === 'GET') {
         const services = await store.listCatalogServices({ activeOnly: false });
-        sendJson(res, 200, { services });
+        sendJson(res, 200, {
+          services,
+          fxRates: {
+            USD: getExchangeRateToInr('USD'),
+            EUR: getExchangeRateToInr('EUR'),
+          },
+        });
         return;
       }
       const body = await readJsonBody(req);
@@ -529,6 +721,8 @@ export async function handleAdmin(
         const saved = await store.upsertCatalogService({
           serviceId: existing.id,
           providerServiceId: existing.providerServiceId ?? null,
+          providerName: existing.providerName ?? 'luvsmm',
+          providerCurrency: existing.providerCurrency ?? 'USD',
           platform: existing.platform,
           category: existing.category,
           name: existing.name,
@@ -544,7 +738,7 @@ export async function handleAdmin(
           speed: existing.speed,
           refill: existing.refill,
           refillLabel: existing.refillLabel,
-          cancel: existing.cancel,
+          cancel: false,
           dropRate: existing.dropRate,
           description: existing.description,
           isActive: nextActive,
@@ -567,6 +761,15 @@ export async function handleAdmin(
         PlatformKey,
         'All'
       >;
+      const providerName =
+        typeof body?.providerName === 'string' && body.providerName.trim()
+          ? body.providerName.trim().slice(0, 60)
+          : 'luvsmm';
+      const rawProviderCur =
+        typeof body?.providerCurrency === 'string' ? body.providerCurrency.trim().toUpperCase() : 'USD';
+      const providerCurrency: ProviderCurrency = VALID_PROVIDER_CURRENCIES.has(rawProviderCur as ProviderCurrency)
+        ? (rawProviderCur as ProviderCurrency)
+        : 'USD';
       const serviceKind = (typeof body?.serviceKind === 'string' ? body.serviceKind : 'ad_campaign') as ServiceKind;
       const type = (typeof body?.type === 'string' ? body.type : 'Default') as
         | 'Default'
@@ -616,6 +819,8 @@ export async function handleAdmin(
       const saved = await store.upsertCatalogService({
         serviceId,
         providerServiceId,
+        providerName,
+        providerCurrency,
         platform,
         category,
         name,
@@ -635,7 +840,7 @@ export async function handleAdmin(
           typeof body?.refillLabel === 'string' && body.refillLabel.trim()
             ? body.refillLabel.trim().slice(0, 60)
             : 'Guaranteed Delivery',
-        cancel: body?.cancel !== undefined ? Boolean(body.cancel) : true,
+        cancel: false,
         dropRate: typeof body?.dropRate === 'string' && body.dropRate.trim() ? body.dropRate.trim().slice(0, 24) : '0%',
         description:
           typeof body?.description === 'string'
@@ -650,6 +855,8 @@ export async function handleAdmin(
         targetId: String(saved.id),
         details: {
           name: saved.name,
+          providerName: saved.providerName,
+          providerCurrency: saved.providerCurrency,
           providerServiceId: saved.providerServiceId ?? null,
           ratePer1kInr: saved.ratePer1kInr,
           isActive: saved.isActive,

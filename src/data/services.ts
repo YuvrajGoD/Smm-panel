@@ -717,8 +717,11 @@ export const SMM_SERVICES: SmmService[] = RAW_SMM_SERVICES.map((svc) => {
     svc.providerRatePer1kInr ?? Math.round((svc.ratePer1kInr / (1 + markupPercent / 100)) * 100) / 100;
   return {
     ...svc,
+    cancel: false,
     serviceKind: svc.serviceKind ?? 'legacy_restricted',
     isActive: typeof svc.isActive === 'boolean' ? svc.isActive : isLegit,
+    providerName: svc.providerName ?? (isLegit ? 'luvsmm' : 'manual'),
+    providerCurrency: svc.providerCurrency ?? 'INR',
     providerServiceId: svc.providerServiceId !== undefined ? svc.providerServiceId : isLegit ? svc.id : null,
     providerRatePer1kInr: providerRate,
     markupPercent,

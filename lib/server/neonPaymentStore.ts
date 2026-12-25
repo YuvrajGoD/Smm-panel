@@ -7,17 +7,23 @@ import type {
   AdminPaymentLedgerRow,
   AdminPaymentSessionRow,
   AdminStaffMember,
+  BusinessExpenseCategory,
+  BusinessExpenseRecord,
   ChildPanelOrder,
   ContactInquiry,
   CurrencyCode,
+  ManualAdjustmentRecord,
   OrderDispatchStatus,
   OrderNotification,
   OrderStatus,
+  OrderStatusHistoryItem,
   PlatformKey,
+  ProviderCurrency,
   ServiceKind,
   SmmOrder,
   SmmService,
   SupportTicket,
+  WalletTransactionEntry,
 } from '../../src/types/smm.ts';
 import {
   hashApiKey,
@@ -25,7 +31,6 @@ import {
   type AtomicChildPanelResult,
   type AtomicCreditInput,
   type AtomicCreditResult,
-  type AtomicOrderCancelResult,
   type AtomicOrderPlaceResult,
   type CatalogUpsertInput,
   type PaymentStore,
@@ -143,10 +148,12 @@ const STATIC_SERVICE_META = new Map<number, SmmService>(SMM_SERVICES.map((s) => 
 
 const ORDER_SELECT_COLUMNS = `
   order_id, uid, service_id, service_name, platform, target_link,
-  quantity, charge_paise, start_count, remains, status,
+  quantity, charge_paise, start_count, remains, completed_quantity, status,
   drip_runs, drip_interval_minutes, refill_requested, refill_allowed, cancel_allowed,
-  provider_name, provider_service_id, provider_order_id, dispatch_status,
-  provider_cost_paise, profit_paise, failure_reason, last_synced_at,
+  provider_name, provider_currency, exchange_rate_to_inr, provider_cost_raw,
+  provider_service_id, provider_order_id, dispatch_status,
+  provider_cost_paise, profit_paise, failure_reason, estimated_completion,
+  provider_raw_status, last_sync_error, sync_attempts, last_synced_at,
   created_at
 `;
 
@@ -156,8 +163,18 @@ function parseSignedBigIntPaise(val: unknown): number {
   return num;
 }
 
+function normalizeProviderCurrency(raw: unknown): ProviderCurrency {
+  const cur = String(raw || 'INR').trim().toUpperCase();
+  if (cur === 'USD' || cur === 'EUR') return cur;
+  return 'INR';
+}
+
 function mapOrderRow(row: Record<string, unknown>): SmmOrder {
   const chargePaise = parseBigIntPaise(row.charge_paise);
+  const quantity = Number(row.quantity);
+  const remains = Number(row.remains ?? 0);
+  const completedQty =
+    row.completed_quantity != null ? Math.max(0, Number(row.completed_quantity)) : Math.max(0, quantity - remains);
   const runs = row.drip_runs != null ? Number(row.drip_runs) : 0;
   const interval = row.drip_interval_minutes != null ? Number(row.drip_interval_minutes) : 60;
   const providerCostPaise = row.provider_cost_paise != null ? parseBigIntPaise(row.provider_cost_paise) : 0;
@@ -179,10 +196,11 @@ function mapOrderRow(row: Record<string, unknown>): SmmOrder {
     serviceName: String(row.service_name),
     platform: String(row.platform) as Exclude<PlatformKey, 'All'>,
     link: String(row.target_link),
-    quantity: Number(row.quantity),
+    quantity,
     chargeInr: chargePaise / 100,
     startCount: Number(row.start_count ?? 0),
-    remains: Number(row.remains ?? 0),
+    remains,
+    completedQuantity: completedQty,
     status: String(row.status) as OrderStatus,
     createdAt: toIsoString(row.created_at).slice(0, 16).replace('T', ' '),
     dripFeed: runs >= 2 ? { runs, intervalMinutes: interval } : undefined,
@@ -190,13 +208,99 @@ function mapOrderRow(row: Record<string, unknown>): SmmOrder {
     refillAllowed: Boolean(row.refill_allowed),
     cancelAllowed: Boolean(row.cancel_allowed),
     providerName: typeof row.provider_name === 'string' ? row.provider_name : 'manual',
+    providerCurrency: normalizeProviderCurrency(row.provider_currency),
+    exchangeRateToInr:
+      row.exchange_rate_to_inr != null && Number.isFinite(Number(row.exchange_rate_to_inr))
+        ? Number(row.exchange_rate_to_inr)
+        : 1,
+    providerCostRaw:
+      row.provider_cost_raw != null && Number.isFinite(Number(row.provider_cost_raw))
+        ? Number(row.provider_cost_raw)
+        : 0,
     providerServiceId: row.provider_service_id != null ? Number(row.provider_service_id) : null,
     providerOrderId: typeof row.provider_order_id === 'string' ? row.provider_order_id : null,
     dispatchStatus,
     providerCostInr: providerCostPaise / 100,
     profitInr: profitPaise / 100,
     failureReason: typeof row.failure_reason === 'string' ? row.failure_reason : null,
+    estimatedCompletion:
+      typeof row.estimated_completion === 'string' && row.estimated_completion
+        ? row.estimated_completion
+        : null,
+    providerRawStatus: typeof row.provider_raw_status === 'string' ? row.provider_raw_status : null,
+    lastSyncError: typeof row.last_sync_error === 'string' ? row.last_sync_error : null,
+    syncAttempts: Number(row.sync_attempts ?? 0),
     lastSyncedAt: row.last_synced_at ? toIsoString(row.last_synced_at) : null,
+  };
+}
+
+function mapOrderHistoryRow(row: Record<string, unknown>): OrderStatusHistoryItem {
+  const rawSource = String(row.source || 'admin_update');
+  const source: OrderStatusHistoryItem['source'] =
+    rawSource === 'customer_order' ||
+    rawSource === 'provider_dispatch' ||
+    rawSource === 'provider_sync' ||
+    rawSource === 'cron_sync' ||
+    rawSource === 'admin_update'
+      ? rawSource
+      : 'admin_update';
+  return {
+    id: Number(row.history_id),
+    orderId: Number(row.order_id),
+    previousStatus: typeof row.previous_status === 'string' ? row.previous_status : null,
+    nextStatus: String(row.next_status),
+    source,
+    note: typeof row.note === 'string' ? row.note : '',
+    createdAt: toIsoString(row.created_at),
+  };
+}
+
+function mapWalletTxRow(row: Record<string, unknown>): WalletTransactionEntry {
+  const deltaPaise = parseSignedBigIntPaise(row.delta_paise);
+  const balPaise = parseBigIntPaise(row.balance_after_paise);
+  return {
+    txId: String(row.tx_id),
+    txType: String(row.tx_type),
+    deltaInr: deltaPaise / 100,
+    balanceAfterInr: balPaise / 100,
+    referenceId: typeof row.reference_id === 'string' ? row.reference_id : '',
+    description: typeof row.description === 'string' ? row.description : '',
+    createdAt: toIsoString(row.created_at),
+  };
+}
+
+function mapManualAdjustmentRow(row: Record<string, unknown>): ManualAdjustmentRecord {
+  const deltaPaise = parseSignedBigIntPaise(row.delta_paise);
+  return {
+    adjustmentId: String(row.adjustment_id),
+    idempotencyKey: String(row.idempotency_key),
+    uid: String(row.uid),
+    orderId: row.order_id != null ? Number(row.order_id) : null,
+    ticketId: row.ticket_id != null ? Number(row.ticket_id) : null,
+    deltaInr: deltaPaise / 100,
+    reason: String(row.reason),
+    actorEmail: String(row.actor_email),
+    txId: String(row.tx_id),
+    createdAt: toIsoString(row.created_at),
+  };
+}
+
+function mapBusinessExpenseRow(row: Record<string, unknown>): BusinessExpenseRecord {
+  const rawCat = String(row.category || 'other');
+  const category: BusinessExpenseCategory =
+    rawCat === 'gateway_fee' ||
+    rawCat === 'provider_topup' ||
+    rawCat === 'operating_expense'
+      ? rawCat
+      : 'other';
+  return {
+    id: Number(row.expense_id),
+    category,
+    amountInr: parseBigIntPaise(row.amount_paise) / 100,
+    description: String(row.description),
+    referenceId: typeof row.reference_id === 'string' ? row.reference_id : null,
+    recordedBy: String(row.recorded_by),
+    createdAt: toIsoString(row.created_at),
   };
 }
 
@@ -233,6 +337,8 @@ function mapCatalogRow(row: Record<string, unknown>): SmmService {
     reviewsCount: meta?.reviewsCount,
     serviceKind,
     isActive: Boolean(row.is_active),
+    providerName: typeof row.provider_name === 'string' && row.provider_name ? row.provider_name : 'luvsmm',
+    providerCurrency: normalizeProviderCurrency(row.provider_currency || 'USD'),
     providerServiceId: row.provider_service_id != null ? Number(row.provider_service_id) : null,
     providerRatePer1kInr: providerRatePaise / 100,
     markupPercent: Number(row.markup_percent ?? 25),
@@ -244,7 +350,11 @@ function mapNotificationRow(row: Record<string, unknown>): OrderNotification {
   const kind: OrderNotification['kind'] =
     rawKind === 'dispatch_failed_refunded' ||
     rawKind === 'partial_refunded' ||
-    rawKind === 'ticket_replied'
+    rawKind === 'ticket_replied' ||
+    rawKind === 'order_failed' ||
+    rawKind === 'order_partial' ||
+    rawKind === 'order_cancelled' ||
+    rawKind === 'manual_adjustment'
       ? rawKind
       : 'order_completed';
   return {
@@ -274,7 +384,7 @@ function mapInquiryRow(row: Record<string, unknown>): ContactInquiry {
   };
 }
 
-function mapTicketRow(row: Record<string, unknown>): SupportTicket {
+function mapTicketRow(row: Record<string, unknown>, includeInternalNotes = false): SupportTicket {
   let messages: SupportTicket['messages'] = [];
   if (Array.isArray(row.messages_json)) {
     messages = row.messages_json as SupportTicket['messages'];
@@ -286,7 +396,7 @@ function mapTicketRow(row: Record<string, unknown>): SupportTicket {
       messages = [];
     }
   }
-  return {
+  const base: SupportTicket = {
     id: Number(row.ticket_id),
     subject: String(row.subject),
     orderId: typeof row.order_id === 'string' && row.order_id ? row.order_id : undefined,
@@ -295,6 +405,21 @@ function mapTicketRow(row: Record<string, unknown>): SupportTicket {
     updatedAt: toIsoString(row.updated_at).slice(0, 16).replace('T', ' '),
     messages,
   };
+  if (includeInternalNotes) {
+    let internalNotes: NonNullable<SupportTicket['internalNotes']> = [];
+    if (Array.isArray(row.internal_notes_json)) {
+      internalNotes = row.internal_notes_json as NonNullable<SupportTicket['internalNotes']>;
+    } else if (typeof row.internal_notes_json === 'string') {
+      try {
+        const parsed = JSON.parse(row.internal_notes_json);
+        if (Array.isArray(parsed)) internalNotes = parsed;
+      } catch {
+        internalNotes = [];
+      }
+    }
+    base.internalNotes = internalNotes;
+  }
+  return base;
 }
 
 function mapChildPanelRow(row: Record<string, unknown>): ChildPanelOrder {
@@ -637,7 +762,7 @@ export class NeonPaymentStore implements PaymentStore {
   }
 
   async getWalletSummary(uid: string): Promise<WalletSummary> {
-    const [acctRes, ledgerRes] = await Promise.all([
+    const [acctRes, ledgerRes, txRes, depRes] = await Promise.all([
       this.pool.query(
         `SELECT balance_paise, spent_paise, total_orders FROM wallet_accounts WHERE uid = $1 LIMIT 1`,
         [uid]
@@ -653,13 +778,29 @@ export class NeonPaymentStore implements PaymentStore {
         LIMIT 100`,
         [uid]
       ),
+      this.pool.query(
+        `SELECT tx_id, tx_type, delta_paise, balance_after_paise, reference_id, description, created_at
+         FROM wallet_transactions
+         WHERE uid = $1
+         ORDER BY created_at DESC
+         LIMIT 100`,
+        [uid]
+      ),
+      this.pool.query(
+        `SELECT COALESCE(SUM(verified_amount_paise), 0)::bigint AS total_deposited_paise
+         FROM wallet_ledger
+         WHERE uid = $1`,
+        [uid]
+      ),
     ]);
 
     const acctRow = acctRes.rows[0];
     const balancePaise = acctRow ? parseBigIntPaise(acctRow.balance_paise) : 0;
     const spentPaise = acctRow && acctRow.spent_paise != null ? parseBigIntPaise(acctRow.spent_paise) : 0;
     const totalOrders = acctRow ? parseNonNegInt(acctRow.total_orders) : 0;
+    const totalDepositedPaise = parseBigIntPaise(depRes.rows[0]?.total_deposited_paise ?? 0);
     const ledger = ledgerRes.rows.map(mapLedgerRow);
+    const transactions = txRes.rows.map(mapWalletTxRow);
 
     return {
       uid,
@@ -668,9 +809,12 @@ export class NeonPaymentStore implements PaymentStore {
       balanceInr: balancePaise / 100,
       spentPaise,
       spentInr: spentPaise / 100,
+      totalDepositedPaise,
+      totalDepositedInr: totalDepositedPaise / 100,
       totalOrders,
       ledgerCount: ledger.length,
       ledger,
+      transactions,
       persistenceMode: this.persistenceMode,
       durable: this.durable,
       notice:
@@ -678,16 +822,19 @@ export class NeonPaymentStore implements PaymentStore {
     };
   }
 
-  async syncUserApiKey(uid: string, apiKey: string): Promise<void> {
+  async syncUserApiKey(uid: string, apiKey: string, email?: string): Promise<void> {
     const clean = apiKey.trim();
     if (!clean || clean.length < 16 || clean.length > 128) return;
     const keyHash = hashApiKey(clean);
+    const cleanEmail = email && email.trim() ? email.trim().toLowerCase().slice(0, 254) : null;
     await this.pool.query(
-      `INSERT INTO wallet_accounts (uid, currency, balance_paise, api_key_hash)
-       VALUES ($1, 'INR', 0, $2)
+      `INSERT INTO wallet_accounts (uid, email, currency, balance_paise, api_key_hash)
+       VALUES ($1, $2, 'INR', 0, $3)
        ON CONFLICT (uid) DO UPDATE
-       SET api_key_hash = EXCLUDED.api_key_hash, updated_at = NOW()`,
-      [uid, keyHash]
+       SET api_key_hash = EXCLUDED.api_key_hash,
+           email = COALESCE(EXCLUDED.email, wallet_accounts.email),
+           updated_at = NOW()`,
+      [uid, cleanEmail, keyHash]
     );
   }
 
@@ -710,6 +857,60 @@ export class NeonPaymentStore implements PaymentStore {
       ORDER BY order_id DESC
       LIMIT 200`,
       [uid]
+    );
+    return res.rows.map(mapOrderRow);
+  }
+
+  async getOrderByIdForUser(uid: string, orderId: number): Promise<SmmOrder | null> {
+    const res = await this.pool.query(
+      `SELECT ${ORDER_SELECT_COLUMNS}
+       FROM smm_orders
+       WHERE order_id = $1 AND uid = $2
+       LIMIT 1`,
+      [orderId, uid]
+    );
+    return res.rows[0] ? mapOrderRow(res.rows[0]) : null;
+  }
+
+  async listOrderHistory(uid: string, orderId: number): Promise<OrderStatusHistoryItem[]> {
+    const ownsRes = await this.pool.query(
+      `SELECT order_id FROM smm_orders WHERE order_id = $1 AND uid = $2 LIMIT 1`,
+      [orderId, uid]
+    );
+    if (!ownsRes.rows[0]) return [];
+    const res = await this.pool.query(
+      `SELECT history_id, order_id, previous_status, next_status, source, note, created_at
+       FROM order_status_history
+       WHERE order_id = $1
+       ORDER BY created_at ASC, history_id ASC
+       LIMIT 100`,
+      [orderId]
+    );
+    return res.rows.map(mapOrderHistoryRow);
+  }
+
+  async listOrderHistoryForAdmin(orderId: number): Promise<OrderStatusHistoryItem[]> {
+    const res = await this.pool.query(
+      `SELECT history_id, order_id, previous_status, next_status, source, note, created_at
+       FROM order_status_history
+       WHERE order_id = $1
+       ORDER BY created_at ASC, history_id ASC
+       LIMIT 200`,
+      [orderId]
+    );
+    return res.rows.map(mapOrderHistoryRow);
+  }
+
+  async listPendingSyncOrders(limit = 50): Promise<SmmOrder[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const res = await this.pool.query(
+      `SELECT ${ORDER_SELECT_COLUMNS}
+       FROM smm_orders
+       WHERE provider_order_id IS NOT NULL
+         AND status NOT IN ('Completed', 'Cancelled', 'Failed')
+       ORDER BY COALESCE(last_synced_at, created_at) ASC
+       LIMIT $1`,
+      [safeLimit]
     );
     return res.rows.map(mapOrderRow);
   }
@@ -785,19 +986,23 @@ export class NeonPaymentStore implements PaymentStore {
 
       const createdOrders: SmmOrder[] = [];
       for (const item of items) {
-        const providerName = item.providerServiceId ? 'luvsmm' : 'manual';
+        const providerName = item.providerName ?? (item.providerServiceId ? 'luvsmm' : 'manual');
+        const providerCurrency = item.providerCurrency ?? 'INR';
+        const exchangeRateToInr = item.exchangeRateToInr ?? 1;
+        const providerCostRaw = item.providerCostRaw ?? 0;
         const costPaise = Math.max(0, item.providerCostPaise ?? 0);
         const profitPaise = item.chargePaise - costPaise;
         const orderInsert = await client.query(
           `INSERT INTO smm_orders (
             uid, service_id, service_name, platform, target_link,
-            quantity, charge_paise, start_count, remains, status,
+            quantity, charge_paise, start_count, remains, completed_quantity, status,
             drip_runs, drip_interval_minutes, refill_requested, refill_allowed, cancel_allowed,
-            provider_name, provider_service_id, dispatch_status, provider_cost_paise, profit_paise,
-            created_at, updated_at
+            provider_name, provider_currency, exchange_rate_to_inr, provider_cost_raw,
+            provider_service_id, dispatch_status, provider_cost_paise, profit_paise,
+            estimated_completion, created_at, updated_at
           ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, 0, $6, 'Pending', $8, $9, FALSE, $10, $11,
-            $12, $13, 'pending_dispatch', $14, $15, $16, $16
+            $1, $2, $3, $4, $5, $6, $7, 0, $6, 0, 'Pending', $8, $9, FALSE, $10, FALSE,
+            $11, $12, $13, $14, $15, 'pending_dispatch', $16, $17, $18, $19, $19
           )
           RETURNING ${ORDER_SELECT_COLUMNS}`,
           [
@@ -811,15 +1016,23 @@ export class NeonPaymentStore implements PaymentStore {
             item.dripRuns ?? null,
             item.dripIntervalMinutes ?? null,
             item.refillAllowed,
-            item.cancelAllowed,
             providerName,
+            providerCurrency,
+            exchangeRateToInr,
+            providerCostRaw,
             item.providerServiceId ?? null,
             costPaise,
             profitPaise,
+            item.estimatedCompletion ?? null,
             now,
           ]
         );
         const mapped = mapOrderRow(orderInsert.rows[0]);
+        await client.query(
+          `INSERT INTO order_status_history (order_id, previous_status, next_status, source, note, created_at)
+           VALUES ($1, NULL, 'Pending', 'customer_order', $2, $3)`,
+          [mapped.id, `Order placed for ${item.quantity.toLocaleString()} units.`, now]
+        );
         createdOrders.push(mapped);
       }
 
@@ -860,114 +1073,24 @@ export class NeonPaymentStore implements PaymentStore {
     }
   }
 
-  async cancelOrderAtomic(uid: string, orderId: number): Promise<AtomicOrderCancelResult> {
-    const client = await this.pool.connect();
-    let inTx = false;
-    try {
-      await client.query('BEGIN');
-      inTx = true;
-
-      const orderRes = await client.query(
-        `SELECT ${ORDER_SELECT_COLUMNS}
-        FROM smm_orders
-        WHERE order_id = $1 AND uid = $2
-        FOR UPDATE`,
-        [orderId, uid]
-      );
-      if (!orderRes.rows[0]) {
-        await client.query('ROLLBACK');
-        inTx = false;
-        return { outcome: 'not_found', refundedPaise: 0 };
-      }
-
-      const row = orderRes.rows[0];
-      const existing = mapOrderRow(row);
-      if (existing.status === 'Cancelled') {
-        await client.query('COMMIT');
-        inTx = false;
-        return { outcome: 'already_cancelled', order: existing, refundedPaise: 0 };
-      }
-      if (!existing.cancelAllowed || existing.status === 'Completed' || existing.status === 'Partial') {
-        await client.query('ROLLBACK');
-        inTx = false;
-        return { outcome: 'not_cancellable', order: existing, refundedPaise: 0 };
-      }
-
-      const refundPaise = parseBigIntPaise(row.charge_paise);
-      const now = new Date();
-
-      await client.query(
-        `SELECT balance_paise FROM wallet_accounts WHERE uid = $1 FOR UPDATE`,
-        [uid]
-      );
-
-      const updOrder = await client.query(
-        `UPDATE smm_orders
-         SET status = 'Cancelled', cancel_allowed = FALSE, remains = 0,
-             provider_cost_paise = 0, profit_paise = 0, updated_at = $3
-         WHERE order_id = $1 AND uid = $2 AND status <> 'Cancelled'
-         RETURNING ${ORDER_SELECT_COLUMNS}`,
-        [orderId, uid, now]
-      );
-      if (!updOrder.rows[0]) {
-        await client.query('ROLLBACK');
-        inTx = false;
-        return { outcome: 'already_cancelled', order: existing, refundedPaise: 0 };
-      }
-
-      const updAcct = await client.query(
-        `UPDATE wallet_accounts
-         SET balance_paise = balance_paise + $2,
-             spent_paise = GREATEST(0, spent_paise - $2),
-             updated_at = $3
-         WHERE uid = $1
-         RETURNING balance_paise`,
-        [uid, refundPaise, now]
-      );
-      const nextBalancePaise = parseBigIntPaise(updAcct.rows[0]?.balance_paise);
-
-      const txId = `RFD_${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
-      await client.query(
-        `INSERT INTO wallet_transactions (
-          tx_id, uid, tx_type, delta_paise, balance_after_paise, reference_id, description, created_at
-        ) VALUES ($1, $2, 'order_refund', $3, $4, $5, $6, $7)`,
-        [txId, uid, refundPaise, nextBalancePaise, String(orderId), `Refund for cancelled order #${orderId}`, now]
-      );
-
-      await client.query('COMMIT');
-      inTx = false;
-
-      return {
-        outcome: 'cancelled',
-        order: mapOrderRow(updOrder.rows[0]),
-        refundedPaise: refundPaise,
-        balancePaise: nextBalancePaise,
-      };
-    } catch (err) {
-      if (inTx) {
-        try {
-          await client.query('ROLLBACK');
-        } catch {
-          // Ignore rollback failure
-        }
-      }
-      throw err;
-    } finally {
-      client.release();
-    }
-  }
-
   async requestOrderRefill(uid: string, orderId: number): Promise<SmmOrder | null> {
     const res = await this.pool.query(
       `UPDATE smm_orders
        SET refill_requested = TRUE,
            status = CASE WHEN status = 'Partial' THEN 'In Progress' ELSE status END,
            updated_at = NOW()
-       WHERE order_id = $1 AND uid = $2 AND refill_allowed = TRUE AND status <> 'Cancelled'
+       WHERE order_id = $1 AND uid = $2 AND refill_allowed = TRUE AND status NOT IN ('Cancelled', 'Failed')
        RETURNING ${ORDER_SELECT_COLUMNS}`,
       [orderId, uid]
     );
-    return res.rows[0] ? mapOrderRow(res.rows[0]) : null;
+    if (!res.rows[0]) return null;
+    const mapped = mapOrderRow(res.rows[0]);
+    await this.pool.query(
+      `INSERT INTO order_status_history (order_id, previous_status, next_status, source, note, created_at)
+       VALUES ($1, NULL, $2, 'customer_order', 'Customer requested refill.', NOW())`,
+      [mapped.id, mapped.status]
+    );
+    return mapped;
   }
 
   async recordOrderDispatchResult(input: {
@@ -980,6 +1103,10 @@ export class NeonPaymentStore implements PaymentStore {
     failureReason?: string | null;
   }): Promise<SmmOrder | null> {
     const now = new Date();
+    const prevRes = await this.pool.query(`SELECT status FROM smm_orders WHERE order_id = $1 LIMIT 1`, [
+      input.orderId,
+    ]);
+    const prevStatus = prevRes.rows[0]?.status ? String(prevRes.rows[0].status) : null;
     const res = await this.pool.query(
       `UPDATE smm_orders
        SET dispatch_status = $2,
@@ -1005,13 +1132,19 @@ export class NeonPaymentStore implements PaymentStore {
         now,
       ]
     );
-    return res.rows[0] ? mapOrderRow(res.rows[0]) : null;
+    if (!res.rows[0]) return null;
+    const mapped = mapOrderRow(res.rows[0]);
+    if (input.dispatchStatus === 'dispatched' && prevStatus === 'Pending' && mapped.status === 'In Progress') {
+      await this.pool.query(
+        `INSERT INTO order_status_history (order_id, previous_status, next_status, source, note, created_at)
+         VALUES ($1, 'Pending', 'In Progress', 'provider_dispatch', 'Order dispatched to upstream provider.', $2)`,
+        [mapped.id, now]
+      );
+    }
+    return mapped;
   }
 
-  async refundFailedDispatchAtomic(
-    orderId: number,
-    reason: string
-  ): Promise<{ order: SmmOrder; refundedPaise: number } | null> {
+  async markOrderDispatchFailedAtomic(orderId: number, reason: string): Promise<SmmOrder | null> {
     const cleanReason = reason.trim().slice(0, 240) || 'Provider rejected order';
     const client = await this.pool.connect();
     let inTx = false;
@@ -1033,79 +1166,49 @@ export class NeonPaymentStore implements PaymentStore {
       }
 
       const existing = mapOrderRow(orderRes.rows[0]);
-      if (existing.status === 'Cancelled') {
+      if (existing.status === 'Failed' || existing.status === 'Cancelled') {
         await client.query('COMMIT');
         inTx = false;
-        return { order: existing, refundedPaise: 0 };
+        return existing;
       }
 
       const uid = String(orderRes.rows[0].uid);
-      const refundPaise = parseBigIntPaise(orderRes.rows[0].charge_paise);
       const now = new Date();
-
-      await client.query(
-        `SELECT balance_paise FROM wallet_accounts WHERE uid = $1 FOR UPDATE`,
-        [uid]
-      );
 
       const updOrder = await client.query(
         `UPDATE smm_orders
-         SET status = 'Cancelled',
+         SET status = 'Failed',
              dispatch_status = 'dispatch_failed',
              cancel_allowed = FALSE,
-             remains = 0,
-             provider_cost_paise = 0,
-             profit_paise = 0,
              failure_reason = $2,
              last_synced_at = $3,
              updated_at = $3
-         WHERE order_id = $1 AND status <> 'Cancelled'
+         WHERE order_id = $1
          RETURNING ${ORDER_SELECT_COLUMNS}`,
         [orderId, cleanReason, now]
       );
-      if (!updOrder.rows[0]) {
-        await client.query('ROLLBACK');
-        inTx = false;
-        return { order: existing, refundedPaise: 0 };
-      }
 
-      const updAcct = await client.query(
-        `UPDATE wallet_accounts
-         SET balance_paise = balance_paise + $2,
-             spent_paise = GREATEST(0, spent_paise - $2),
-             updated_at = $3
-         WHERE uid = $1
-         RETURNING balance_paise`,
-        [uid, refundPaise, now]
-      );
-      const nextBalancePaise = parseBigIntPaise(updAcct.rows[0]?.balance_paise);
-
-      const txId = `PFR_${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
       await client.query(
-        `INSERT INTO wallet_transactions (
-          tx_id, uid, tx_type, delta_paise, balance_after_paise, reference_id, description, created_at
-        ) VALUES ($1, $2, 'provider_failure_refund', $3, $4, $5, $6, $7)`,
+        `INSERT INTO order_status_history (order_id, previous_status, next_status, source, note, created_at)
+         VALUES ($1, $2, 'Failed', 'provider_dispatch', $3, $4)`,
         [
-          txId,
-          uid,
-          refundPaise,
-          nextBalancePaise,
-          String(orderId),
-          `Auto-refund for failed dispatch #${orderId}: ${cleanReason}`.slice(0, 200),
+          orderId,
+          existing.status,
+          'Dispatch failed (no automatic refund). Admin review required via Support Ticket.',
           now,
         ]
       );
 
-      const msg = `Order #${orderId} could not be fulfilled (${cleanReason}). ₹${(refundPaise / 100).toFixed(2)} was refunded to your wallet.`;
+      const msg = `Order #${orderId} could not be processed upstream. No automatic refund is issued — please open a Support Ticket for review.`;
       await client.query(
         `INSERT INTO order_notifications (uid, order_id, kind, message, is_read, created_at)
-         VALUES ($1, $2, 'dispatch_failed_refunded', $3, FALSE, $4)`,
+         VALUES ($1, $2, 'order_failed', $3, FALSE, $4)`,
         [uid, orderId, msg.slice(0, 500), now]
       );
 
       await client.query('COMMIT');
       inTx = false;
-      return { order: mapOrderRow(updOrder.rows[0]), refundedPaise: refundPaise };
+      return mapOrderRow(updOrder.rows[0]);
     } catch (err) {
       if (inTx) {
         try {
@@ -1123,10 +1226,15 @@ export class NeonPaymentStore implements PaymentStore {
   async syncOrderStatusFromProviderAtomic(input: {
     orderId: number;
     status: OrderStatus;
+    rawStatus?: string | null;
     startCount: number;
     remains: number;
     providerChargePaise: number | null;
-  }): Promise<{ order: SmmOrder; refundedPaise: number } | null> {
+    providerCurrency?: ProviderCurrency;
+    exchangeRateToInr?: number;
+    providerCostRaw?: number | null;
+    source?: 'provider_sync' | 'cron_sync';
+  }): Promise<{ order: SmmOrder; statusChanged: boolean } | null> {
     const client = await this.pool.connect();
     let inTx = false;
     try {
@@ -1149,150 +1257,121 @@ export class NeonPaymentStore implements PaymentStore {
       const row = orderRes.rows[0];
       const existing = mapOrderRow(row);
       const now = new Date();
+      const source = input.source ?? 'provider_sync';
 
-      if (existing.status === 'Cancelled') {
+      if (existing.status === 'Cancelled' || existing.status === 'Failed') {
         const synced = await client.query(
           `UPDATE smm_orders SET last_synced_at = $2, updated_at = $2 WHERE order_id = $1 RETURNING ${ORDER_SELECT_COLUMNS}`,
           [input.orderId, now]
         );
         await client.query('COMMIT');
         inTx = false;
-        return { order: mapOrderRow(synced.rows[0] ?? row), refundedPaise: 0 };
+        return { order: mapOrderRow(synced.rows[0] ?? row), statusChanged: false };
       }
 
       const uid = String(row.uid);
       const chargePaise = parseBigIntPaise(row.charge_paise);
       const existingCostPaise = row.provider_cost_paise != null ? parseBigIntPaise(row.provider_cost_paise) : 0;
       const clampedRemains = Math.max(0, Math.min(existing.quantity, Math.floor(input.remains)));
-      let refundedPaise = 0;
+      const nextRemains = input.status === 'Completed' ? 0 : clampedRemains;
+      const completedQuantity = Math.max(0, existing.quantity - nextRemains);
+      const nextCostPaise = input.providerChargePaise !== null ? input.providerChargePaise : existingCostPaise;
+      const nextProfitPaise = chargePaise - nextCostPaise;
+      const statusChanged = input.status !== existing.status;
 
-      if (input.status === 'Cancelled') {
-        refundedPaise = chargePaise;
-        await client.query(`SELECT balance_paise FROM wallet_accounts WHERE uid = $1 FOR UPDATE`, [uid]);
-        const updAcct = await client.query(
-          `UPDATE wallet_accounts
-           SET balance_paise = balance_paise + $2,
-               spent_paise = GREATEST(0, spent_paise - $2),
-               updated_at = $3
-           WHERE uid = $1
-           RETURNING balance_paise`,
-          [uid, refundedPaise, now]
-        );
-        const nextBalance = parseBigIntPaise(updAcct.rows[0]?.balance_paise);
-        const txId = `PSR_${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
+      if (statusChanged) {
+        const note =
+          input.status === 'Partial'
+            ? `Provider reported Partial (${completedQuantity.toLocaleString()} delivered, ${clampedRemains.toLocaleString()} remaining). No automatic refund.`
+            : input.status === 'Cancelled' || input.status === 'Failed'
+              ? `Provider reported ${input.status}. No automatic refund — review via Support Ticket.`
+              : `Status updated from ${existing.status} to ${input.status}.`;
         await client.query(
-          `INSERT INTO wallet_transactions (
-            tx_id, uid, tx_type, delta_paise, balance_after_paise, reference_id, description, created_at
-          ) VALUES ($1, $2, 'provider_failure_refund', $3, $4, $5, $6, $7)`,
-          [txId, uid, refundedPaise, nextBalance, String(input.orderId), `Upstream cancelled order #${input.orderId}`, now]
+          `INSERT INTO order_status_history (order_id, previous_status, next_status, source, note, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [input.orderId, existing.status, input.status, source, note.slice(0, 300), now]
         );
-        await client.query(
-          `INSERT INTO order_notifications (uid, order_id, kind, message, is_read, created_at)
-           VALUES ($1, $2, 'dispatch_failed_refunded', $3, FALSE, $4)`,
-          [
-            uid,
-            input.orderId,
-            `Order #${input.orderId} was cancelled upstream. ₹${(refundedPaise / 100).toFixed(2)} has been refunded to your wallet.`,
-            now,
-          ]
-        );
-        const updOrder = await client.query(
-          `UPDATE smm_orders
-           SET status = 'Cancelled', dispatch_status = 'synced', remains = 0, cancel_allowed = FALSE,
-               provider_cost_paise = 0, profit_paise = 0, last_synced_at = $2, updated_at = $2
-           WHERE order_id = $1
-           RETURNING ${ORDER_SELECT_COLUMNS}`,
-          [input.orderId, now]
-        );
-        await client.query('COMMIT');
-        inTx = false;
-        return { order: mapOrderRow(updOrder.rows[0]), refundedPaise };
-      }
 
-      if (input.status === 'Partial' && existing.status !== 'Partial' && clampedRemains > 0) {
-        refundedPaise = Math.min(chargePaise, Math.round((chargePaise * clampedRemains) / existing.quantity));
-        const nextCostPaise = input.providerChargePaise !== null ? input.providerChargePaise : existingCostPaise;
-        const netCharge = chargePaise - refundedPaise;
-        const nextProfitPaise = netCharge - nextCostPaise;
-
-        if (refundedPaise > 0) {
-          await client.query(`SELECT balance_paise FROM wallet_accounts WHERE uid = $1 FOR UPDATE`, [uid]);
-          const updAcct = await client.query(
-            `UPDATE wallet_accounts
-             SET balance_paise = balance_paise + $2,
-                 spent_paise = GREATEST(0, spent_paise - $2),
-                 updated_at = $3
-             WHERE uid = $1
-             RETURNING balance_paise`,
-            [uid, refundedPaise, now]
-          );
-          const nextBalance = parseBigIntPaise(updAcct.rows[0]?.balance_paise);
-          const txId = `PRT_${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
-          await client.query(
-            `INSERT INTO wallet_transactions (
-              tx_id, uid, tx_type, delta_paise, balance_after_paise, reference_id, description, created_at
-            ) VALUES ($1, $2, 'order_refund', $3, $4, $5, $6, $7)`,
-            [
-              txId,
-              uid,
-              refundedPaise,
-              nextBalance,
-              String(input.orderId),
-              `Partial refund for order #${input.orderId} (${clampedRemains} remaining)`,
-              now,
-            ]
-          );
+        if (input.status === 'Completed') {
           await client.query(
             `INSERT INTO order_notifications (uid, order_id, kind, message, is_read, created_at)
-             VALUES ($1, $2, 'partial_refunded', $3, FALSE, $4)`,
+             VALUES ($1, $2, 'order_completed', $3, FALSE, $4)`,
+            [uid, input.orderId, `Order #${input.orderId} (${existing.serviceName}) completed successfully.`, now]
+          );
+        } else if (input.status === 'Partial') {
+          await client.query(
+            `INSERT INTO order_notifications (uid, order_id, kind, message, is_read, created_at)
+             VALUES ($1, $2, 'order_partial', $3, FALSE, $4)`,
             [
               uid,
               input.orderId,
-              `Order #${input.orderId} finished partially (${clampedRemains} remaining). ₹${(refundedPaise / 100).toFixed(2)} was refunded to your wallet.`,
+              `Order #${input.orderId} finished partially (${clampedRemains.toLocaleString()} remaining). No automatic refund — open a Support Ticket if you need review.`,
+              now,
+            ]
+          );
+        } else if (input.status === 'Failed') {
+          await client.query(
+            `INSERT INTO order_notifications (uid, order_id, kind, message, is_read, created_at)
+             VALUES ($1, $2, 'order_failed', $3, FALSE, $4)`,
+            [
+              uid,
+              input.orderId,
+              `Order #${input.orderId} was marked Failed upstream. No automatic refund — open a Support Ticket for review.`,
+              now,
+            ]
+          );
+        } else if (input.status === 'Cancelled') {
+          await client.query(
+            `INSERT INTO order_notifications (uid, order_id, kind, message, is_read, created_at)
+             VALUES ($1, $2, 'order_cancelled', $3, FALSE, $4)`,
+            [
+              uid,
+              input.orderId,
+              `Order #${input.orderId} was marked Cancelled upstream. No automatic refund — open a Support Ticket for review.`,
               now,
             ]
           );
         }
-
-        const updOrder = await client.query(
-          `UPDATE smm_orders
-           SET status = 'Partial', dispatch_status = 'synced', start_count = $2, remains = $3,
-               cancel_allowed = FALSE, provider_cost_paise = $4, profit_paise = $5,
-               last_synced_at = $6, updated_at = $6
-           WHERE order_id = $1
-           RETURNING ${ORDER_SELECT_COLUMNS}`,
-          [input.orderId, input.startCount, clampedRemains, nextCostPaise, nextProfitPaise, now]
-        );
-        await client.query('COMMIT');
-        inTx = false;
-        return { order: mapOrderRow(updOrder.rows[0]), refundedPaise };
-      }
-
-      const nextRemains = input.status === 'Completed' ? 0 : clampedRemains;
-      const nextCancelAllowed = input.status === 'Completed' ? false : existing.cancelAllowed;
-      const nextCostPaise = input.providerChargePaise !== null ? input.providerChargePaise : existingCostPaise;
-      const nextProfitPaise = chargePaise - nextCostPaise;
-
-      if (input.status === 'Completed' && existing.status !== 'Completed') {
-        await client.query(
-          `INSERT INTO order_notifications (uid, order_id, kind, message, is_read, created_at)
-           VALUES ($1, $2, 'order_completed', $3, FALSE, $4)`,
-          [uid, input.orderId, `Order #${input.orderId} (${existing.serviceName}) completed successfully.`, now]
-        );
       }
 
       const updOrder = await client.query(
         `UPDATE smm_orders
-         SET status = $2, dispatch_status = 'synced', start_count = $3, remains = $4,
-             cancel_allowed = $5, provider_cost_paise = $6, profit_paise = $7,
-             last_synced_at = $8, updated_at = $8
+         SET status = $2,
+             dispatch_status = 'synced',
+             start_count = $3,
+             remains = $4,
+             completed_quantity = $5,
+             cancel_allowed = FALSE,
+             provider_cost_paise = $6,
+             profit_paise = $7,
+             provider_currency = COALESCE($8, provider_currency),
+             exchange_rate_to_inr = COALESCE($9, exchange_rate_to_inr),
+             provider_cost_raw = COALESCE($10, provider_cost_raw),
+             provider_raw_status = COALESCE($11, provider_raw_status),
+             last_sync_error = NULL,
+             sync_attempts = COALESCE(sync_attempts, 0) + 1,
+             last_synced_at = $12,
+             updated_at = $12
          WHERE order_id = $1
          RETURNING ${ORDER_SELECT_COLUMNS}`,
-        [input.orderId, input.status, input.startCount, nextRemains, nextCancelAllowed, nextCostPaise, nextProfitPaise, now]
+        [
+          input.orderId,
+          input.status,
+          input.startCount,
+          nextRemains,
+          completedQuantity,
+          nextCostPaise,
+          nextProfitPaise,
+          input.providerCurrency ?? null,
+          input.exchangeRateToInr ?? null,
+          input.providerCostRaw ?? null,
+          input.rawStatus ?? null,
+          now,
+        ]
       );
       await client.query('COMMIT');
       inTx = false;
-      return { order: mapOrderRow(updOrder.rows[0]), refundedPaise: 0 };
+      return { order: mapOrderRow(updOrder.rows[0]), statusChanged };
     } catch (err) {
       if (inTx) {
         try {
@@ -1305,6 +1384,17 @@ export class NeonPaymentStore implements PaymentStore {
     } finally {
       client.release();
     }
+  }
+
+  async recordOrderSyncError(orderId: number, errorMessage: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE smm_orders
+       SET last_sync_error = $2,
+           sync_attempts = COALESCE(sync_attempts, 0) + 1,
+           updated_at = NOW()
+       WHERE order_id = $1`,
+      [orderId, errorMessage.trim().slice(0, 240)]
+    );
   }
 
   async listNotifications(uid: string): Promise<OrderNotification[]> {
@@ -1348,20 +1438,22 @@ export class NeonPaymentStore implements PaymentStore {
       const customerRatePaise = Math.round(svc.ratePer1kInr * 100);
       await this.pool.query(
         `INSERT INTO service_catalog (
-          service_id, provider_service_id, platform, category, name,
+          service_id, provider_service_id, provider_name, provider_currency, platform, category, name,
           service_type, service_kind, provider_rate_per_1k_paise, customer_rate_per_1k_paise, markup_percent,
           min_qty, max_qty, avg_time, start_time, speed,
           refill_allowed, refill_label, cancel_allowed, drop_rate, description, is_active, updated_at
         ) VALUES (
-          $1, $2, $3, $4, $5,
-          $6, $7, $8, $9, $10,
-          $11, $12, $13, $14, $15,
-          $16, $17, $18, $19, $20, $21, NOW()
+          $1, $2, $3, $4, $5, $6, $7,
+          $8, $9, $10, $11, $12,
+          $13, $14, $15, $16, $17,
+          $18, $19, $20, $21, $22, $23, NOW()
         )
         ON CONFLICT (service_id) DO NOTHING`,
         [
           svc.id,
           svc.providerServiceId ?? null,
+          svc.providerName ?? 'luvsmm',
+          svc.providerCurrency ?? 'USD',
           svc.platform,
           svc.category,
           svc.name,
@@ -1413,18 +1505,20 @@ export class NeonPaymentStore implements PaymentStore {
     const customerRatePaise = Math.max(0, Math.round(input.ratePer1kInr * 100));
     const res = await this.pool.query(
       `INSERT INTO service_catalog (
-        service_id, provider_service_id, platform, category, name,
+        service_id, provider_service_id, provider_name, provider_currency, platform, category, name,
         service_type, service_kind, provider_rate_per_1k_paise, customer_rate_per_1k_paise, markup_percent,
         min_qty, max_qty, avg_time, start_time, speed,
         refill_allowed, refill_label, cancel_allowed, drop_rate, description, is_active, updated_at
       ) VALUES (
-        $1, $2, $3, $4, $5,
-        $6, $7, $8, $9, $10,
-        $11, $12, $13, $14, $15,
-        $16, $17, $18, $19, $20, $21, NOW()
+        $1, $2, $3, $4, $5, $6, $7,
+        $8, $9, $10, $11, $12,
+        $13, $14, $15, $16, $17,
+        $18, $19, $20, $21, $22, $23, NOW()
       )
       ON CONFLICT (service_id) DO UPDATE SET
         provider_service_id = EXCLUDED.provider_service_id,
+        provider_name = EXCLUDED.provider_name,
+        provider_currency = EXCLUDED.provider_currency,
         platform = EXCLUDED.platform,
         category = EXCLUDED.category,
         name = EXCLUDED.name,
@@ -1449,6 +1543,8 @@ export class NeonPaymentStore implements PaymentStore {
       [
         input.serviceId,
         input.providerServiceId,
+        input.providerName ?? 'luvsmm',
+        input.providerCurrency ?? 'USD',
         input.platform,
         input.category,
         input.name,
@@ -1482,7 +1578,7 @@ export class NeonPaymentStore implements PaymentStore {
        LIMIT 100`,
       [uid]
     );
-    return res.rows.map(mapTicketRow);
+    return res.rows.map((row) => mapTicketRow(row, false));
   }
 
   async createTicket(
@@ -1752,43 +1848,86 @@ export class NeonPaymentStore implements PaymentStore {
   }
 
   async getAdminOverviewStats(): Promise<AdminOverviewStats> {
-    const [acctRes, depRes, ordRes, tktRes, inqRes] = await Promise.all([
+    const [acctRes, depRes, ordRes, adjRes, expRes, tktRes, inqRes] = await Promise.all([
       this.pool.query(
-        `SELECT COUNT(*)::int AS total_users, COALESCE(SUM(balance_paise), 0)::bigint AS liability_paise
+        `SELECT COUNT(*)::int AS total_users,
+                COALESCE(SUM(balance_paise), 0)::bigint AS liability_paise,
+                COALESCE(SUM(spent_paise), 0)::bigint AS spending_paise
          FROM wallet_accounts`
       ),
       this.pool.query(
-        `SELECT COALESCE(SUM(verified_amount_paise), 0)::bigint AS deposits_paise
+        `SELECT COALESCE(SUM(verified_amount_paise), 0)::bigint AS deposits_paise,
+                COALESCE(SUM(bonus_paise), 0)::bigint AS bonuses_paise
          FROM wallet_ledger`
       ),
       this.pool.query(
         `SELECT
            COUNT(*)::int AS total_orders,
            COUNT(*) FILTER (WHERE status IN ('Pending', 'In Progress', 'Processing'))::int AS pending_orders,
-           COALESCE(SUM(CASE WHEN status <> 'Cancelled' THEN charge_paise ELSE 0 END), 0)::bigint AS revenue_paise,
-           COALESCE(SUM(CASE WHEN status <> 'Cancelled' THEN provider_cost_paise ELSE 0 END), 0)::bigint AS cost_paise,
-           COALESCE(SUM(CASE WHEN status <> 'Cancelled' THEN profit_paise ELSE 0 END), 0)::bigint AS profit_paise
+           COUNT(*) FILTER (WHERE status = 'Failed')::int AS failed_orders,
+           COALESCE(SUM(charge_paise), 0)::bigint AS revenue_paise,
+           COALESCE(SUM(provider_cost_paise), 0)::bigint AS cost_paise
          FROM smm_orders`
       ),
-      this.pool.query(`SELECT COUNT(*)::int AS open_tickets FROM support_tickets WHERE status = 'Open'`),
+      this.pool.query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN delta_paise > 0 THEN delta_paise ELSE 0 END), 0)::bigint AS credits_paise,
+           COALESCE(SUM(CASE WHEN delta_paise < 0 THEN ABS(delta_paise) ELSE 0 END), 0)::bigint AS debits_paise
+         FROM manual_adjustments`
+      ),
+      this.pool.query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN category = 'gateway_fee' THEN amount_paise ELSE 0 END), 0)::bigint AS gateway_fees_paise,
+           COALESCE(SUM(CASE WHEN category = 'provider_topup' THEN amount_paise ELSE 0 END), 0)::bigint AS provider_topups_paise,
+           COALESCE(SUM(CASE WHEN category NOT IN ('gateway_fee', 'provider_topup') THEN amount_paise ELSE 0 END), 0)::bigint AS other_expenses_paise
+         FROM business_expenses`
+      ),
+      this.pool.query(
+        `SELECT COUNT(*)::int AS open_tickets FROM support_tickets WHERE status IN ('Open', 'Under Review')`
+      ),
       this.pool.query(`SELECT COUNT(*)::int AS new_inquiries FROM contact_inquiries WHERE status = 'New'`),
     ]);
 
     const a = acctRes.rows[0] ?? {};
     const d = depRes.rows[0] ?? {};
     const o = ordRes.rows[0] ?? {};
+    const adj = adjRes.rows[0] ?? {};
+    const exp = expRes.rows[0] ?? {};
     const t = tktRes.rows[0] ?? {};
     const iq = inqRes.rows[0] ?? {};
+
+    const revenuePaise = parseBigIntPaise(o.revenue_paise);
+    const costPaise = parseBigIntPaise(o.cost_paise);
+    const grossMarginPaise = revenuePaise - costPaise;
+    const bonusesPaise = parseBigIntPaise(d.bonuses_paise);
+    const manualCreditsPaise = parseBigIntPaise(adj.credits_paise);
+    const manualDebitsPaise = parseBigIntPaise(adj.debits_paise);
+    const manualNetPaise = manualCreditsPaise - manualDebitsPaise;
+    const gatewayFeesPaise = parseBigIntPaise(exp.gateway_fees_paise);
+    const providerTopupsPaise = parseBigIntPaise(exp.provider_topups_paise);
+    const otherExpensesPaise = parseBigIntPaise(exp.other_expenses_paise);
+    const netProfitPaise =
+      grossMarginPaise - bonusesPaise - gatewayFeesPaise - otherExpensesPaise - manualNetPaise;
 
     return {
       totalUsers: Number(a.total_users ?? 0),
       totalWalletLiabilityInr: parseBigIntPaise(a.liability_paise) / 100,
       totalDepositsInr: parseBigIntPaise(d.deposits_paise) / 100,
+      totalOrderSpendingInr: parseBigIntPaise(a.spending_paise) / 100,
       totalOrders: Number(o.total_orders ?? 0),
       pendingOrders: Number(o.pending_orders ?? 0),
-      totalRevenueInr: parseBigIntPaise(o.revenue_paise) / 100,
-      totalProviderCostInr: parseBigIntPaise(o.cost_paise) / 100,
-      netProfitInr: parseSignedBigIntPaise(o.profit_paise) / 100,
+      failedOrders: Number(o.failed_orders ?? 0),
+      totalRevenueInr: revenuePaise / 100,
+      totalProviderCostInr: costPaise / 100,
+      grossMarginInr: grossMarginPaise / 100,
+      promoBonusesInr: bonusesPaise / 100,
+      manualAdjustmentCreditsInr: manualCreditsPaise / 100,
+      manualAdjustmentDebitsInr: manualDebitsPaise / 100,
+      manualAdjustmentsNetInr: manualNetPaise / 100,
+      gatewayFeesInr: gatewayFeesPaise / 100,
+      providerTopupsInr: providerTopupsPaise / 100,
+      otherExpensesInr: otherExpensesPaise / 100,
+      netProfitInr: netProfitPaise / 100,
       openTickets: Number(t.open_tickets ?? 0),
       newInquiries: Number(iq.new_inquiries ?? 0),
     };
@@ -1824,25 +1963,13 @@ export class NeonPaymentStore implements PaymentStore {
     providerOrderId?: string | null;
     providerCostPaise?: number;
     failureReason?: string | null;
-    refundFull?: boolean;
     actorEmail: string;
-  }): Promise<{ order: SmmOrder; refundedPaise: number } | null> {
-    if (input.refundFull) {
-      const refunded = await this.refundFailedDispatchAtomic(
-        input.orderId,
-        input.failureReason || `Refunded by admin (${input.actorEmail})`
-      );
-      if (refunded) {
-        await this.logAdminAction({
-          actorEmail: input.actorEmail,
-          action: 'order_manual_refund',
-          targetType: 'smm_order',
-          targetId: String(input.orderId),
-          details: { refundedPaise: refunded.refundedPaise, reason: input.failureReason ?? null },
-        });
-      }
-      return refunded;
-    }
+  }): Promise<{ order: SmmOrder } | null> {
+    const prevRes = await this.pool.query(`SELECT status FROM smm_orders WHERE order_id = $1 LIMIT 1`, [
+      input.orderId,
+    ]);
+    if (!prevRes.rows[0]) return null;
+    const prevStatus = String(prevRes.rows[0].status);
 
     const now = new Date();
     const res = await this.pool.query(
@@ -1854,7 +1981,8 @@ export class NeonPaymentStore implements PaymentStore {
            profit_paise = charge_paise - COALESCE($6, provider_cost_paise),
            failure_reason = CASE WHEN $7::boolean THEN $8 ELSE failure_reason END,
            remains = CASE WHEN $2 = 'Completed' THEN 0 ELSE remains END,
-           cancel_allowed = CASE WHEN $2 = 'Completed' THEN FALSE ELSE cancel_allowed END,
+           completed_quantity = CASE WHEN $2 = 'Completed' THEN quantity ELSE completed_quantity END,
+           cancel_allowed = FALSE,
            last_synced_at = $9,
            updated_at = $9
        WHERE order_id = $1
@@ -1873,14 +2001,21 @@ export class NeonPaymentStore implements PaymentStore {
     );
     if (!res.rows[0]) return null;
     const mapped = mapOrderRow(res.rows[0]);
+    if (mapped.status !== prevStatus) {
+      await this.pool.query(
+        `INSERT INTO order_status_history (order_id, previous_status, next_status, source, note, created_at)
+         VALUES ($1, $2, $3, 'admin_update', $4, $5)`,
+        [input.orderId, prevStatus, mapped.status, `Updated by ${input.actorEmail}.`.slice(0, 300), now]
+      );
+    }
     await this.logAdminAction({
       actorEmail: input.actorEmail,
       action: 'order_admin_update',
       targetType: 'smm_order',
       targetId: String(input.orderId),
-      details: { status: mapped.status, dispatchStatus: mapped.dispatchStatus },
+      details: { previousStatus: prevStatus, status: mapped.status, dispatchStatus: mapped.dispatchStatus },
     });
-    return { order: mapped, refundedPaise: 0 };
+    return { order: mapped };
   }
 
   async listAllCustomersForAdmin(limit = 200): Promise<AdminCustomerSummary[]> {
@@ -1893,11 +2028,14 @@ export class NeonPaymentStore implements PaymentStore {
          wa.total_orders,
          wa.created_at,
          wa.updated_at,
-         (
-           SELECT ps.email FROM payment_sessions ps
-           WHERE ps.uid = wa.uid AND ps.email IS NOT NULL
-           ORDER BY ps.created_at DESC
-           LIMIT 1
+         COALESCE(
+           wa.email,
+           (
+             SELECT ps.email FROM payment_sessions ps
+             WHERE ps.uid = wa.uid AND ps.email IS NOT NULL
+             ORDER BY ps.created_at DESC
+             LIMIT 1
+           )
          ) AS email,
          (
            SELECT COUNT(*)::int FROM wallet_ledger wl WHERE wl.uid = wa.uid
@@ -1919,17 +2057,61 @@ export class NeonPaymentStore implements PaymentStore {
     }));
   }
 
-  async adjustCustomerWalletAtomic(input: {
+  async applyManualAdjustmentAtomic(input: {
     uid: string;
     deltaPaise: number;
     reason: string;
     actorEmail: string;
-  }): Promise<{ ok: boolean; balancePaise: number; error?: string }> {
+    idempotencyKey: string;
+    orderId?: number | null;
+    ticketId?: number | null;
+  }): Promise<{
+    ok: boolean;
+    duplicate?: boolean;
+    balancePaise: number;
+    adjustment?: ManualAdjustmentRecord;
+    error?: string;
+  }> {
+    const cleanKey = input.idempotencyKey.trim();
+    if (!cleanKey || cleanKey.length < 8 || cleanKey.length > 128) {
+      return { ok: false, balancePaise: 0, error: 'Valid idempotencyKey (8–128 chars) is required.' };
+    }
+    const cleanReason = input.reason.trim().slice(0, 200);
+    if (cleanReason.length < 3) {
+      return { ok: false, balancePaise: 0, error: 'Provide an adjustment reason (min 3 characters).' };
+    }
+
     const client = await this.pool.connect();
     let inTx = false;
     try {
       await client.query('BEGIN');
       inTx = true;
+
+      const existingAdj = await client.query(
+        `SELECT adjustment_id, idempotency_key, uid, order_id, ticket_id,
+                delta_paise, reason, actor_email, tx_id, created_at
+         FROM manual_adjustments
+         WHERE idempotency_key = $1
+         LIMIT 1`,
+        [cleanKey]
+      );
+      if (existingAdj.rows[0]) {
+        const mapped = mapManualAdjustmentRow(existingAdj.rows[0]);
+        const acctCheck = await client.query(
+          `SELECT balance_paise FROM wallet_accounts WHERE uid = $1 LIMIT 1`,
+          [mapped.uid]
+        );
+        const curBal = acctCheck.rows[0] ? parseBigIntPaise(acctCheck.rows[0].balance_paise) : 0;
+        await client.query('COMMIT');
+        inTx = false;
+        return {
+          ok: false,
+          duplicate: true,
+          balancePaise: curBal,
+          adjustment: mapped,
+          error: 'Duplicate manual adjustment blocked (idempotency key already applied).',
+        };
+      }
 
       await client.query(
         `INSERT INTO wallet_accounts (uid, currency, balance_paise)
@@ -1959,39 +2141,85 @@ export class NeonPaymentStore implements PaymentStore {
       );
       const finalBal = parseBigIntPaise(updAcct.rows[0]?.balance_paise);
 
-      const txType = input.deltaPaise >= 0 ? 'admin_credit' : 'admin_debit';
+      const txType = input.deltaPaise >= 0 ? 'manual_adjustment_credit' : 'manual_adjustment_debit';
+      const adjustmentId = `ADJ_${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
       const txId = `ADM_${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
+
       await client.query(
         `INSERT INTO wallet_transactions (
-          tx_id, uid, tx_type, delta_paise, balance_after_paise, reference_id, description, created_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          tx_id, uid, tx_type, delta_paise, balance_after_paise, reference_id, description, idempotency_key, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
         [
           txId,
           input.uid,
           txType,
           input.deltaPaise,
           finalBal,
-          input.actorEmail,
-          `Admin adjustment by ${input.actorEmail}: ${input.reason}`.slice(0, 200),
+          adjustmentId,
+          `Manual adjustment by ${input.actorEmail}: ${cleanReason}`.slice(0, 200),
+          cleanKey,
           now,
         ]
       );
 
+      const adjInsert = await client.query(
+        `INSERT INTO manual_adjustments (
+          adjustment_id, idempotency_key, uid, order_id, ticket_id,
+          delta_paise, reason, actor_email, tx_id, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        RETURNING adjustment_id, idempotency_key, uid, order_id, ticket_id,
+                  delta_paise, reason, actor_email, tx_id, created_at`,
+        [
+          adjustmentId,
+          cleanKey,
+          input.uid,
+          input.orderId ?? null,
+          input.ticketId ?? null,
+          input.deltaPaise,
+          cleanReason,
+          input.actorEmail,
+          txId,
+          now,
+        ]
+      );
+
+      const msg =
+        input.deltaPaise >= 0
+          ? `A manual wallet credit of ₹${(input.deltaPaise / 100).toFixed(2)} was applied (Ref: ${adjustmentId}). Reason: ${cleanReason}`
+          : `A manual wallet debit of ₹${(Math.abs(input.deltaPaise) / 100).toFixed(2)} was applied (Ref: ${adjustmentId}). Reason: ${cleanReason}`;
+      await client.query(
+        `INSERT INTO order_notifications (uid, order_id, kind, message, is_read, created_at)
+         VALUES ($1, $2, 'manual_adjustment', $3, FALSE, $4)`,
+        [input.uid, input.orderId ?? null, msg.slice(0, 500), now]
+      );
+
       await client.query(
         `INSERT INTO admin_audit_logs (actor_email, action, target_type, target_id, details_json, created_at)
-         VALUES ($1, $2, 'wallet_account', $3, $4::jsonb, $5)`,
+         VALUES ($1, $2, 'manual_adjustment', $3, $4::jsonb, $5)`,
         [
           input.actorEmail,
-          input.deltaPaise >= 0 ? 'wallet_admin_credit' : 'wallet_admin_debit',
-          input.uid,
-          JSON.stringify({ deltaPaise: input.deltaPaise, balanceAfterPaise: finalBal, reason: input.reason }),
+          input.deltaPaise >= 0 ? 'manual_adjustment_credit' : 'manual_adjustment_debit',
+          adjustmentId,
+          JSON.stringify({
+            uid: input.uid,
+            orderId: input.orderId ?? null,
+            ticketId: input.ticketId ?? null,
+            deltaPaise: input.deltaPaise,
+            balanceAfterPaise: finalBal,
+            reason: cleanReason,
+            idempotencyKey: cleanKey,
+          }),
           now,
         ]
       );
 
       await client.query('COMMIT');
       inTx = false;
-      return { ok: true, balancePaise: finalBal };
+      return {
+        ok: true,
+        balancePaise: finalBal,
+        adjustment: mapManualAdjustmentRow(adjInsert.rows[0]),
+      };
     } catch (err) {
       if (inTx) {
         try {
@@ -2000,10 +2228,65 @@ export class NeonPaymentStore implements PaymentStore {
           // Ignore rollback failure
         }
       }
+      if (isUniqueViolation(err)) {
+        return {
+          ok: false,
+          duplicate: true,
+          balancePaise: 0,
+          error: 'Duplicate manual adjustment blocked (idempotency key already applied).',
+        };
+      }
       throw err;
     } finally {
       client.release();
     }
+  }
+
+  async listManualAdjustments(limit = 100): Promise<ManualAdjustmentRecord[]> {
+    const safeLimit = Math.max(1, Math.min(300, Math.floor(limit)));
+    const res = await this.pool.query(
+      `SELECT adjustment_id, idempotency_key, uid, order_id, ticket_id,
+              delta_paise, reason, actor_email, tx_id, created_at
+       FROM manual_adjustments
+       ORDER BY created_at DESC
+       LIMIT $1`,
+      [safeLimit]
+    );
+    return res.rows.map(mapManualAdjustmentRow);
+  }
+
+  async recordBusinessExpense(input: {
+    category: BusinessExpenseCategory;
+    amountPaise: number;
+    description: string;
+    referenceId?: string | null;
+    recordedBy: string;
+  }): Promise<BusinessExpenseRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO business_expenses (category, amount_paise, description, reference_id, recorded_by, created_at)
+       VALUES ($1, $2, $3, $4, $5, NOW())
+       RETURNING expense_id, category, amount_paise, description, reference_id, recorded_by, created_at`,
+      [
+        input.category,
+        Math.max(1, Math.round(input.amountPaise)),
+        input.description.trim().slice(0, 240),
+        input.referenceId?.trim().slice(0, 120) || null,
+        input.recordedBy,
+      ]
+    );
+    return mapBusinessExpenseRow(res.rows[0]);
+  }
+
+  async listBusinessExpenses(limit = 100): Promise<BusinessExpenseRecord[]> {
+    const safeLimit = Math.max(1, Math.min(300, Math.floor(limit)));
+    const res = await this.pool.query(
+      `SELECT expense_id, category, amount_paise, description, reference_id, recorded_by, created_at
+       FROM business_expenses
+       ORDER BY created_at DESC
+       LIMIT $1`,
+      [safeLimit]
+    );
+    return res.rows.map(mapBusinessExpenseRow);
   }
 
   async listAllPaymentsForAdmin(
@@ -2060,14 +2343,14 @@ export class NeonPaymentStore implements PaymentStore {
   async listAllTicketsForAdmin(limit = 150): Promise<Array<SupportTicket & { uid: string }>> {
     const safeLimit = Math.max(1, Math.min(300, Math.floor(limit)));
     const res = await this.pool.query(
-      `SELECT ticket_id, uid, subject, category, order_id, status, messages_json, updated_at
+      `SELECT ticket_id, uid, subject, category, order_id, status, messages_json, internal_notes_json, updated_at
        FROM support_tickets
        ORDER BY updated_at DESC
        LIMIT $1`,
       [safeLimit]
     );
     return res.rows.map((r) => ({
-      ...mapTicketRow(r),
+      ...mapTicketRow(r, true),
       uid: String(r.uid),
     }));
   }
@@ -2088,12 +2371,12 @@ export class NeonPaymentStore implements PaymentStore {
            updated_at = $3,
            messages_json = messages_json || $4::jsonb
        WHERE ticket_id = $1
-       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, updated_at`,
+       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, internal_notes_json, updated_at`,
       [input.ticketId, nextStatus, now, JSON.stringify(msgObj)]
     );
     if (!res.rows[0]) return null;
     const uid = String(res.rows[0].uid);
-    const ticket = mapTicketRow(res.rows[0]);
+    const ticket = mapTicketRow(res.rows[0], true);
     await this.pool.query(
       `INSERT INTO order_notifications (uid, order_id, kind, message, is_read, created_at)
        VALUES ($1, NULL, 'ticket_replied', $2, FALSE, $3)`,
@@ -2105,6 +2388,33 @@ export class NeonPaymentStore implements PaymentStore {
       targetType: 'support_ticket',
       targetId: String(input.ticketId),
       details: { status: ticket.status },
+    });
+    return ticket;
+  }
+
+  async adminAddTicketInternalNote(input: {
+    ticketId: number;
+    text: string;
+    actorEmail: string;
+  }): Promise<SupportTicket | null> {
+    const now = new Date();
+    const noteTime = now.toISOString().slice(0, 16).replace('T', ' ');
+    const noteObj = [{ actorEmail: input.actorEmail, text: input.text.trim(), time: noteTime }];
+    const res = await this.pool.query(
+      `UPDATE support_tickets
+       SET internal_notes_json = COALESCE(internal_notes_json, '[]'::jsonb) || $2::jsonb,
+           updated_at = $3
+       WHERE ticket_id = $1
+       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, internal_notes_json, updated_at`,
+      [input.ticketId, JSON.stringify(noteObj), now]
+    );
+    if (!res.rows[0]) return null;
+    const ticket = mapTicketRow(res.rows[0], true);
+    await this.logAdminAction({
+      actorEmail: input.actorEmail,
+      action: 'ticket_internal_note',
+      targetType: 'support_ticket',
+      targetId: String(input.ticketId),
     });
     return ticket;
   }

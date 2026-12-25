@@ -2,12 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateOrderCharge,
+  calculateOrderProgress,
+  calculateResellerEconomics,
   convertCurrency,
   filterAndSortServices,
   formatCurrency,
   generateApiKey,
   normalizePath,
   parseMassOrderLines,
+  toCustomerSafeOrder,
+  toPublicService,
   validateNewOrder,
   validateSignupForm,
 } from './panelLogic';
@@ -622,6 +626,91 @@ test('rateLimitPolicy enforces balanced limits, cooldowns, Retry-After sync, and
   assert.equal(formatCooldownLabel('Regenerate', 18), 'Regenerate (18s)');
 });
 
+test('calculateResellerEconomics matches integer paise Master Prompt formula (10k qty, ₹40 retail, ₹1 wholesale)', () => {
+  const econ = calculateResellerEconomics({
+    quantity: 10000,
+    retailRatePer1kInr: 40,
+    wholesaleRatePer1k: 1,
+    providerCurrency: 'INR',
+  });
+  assert.equal(econ.customerChargePaise, 40000);
+  assert.equal(econ.providerCostPaise, 1000);
+  assert.equal(econ.grossMarginPaise, 39000);
+  assert.equal(econ.customerChargeInr, 400);
+  assert.equal(econ.providerCostInr, 10);
+  assert.equal(econ.grossMarginInr, 390);
+});
 
+test('calculateOrderProgress, toPublicService, and toCustomerSafeOrder enforce safe customer projections', () => {
+  assert.equal(
+    calculateOrderProgress({ quantity: 1000, remains: 1000, status: 'Pending' }).progressPercent,
+    0
+  );
+  assert.equal(
+    calculateOrderProgress({ quantity: 1000, remains: 250, status: 'In Progress' }).progressPercent,
+    75
+  );
+  assert.equal(
+    calculateOrderProgress({ quantity: 1000, remains: 0, status: 'Completed' }).progressPercent,
+    100
+  );
+  assert.equal(
+    calculateOrderProgress({ quantity: 0, remains: 0, status: 'Pending' }).reliable,
+    false
+  );
 
+  const internalSvc: SmmService = {
+    ...MOCK_SERVICES[0],
+    providerName: 'luvsmm',
+    providerCurrency: 'USD',
+    providerServiceId: 1526,
+    providerRatePer1kInr: 10,
+    markupPercent: 321,
+    cancel: true,
+  };
+  const pubSvc = toPublicService(internalSvc) as unknown as Record<string, unknown>;
+  assert.equal(pubSvc.cancel, false);
+  assert.equal('providerName' in pubSvc, false);
+  assert.equal('providerCurrency' in pubSvc, false);
+  assert.equal('providerServiceId' in pubSvc, false);
+  assert.equal('providerRatePer1kInr' in pubSvc, false);
+  assert.equal('markupPercent' in pubSvc, false);
 
+  const safeOrder = toCustomerSafeOrder({
+    id: 100001,
+    uid: 'user_alice',
+    serviceId: 1526,
+    serviceName: 'YouTube AdWords',
+    platform: 'YouTube',
+    link: 'https://youtube.com/watch?v=abc',
+    quantity: 1000,
+    chargeInr: 84,
+    startCount: 10,
+    remains: 200,
+    completedQuantity: 800,
+    status: 'Partial',
+    createdAt: '2026-12-25 10:00',
+    refillRequested: false,
+    refillAllowed: true,
+    cancelAllowed: false,
+    providerName: 'luvsmm',
+    providerCurrency: 'USD',
+    exchangeRateToInr: 84,
+    providerCostRaw: 0.8,
+    providerServiceId: 1526,
+    providerOrderId: 'LUV999',
+    dispatchStatus: 'synced',
+    providerCostInr: 67.2,
+    profitInr: 16.8,
+    failureReason: 'Order issue reported upstream.',
+    lastSyncError: null,
+    syncAttempts: 2,
+  }) as unknown as Record<string, unknown>;
+
+  assert.equal('providerOrderId' in safeOrder, false);
+  assert.equal('providerCostInr' in safeOrder, false);
+  assert.equal('profitInr' in safeOrder, false);
+  assert.equal('providerCostRaw' in safeOrder, false);
+  assert.equal('exchangeRateToInr' in safeOrder, false);
+  assert.equal('dispatchStatus' in safeOrder, false);
+});

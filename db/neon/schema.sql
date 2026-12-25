@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS wallet_accounts (
 ALTER TABLE wallet_accounts
   ADD COLUMN IF NOT EXISTS spent_paise BIGINT NOT NULL DEFAULT 0 CHECK (spent_paise >= 0),
   ADD COLUMN IF NOT EXISTS total_orders INTEGER NOT NULL DEFAULT 0 CHECK (total_orders >= 0),
-  ADD COLUMN IF NOT EXISTS api_key_hash TEXT;
+  ADD COLUMN IF NOT EXISTS api_key_hash TEXT,
+  ADD COLUMN IF NOT EXISTS email TEXT;
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_wallet_accounts_api_key_hash
   ON wallet_accounts (api_key_hash)
@@ -109,7 +110,14 @@ CREATE TABLE IF NOT EXISTS wallet_transactions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Upgrade wallet_transactions check constraint safely on existing installations
+-- Upgrade wallet_transactions check constraint & idempotency column safely on existing installations
+ALTER TABLE wallet_transactions
+  ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_wallet_transactions_idempotency_key
+  ON wallet_transactions (idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
+
 DO $$
 BEGIN
   IF EXISTS (
@@ -120,7 +128,16 @@ BEGIN
   END IF;
   ALTER TABLE wallet_transactions
     ADD CONSTRAINT wallet_transactions_tx_type_check
-    CHECK (tx_type IN ('order_debit', 'order_refund', 'child_panel_debit', 'admin_credit', 'admin_debit', 'provider_failure_refund'));
+    CHECK (tx_type IN (
+      'order_debit',
+      'order_refund',
+      'child_panel_debit',
+      'admin_credit',
+      'admin_debit',
+      'provider_failure_refund',
+      'manual_adjustment_credit',
+      'manual_adjustment_debit'
+    ));
 END $$;
 
 CREATE INDEX IF NOT EXISTS idx_wallet_transactions_uid_created
@@ -148,7 +165,7 @@ CREATE TABLE IF NOT EXISTS smm_orders (
   charge_paise BIGINT NOT NULL CHECK (charge_paise > 0),
   start_count INTEGER NOT NULL DEFAULT 0,
   remains INTEGER NOT NULL CHECK (remains >= 0),
-  status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending', 'In Progress', 'Processing', 'Completed', 'Partial', 'Cancelled')),
+  status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending', 'In Progress', 'Processing', 'Completed', 'Partial', 'Cancelled', 'Failed')),
   drip_runs INTEGER,
   drip_interval_minutes INTEGER,
   refill_requested BOOLEAN NOT NULL DEFAULT FALSE,
@@ -157,10 +174,18 @@ CREATE TABLE IF NOT EXISTS smm_orders (
   provider_name TEXT NOT NULL DEFAULT 'manual',
   provider_service_id INTEGER,
   provider_order_id TEXT,
+  provider_currency TEXT NOT NULL DEFAULT 'INR',
+  exchange_rate_to_inr NUMERIC(12, 4) NOT NULL DEFAULT 1,
+  provider_cost_raw NUMERIC(14, 6) NOT NULL DEFAULT 0,
   dispatch_status TEXT NOT NULL DEFAULT 'pending_dispatch' CHECK (dispatch_status IN ('pending_dispatch', 'dispatched', 'dispatch_failed', 'synced', 'manual')),
   provider_cost_paise BIGINT NOT NULL DEFAULT 0 CHECK (provider_cost_paise >= 0),
   profit_paise BIGINT NOT NULL DEFAULT 0,
   failure_reason TEXT,
+  estimated_completion TEXT,
+  completed_quantity INTEGER NOT NULL DEFAULT 0 CHECK (completed_quantity >= 0),
+  provider_raw_status TEXT,
+  last_sync_error TEXT,
+  sync_attempts INTEGER NOT NULL DEFAULT 0 CHECK (sync_attempts >= 0),
   last_synced_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -171,17 +196,53 @@ ALTER TABLE smm_orders
   ADD COLUMN IF NOT EXISTS provider_name TEXT NOT NULL DEFAULT 'manual',
   ADD COLUMN IF NOT EXISTS provider_service_id INTEGER,
   ADD COLUMN IF NOT EXISTS provider_order_id TEXT,
+  ADD COLUMN IF NOT EXISTS provider_currency TEXT NOT NULL DEFAULT 'INR',
+  ADD COLUMN IF NOT EXISTS exchange_rate_to_inr NUMERIC(12, 4) NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS provider_cost_raw NUMERIC(14, 6) NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS dispatch_status TEXT NOT NULL DEFAULT 'pending_dispatch',
   ADD COLUMN IF NOT EXISTS provider_cost_paise BIGINT NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS profit_paise BIGINT NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS failure_reason TEXT,
+  ADD COLUMN IF NOT EXISTS estimated_completion TEXT,
+  ADD COLUMN IF NOT EXISTS completed_quantity INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS provider_raw_status TEXT,
+  ADD COLUMN IF NOT EXISTS last_sync_error TEXT,
+  ADD COLUMN IF NOT EXISTS sync_attempts INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ;
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'smm_orders_status_check'
+  ) THEN
+    ALTER TABLE smm_orders DROP CONSTRAINT smm_orders_status_check;
+  END IF;
+  ALTER TABLE smm_orders
+    ADD CONSTRAINT smm_orders_status_check
+    CHECK (status IN ('Pending', 'In Progress', 'Processing', 'Completed', 'Partial', 'Cancelled', 'Failed'));
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_smm_orders_uid_created
   ON smm_orders (uid, order_id DESC);
 
 CREATE INDEX IF NOT EXISTS idx_smm_orders_dispatch_status
   ON smm_orders (dispatch_status, status);
+
+CREATE SEQUENCE IF NOT EXISTS order_status_history_id_seq START WITH 1;
+
+CREATE TABLE IF NOT EXISTS order_status_history (
+  history_id BIGINT PRIMARY KEY DEFAULT nextval('order_status_history_id_seq'),
+  order_id BIGINT NOT NULL REFERENCES smm_orders(order_id) ON DELETE CASCADE,
+  previous_status TEXT,
+  next_status TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('customer_order', 'provider_dispatch', 'provider_sync', 'cron_sync', 'admin')),
+  note TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_status_history_order_created
+  ON order_status_history (order_id, created_at ASC);
 
 CREATE TABLE IF NOT EXISTS service_catalog (
   service_id INTEGER PRIMARY KEY CHECK (service_id > 0),
@@ -302,3 +363,42 @@ CREATE TABLE IF NOT EXISTS child_panels (
 
 CREATE INDEX IF NOT EXISTS idx_child_panels_uid_created
   ON child_panels (uid, created_at DESC);
+
+-- Append-only manual wallet adjustments (strictly admin-authorized, idempotent)
+CREATE TABLE IF NOT EXISTS manual_adjustments (
+  adjustment_id TEXT PRIMARY KEY CHECK (char_length(adjustment_id) BETWEEN 6 AND 64),
+  idempotency_key TEXT NOT NULL UNIQUE CHECK (char_length(idempotency_key) BETWEEN 8 AND 128),
+  uid TEXT NOT NULL REFERENCES wallet_accounts(uid) ON DELETE RESTRICT,
+  order_id BIGINT,
+  ticket_id BIGINT,
+  delta_paise BIGINT NOT NULL CHECK (delta_paise <> 0),
+  reason TEXT NOT NULL CHECK (char_length(reason) BETWEEN 3 AND 240),
+  actor_email TEXT NOT NULL,
+  tx_id TEXT NOT NULL UNIQUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_manual_adjustments_uid_created
+  ON manual_adjustments (uid, created_at DESC);
+
+DROP TRIGGER IF EXISTS trg_manual_adjustments_immutable ON manual_adjustments;
+CREATE TRIGGER trg_manual_adjustments_immutable
+  BEFORE UPDATE OR DELETE ON manual_adjustments
+  FOR EACH ROW
+  EXECUTE FUNCTION prevent_wallet_ledger_mutation();
+
+-- Business expenses & gateway fee tracking for accurate Net Profit reporting
+CREATE SEQUENCE IF NOT EXISTS business_expenses_id_seq START WITH 1;
+
+CREATE TABLE IF NOT EXISTS business_expenses (
+  expense_id BIGINT PRIMARY KEY DEFAULT nextval('business_expenses_id_seq'),
+  category TEXT NOT NULL CHECK (category IN ('gateway_fee', 'provider_topup', 'operating_expense', 'other')),
+  amount_paise BIGINT NOT NULL CHECK (amount_paise >= 0),
+  description TEXT NOT NULL CHECK (char_length(description) BETWEEN 3 AND 240),
+  reference_id TEXT,
+  recorded_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_business_expenses_created
+  ON business_expenses (created_at DESC);

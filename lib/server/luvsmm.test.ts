@@ -90,9 +90,13 @@ test('LuvSMM client helpers normalize statuses, compute paise costs, and encode 
   assert.equal(normalizeLuvSmmStatus('Completed'), 'Completed');
   assert.equal(normalizeLuvSmmStatus('Partial'), 'Partial');
   assert.equal(normalizeLuvSmmStatus('Canceled'), 'Cancelled');
+  assert.equal(normalizeLuvSmmStatus('Failed'), 'Failed');
+  assert.equal(normalizeLuvSmmStatus('Rejected'), 'Failed');
+  assert.equal(normalizeLuvSmmStatus('Error'), 'Failed');
 
   assert.equal(computeWholesaleCostPaise(67.2, 10000), 67200);
   assert.equal(convertProviderChargeToPaise('1.00', 'USD'), 8400);
+  assert.equal(convertProviderChargeToPaise('1.00', 'USD', 86), 8600);
   assert.equal(convertProviderChargeToPaise('67.20', 'INR'), 6720);
 
   let capturedUrl = '';
@@ -142,10 +146,11 @@ test('LuvSMM client helpers normalize statuses, compute paise costs, and encode 
     assert.equal(st.items['778899'].status, 'Partial');
     assert.equal(st.items['778899'].remains, 2500);
     assert.equal(st.items['778899'].chargePaise, 4032);
+    assert.equal(st.items['778899'].rawCharge, 40.32);
   }
 });
 
-test('[MOCKED PROVIDER] Order dispatch to LuvSMM records provider_order_id + sync refunds partial leftovers; failed dispatch auto-refunds with notification', async () => {
+test('[MOCKED PROVIDER] Order dispatch records provider_order_id internally, strips internal fields for customers, and issues ZERO auto-refunds on Partial or Failed orders', async () => {
   clearRateLimitsForTests();
   const { pool } = createMockPgPool();
   const store = new NeonPaymentStore(pool);
@@ -163,7 +168,7 @@ test('[MOCKED PROVIDER] Order dispatch to LuvSMM records provider_order_id + syn
   const creatorVerify = async () => ({ uid: 'user_creator', email: 'creator@example.com' });
   const luvsmmCfg = { apiKey: 'luvsmm_unit_key', apiUrl: 'https://luvsmm.com/api/v2' };
 
-  // 1) Successful dispatch for YouTube AdWords #1526 (qty 10,000 => ₹840.00 customer charge, ₹672.00 cost)
+  // 1) Successful dispatch for YouTube AdWords #1526 (qty 10,000 => ₹840.00 customer charge)
   const okFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
     const body = new URLSearchParams(String(init?.body ?? ''));
     if (body.get('action') === 'add') {
@@ -199,17 +204,21 @@ test('[MOCKED PROVIDER] Order dispatch to LuvSMM records provider_order_id + syn
     { store, verifyUser: creatorVerify, fetchImpl: okFetch, luvsmmConfig: luvsmmCfg }
   );
   assert.equal(createRes.statusCode, 200);
-  const placedOrder = createRes.jsonBody.order as {
-    id: number;
-    providerOrderId: string;
-    dispatchStatus: string;
-    status: string;
-  };
-  assert.equal(placedOrder.providerOrderId, '551122');
-  assert.equal(placedOrder.dispatchStatus, 'dispatched');
+  const customerOrder = createRes.jsonBody.order as Record<string, unknown>;
+  const createdOrderId = Number(customerOrder.id);
+  // Customer response MUST NOT expose provider internals
+  assert.equal('providerOrderId' in customerOrder, false);
+  assert.equal('dispatchStatus' in customerOrder, false);
+  assert.equal('providerCostInr' in customerOrder, false);
+  assert.equal('profitInr' in customerOrder, false);
   assert.equal(createRes.jsonBody.balancePaise, 200000 - 84000);
 
-  // Sync customer orders -> 2,500 / 10,000 remains (25%) => ₹210.00 refund (₹1,160 + ₹210 = ₹1,370)
+  // Admin view DOES see providerOrderId
+  const adminOrder = await store.getOrderByIdForAdmin(createdOrderId);
+  assert.equal(adminOrder?.providerOrderId, '551122');
+  assert.equal(adminOrder?.dispatchStatus, 'dispatched');
+
+  // Sync customer orders -> 2,500 / 10,000 remains (Partial), NO auto-refund!
   const syncRes = makeRes();
   await handleOrders(
     makeReq({ method: 'POST', rawBody: JSON.stringify({ action: 'sync' }) }),
@@ -217,13 +226,16 @@ test('[MOCKED PROVIDER] Order dispatch to LuvSMM records provider_order_id + syn
     { store, verifyUser: creatorVerify, fetchImpl: okFetch, luvsmmConfig: luvsmmCfg }
   );
   assert.equal(syncRes.statusCode, 200);
-  assert.equal(syncRes.jsonBody.balanceInr, 1370);
+  assert.equal(syncRes.jsonBody.balanceInr, 1160);
   const notifsAfterSync = await store.listNotifications('user_creator');
-  assert.ok(notifsAfterSync.some((n) => n.kind === 'partial_refunded'));
+  assert.ok(notifsAfterSync.some((n) => n.kind === 'order_partial'));
+  const updatedAdminOrder = await store.getOrderByIdForAdmin(createdOrderId);
+  assert.equal(updatedAdminOrder?.completedQuantity, 7500);
+  assert.equal(updatedAdminOrder?.remains, 2500);
 
-  // 2) Provider rejects order (400 invalid link) -> auto-refund customer & create failure notification
+  // 2) Provider rejects order -> marks Failed, NO auto-refund, sanitized message + order_failed notification
   const rejectFetch = (async () =>
-    new Response(JSON.stringify({ error: 'Invalid link format rejected by upstream' }), { status: 200 })) as typeof fetch;
+    new Response(JSON.stringify({ error: 'LuvSMM API key rejected for invalid link' }), { status: 200 })) as typeof fetch;
 
   const failRes = makeRes();
   await handleOrders(
@@ -240,13 +252,15 @@ test('[MOCKED PROVIDER] Order dispatch to LuvSMM records provider_order_id + syn
     { store, verifyUser: creatorVerify, fetchImpl: rejectFetch, luvsmmConfig: luvsmmCfg }
   );
   assert.equal(failRes.statusCode, 200);
-  assert.equal(failRes.jsonBody.autoRefunded, true);
-  // Balance must be unchanged compared to before the rejected order
-  assert.equal(failRes.jsonBody.balancePaise, 200000 - 84000 + 21000);
-  const failedOrder = failRes.jsonBody.order as { status: string; dispatchStatus: string; failureReason: string };
-  assert.equal(failedOrder.status, 'Cancelled');
-  assert.equal(failedOrder.dispatchStatus, 'dispatch_failed');
-  assert.match(failedOrder.failureReason, /Invalid link format/);
+  assert.equal(failRes.jsonBody.dispatchFailed, true);
+  // Balance IS debited (no auto-refund): 1160 - 840 = 320 INR (32000 paise)
+  assert.equal(failRes.jsonBody.balancePaise, 32000);
+  const failedOrder = failRes.jsonBody.order as Record<string, unknown>;
+  assert.equal(failedOrder.status, 'Failed');
+  // Customer sees sanitized message (does NOT leak upstream provider name or API key term)
+  assert.doesNotMatch(String(failedOrder.failureReason ?? ''), /luvsmm/i);
+  const notifsAfterFail = await store.listNotifications('user_creator');
+  assert.ok(notifsAfterFail.some((n) => n.kind === 'order_failed'));
 });
 
 test('[MOCKED POOL] Server-gated Admin RBAC enforces 401/403, owner-only staff management, Neon catalog persistence, and Contact Us', async () => {

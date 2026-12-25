@@ -1,3 +1,5 @@
+import { toPublicService } from '../../src/utils/panelLogic.ts';
+import { fetchLuvSmmOrderStatus } from './luvsmmClient.ts';
 import {
   getPaymentStore,
   isProductionDatabaseMissing,
@@ -6,9 +8,12 @@ import {
 import {
   auditLog,
   enforceRateLimit,
+  getCronSecret,
+  getLuvSmmConfig,
   isAllowedBrowserOrigin,
   readJsonBody,
   sendJson,
+  verifyCronBearerToken,
   verifyFirebaseBearerToken,
   type ApiRequest,
   type ApiResponse,
@@ -35,9 +40,10 @@ export async function handleCatalog(
   const store = deps?.store ?? getPaymentStore();
   try {
     const services = await store.listCatalogServices({ activeOnly: true });
+    const publicServices = services.map(toPublicService);
     sendJson(res, 200, {
-      services,
-      totalActive: services.length,
+      services: publicServices,
+      totalActive: publicServices.length,
     });
   } catch {
     auditLog('database_read_failed', { route: 'catalog' });
@@ -169,10 +175,122 @@ export async function handleNotifications(
   }
 }
 
+export async function handleCronSync(
+  req: ApiRequest,
+  res: ApiResponse,
+  deps?: {
+    store?: PaymentStore;
+    fetchImpl?: typeof fetch;
+    luvsmmConfig?: { apiKey: string; apiUrl: string } | null;
+  }
+): Promise<void> {
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Method not allowed.' });
+    return;
+  }
+  if (!enforceRateLimit(req, res, 'cron_sync', 15, 60_000)) return;
+
+  if (!getCronSecret()) {
+    sendJson(res, 503, { error: 'CRON_SECRET is not configured on the server.' });
+    return;
+  }
+  if (!verifyCronBearerToken(req)) {
+    auditLog('cron_sync_unauthorized', { route: 'cron-sync' });
+    sendJson(res, 401, { error: 'Unauthorized cron request.' });
+    return;
+  }
+
+  if (!deps?.store && isProductionDatabaseMissing()) {
+    sendJson(res, 503, { error: 'Database is not configured.' });
+    return;
+  }
+
+  const store = deps?.store ?? getPaymentStore();
+  const luvsmmCfg = deps?.luvsmmConfig !== undefined ? deps.luvsmmConfig : getLuvSmmConfig();
+  if (!luvsmmCfg) {
+    sendJson(res, 200, { ok: true, skipped: true, reason: 'LUVSMM_API_KEY not configured' });
+    return;
+  }
+
+  try {
+    const candidates = await store.listPendingSyncOrders(50);
+    if (candidates.length === 0) {
+      sendJson(res, 200, { ok: true, checked: 0, syncedCount: 0, statusChangedCount: 0 });
+      return;
+    }
+
+    const statusRes = await fetchLuvSmmOrderStatus({
+      apiKey: luvsmmCfg.apiKey,
+      apiUrl: luvsmmCfg.apiUrl,
+      providerOrderIds: candidates.map((c) => c.providerOrderId!),
+      fetchImpl: deps?.fetchImpl,
+    });
+
+    if (!statusRes.ok) {
+      for (const order of candidates) {
+        await store.recordOrderSyncError(order.id, statusRes.error);
+      }
+      auditLog('cron_sync_provider_error', { checked: candidates.length });
+      sendJson(res, 502, { ok: false, checked: candidates.length, error: statusRes.error });
+      return;
+    }
+
+    let syncedCount = 0;
+    let statusChangedCount = 0;
+    let errorCount = 0;
+    for (const order of candidates) {
+      const item = order.providerOrderId ? statusRes.items[order.providerOrderId] : undefined;
+      if (!item) {
+        errorCount += 1;
+        await store.recordOrderSyncError(order.id, 'Order not returned in upstream status batch');
+        continue;
+      }
+      const updated = await store.syncOrderStatusFromProviderAtomic({
+        orderId: order.id,
+        status: item.status,
+        rawStatus: item.rawStatus,
+        startCount: item.startCount,
+        remains: item.remains,
+        providerChargePaise: item.chargePaise,
+        providerCurrency: order.providerCurrency ?? 'USD',
+        exchangeRateToInr: item.exchangeRateToInr,
+        providerCostRaw: item.rawCharge,
+        source: 'cron_sync',
+      });
+      if (updated) {
+        syncedCount += 1;
+        if (updated.statusChanged) statusChangedCount += 1;
+      }
+    }
+
+    auditLog('cron_sync_completed', {
+      checked: candidates.length,
+      syncedCount,
+      statusChangedCount,
+      errorCount,
+    });
+    sendJson(res, 200, {
+      ok: true,
+      checked: candidates.length,
+      syncedCount,
+      statusChangedCount,
+      errorCount,
+    });
+  } catch {
+    auditLog('cron_sync_failed', { route: 'cron-sync' });
+    sendJson(res, 503, { error: 'Scheduled sync failed right now.' });
+  }
+}
+
 export async function handleSiteRoute(
   req: ApiRequest,
   res: ApiResponse,
-  deps?: { store?: PaymentStore; verifyUser?: typeof verifyFirebaseBearerToken }
+  deps?: {
+    store?: PaymentStore;
+    verifyUser?: typeof verifyFirebaseBearerToken;
+    fetchImpl?: typeof fetch;
+    luvsmmConfig?: { apiKey: string; apiUrl: string } | null;
+  }
 ): Promise<void> {
   const rawRoute = Array.isArray(req.query?.route) ? req.query?.route[0] : req.query?.route;
   const route = (rawRoute || '').trim().toLowerCase().replace(/^\/+/, '');
@@ -186,6 +304,10 @@ export async function handleSiteRoute(
   }
   if (route === 'notifications') {
     await handleNotifications(req, res, deps);
+    return;
+  }
+  if (route === 'cron-sync') {
+    await handleCronSync(req, res, deps);
     return;
   }
   sendJson(res, 404, { error: 'Site endpoint not found.' });

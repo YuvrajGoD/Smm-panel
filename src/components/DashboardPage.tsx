@@ -2,10 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  Clock,
   Copy,
+  Eye,
   Globe,
   KeyRound,
   Layers,
+  LifeBuoy,
   ListOrdered,
   Loader2,
   LogOut,
@@ -13,14 +16,16 @@ import {
   PlusCircle,
   RefreshCw,
   Wallet,
+  X,
 } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
 import { formatCooldownLabel, useActionCooldowns } from '../hooks/useActionCooldown';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { AddFundsPanel } from './AddFundsPanel';
-import type { CurrencyCode, OrderStatus, SupportTicket } from '../types/smm';
+import type { CurrencyCode, OrderStatus, OrderStatusHistoryItem, SmmOrder, SupportTicket } from '../types/smm';
 import {
   calculateOrderCharge,
+  calculateOrderProgress,
   CURRENCY_RATES,
   formatCurrency,
   parseMassOrderLines,
@@ -46,10 +51,12 @@ const DASHBOARD_COOLDOWN_KEYS = [
 const ORDER_STATUS_TABS: ('All' | OrderStatus)[] = [
   'All',
   'Pending',
+  'Processing',
   'In Progress',
   'Completed',
   'Partial',
   'Cancelled',
+  'Failed',
 ];
 
 export const DashboardPage: React.FC = () => {
@@ -66,6 +73,7 @@ export const DashboardPage: React.FC = () => {
     dismissNotifications,
     syncingOrders,
     syncMyOrders,
+    fetchOrderDetails,
     searchParams,
     loginWithGoogle,
     authLoading,
@@ -76,7 +84,6 @@ export const DashboardPage: React.FC = () => {
     placeOrder,
     placeMassOrders,
     requestRefill,
-    cancelOrder,
     regenerateApiKey,
     createTicket,
     replyTicket,
@@ -114,14 +121,18 @@ export const DashboardPage: React.FC = () => {
   const [submittingMass, setSubmittingMass] = useState(false);
   const massParsed = useMemo(() => parseMassOrderLines(massText, catalogServices), [massText, catalogServices]);
 
-  // Orders Filter & Loading
+  // Orders Filter & Tracking Modal
   const [statusFilter, setStatusFilter] = useState<'All' | OrderStatus>('All');
   const [orderSearch, setOrderSearch] = useState('');
   const [actingOrderId, setActingOrderId] = useState<number | null>(null);
+  const [detailOrder, setDetailOrder] = useState<SmmOrder | null>(null);
+  const [detailHistory, setDetailHistory] = useState<OrderStatusHistoryItem[]>([]);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState('');
 
   // Tickets
   const [tSubject, setTSubject] = useState('');
-  const [tCategory, setTCategory] = useState<SupportTicket['category']>('Order Issue');
+  const [tCategory, setTCategory] = useState<SupportTicket['category']>('Order delayed');
   const [tOrderId, setTOrderId] = useState('');
   const [tMessage, setTMessage] = useState('');
   const [activeTicketId, setActiveTicketId] = useState<number>(tickets[0]?.id ?? 0);
@@ -164,7 +175,6 @@ export const DashboardPage: React.FC = () => {
   const orderCooldown = getRemaining('new_order');
   const massCooldown = getRemaining('mass_order');
   const refillCooldown = getRemaining('order_refill');
-  const cancelCooldown = getRemaining('order_cancel');
   const ticketCooldown = getRemaining('ticket_create');
   const replyCooldown = getRemaining('ticket_reply');
   const childCooldown = getRemaining('child_panel');
@@ -385,18 +395,38 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
-  const handleCancelClick = async (orderId: number) => {
-    const check = consume('order_cancel');
-    if (!check.allowed) {
-      toast(check.message || 'Please wait before cancelling another order.', 'error');
-      return;
-    }
-    setActingOrderId(orderId);
+  const handleOpenOrderDetails = async (order: SmmOrder) => {
+    setDetailOrder(order);
+    setDetailHistory([]);
+    setDetailError('');
+    setDetailLoading(true);
     try {
-      await cancelOrder(orderId);
+      const res = await fetchOrderDetails(order.id);
+      if (res.ok && res.order) {
+        setDetailOrder(res.order);
+        setDetailHistory(res.history ?? []);
+      } else {
+        setDetailError(res.error || 'Could not load order tracking history.');
+      }
     } finally {
-      setActingOrderId(null);
+      setDetailLoading(false);
     }
+  };
+
+  const handleGetHelpForOrder = (order: SmmOrder) => {
+    const suggestedCategory: SupportTicket['category'] =
+      order.status === 'Failed'
+        ? 'Order not starting'
+        : order.status === 'Partial'
+          ? 'Order partially completed'
+          : order.status === 'Completed'
+            ? 'Order marked completed but issue remains'
+            : 'Order delayed';
+    setTCategory(suggestedCategory);
+    setTOrderId(String(order.id));
+    setTSubject(`Help with Order #${order.id}`);
+    setDetailOrder(null);
+    selectTab('tickets');
   };
 
   const handleReplyTicket = async (ticketId: number) => {
@@ -437,7 +467,7 @@ export const DashboardPage: React.FC = () => {
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
       {/* Top KPI Summary Bar */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="anim-card-lift rounded-2xl border border-slate-200 bg-white p-5">
           <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
             <span>Wallet Balance</span>
@@ -453,6 +483,13 @@ export const DashboardPage: React.FC = () => {
           >
             + Add Funds (0% Fee)
           </button>
+        </div>
+        <div className="anim-card-lift rounded-2xl border border-slate-200 bg-white p-5">
+          <div className="text-xs font-semibold text-slate-500">Total Deposited</div>
+          <div data-testid="dash-total-deposited" className="text-2xl font-extrabold text-emerald-700 font-mono tabular-nums mt-1">
+            {formatCurrency(serverWallet?.totalDepositedInr ?? 0, currency, 2)}
+          </div>
+          <div className="text-xs text-slate-500 mt-1">{serverWallet?.ledgerCount ?? 0} verified deposits</div>
         </div>
         <div className="anim-card-lift rounded-2xl border border-slate-200 bg-white p-5">
           <div className="text-xs font-semibold text-slate-500">Total Spent</div>
@@ -870,11 +907,6 @@ export const DashboardPage: React.FC = () => {
                       <tr key={o.id} className="hover:bg-slate-50/70">
                         <td className="py-3 px-4 font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
                           <div>#{o.id}</div>
-                          {o.providerOrderId && (
-                            <div className="text-[10px] font-normal text-slate-500">
-                              Ref #{o.providerOrderId}
-                            </div>
-                          )}
                         </td>
                         <td className="py-3 px-4 max-w-xs">
                           <div className="font-semibold text-slate-900 truncate">{o.serviceName}</div>
@@ -896,7 +928,7 @@ export const DashboardPage: React.FC = () => {
                             className={
                               o.status === 'Completed'
                                 ? 'text-emerald-700'
-                                : o.status === 'Cancelled'
+                                : o.status === 'Cancelled' || o.status === 'Failed'
                                   ? 'text-red-700'
                                   : o.status === 'Partial'
                                     ? 'text-amber-700'
@@ -905,24 +937,19 @@ export const DashboardPage: React.FC = () => {
                           >
                             {o.status}
                           </span>
-                          {o.dispatchStatus && (
-                            <span className="block text-[10px] font-medium text-slate-500">
-                              {o.dispatchStatus === 'dispatched'
-                                ? 'Provider Dispatched'
-                                : o.dispatchStatus === 'synced'
-                                  ? 'Provider Synced'
-                                  : o.dispatchStatus === 'manual'
-                                    ? 'Queued for Dispatch'
-                                    : o.dispatchStatus === 'dispatch_failed'
-                                      ? 'Dispatch Failed'
-                                      : 'Pending Dispatch'}
-                            </span>
-                          )}
                           {o.refillRequested && (
                             <span className="block text-[10px] text-emerald-600">Refill active</span>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenOrderDetails(o)}
+                            className="anim-press inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-100 text-slate-700 font-bold hover:bg-slate-200 cursor-pointer"
+                          >
+                            <Eye className="h-3 w-3" />
+                            <span>Details</span>
+                          </button>
                           {o.refillAllowed && !o.refillRequested && (o.status === 'Completed' || o.status === 'Partial') && (
                             <button
                               type="button"
@@ -933,16 +960,14 @@ export const DashboardPage: React.FC = () => {
                               {formatCooldownLabel('Refill', refillCooldown)}
                             </button>
                           )}
-                          {o.cancelAllowed && (o.status === 'Pending' || o.status === 'In Progress') && (
-                            <button
-                              type="button"
-                              disabled={actingOrderId === o.id || cancelCooldown > 0}
-                              onClick={() => void handleCancelClick(o.id)}
-                              className="anim-press px-2.5 py-1 rounded bg-red-50 text-red-700 font-bold hover:bg-red-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed tabular-nums"
-                            >
-                              {actingOrderId === o.id ? 'Cancelling...' : formatCooldownLabel('Cancel', cancelCooldown)}
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleGetHelpForOrder(o)}
+                            className="anim-press inline-flex items-center gap-1 px-2.5 py-1 rounded bg-violet-50 text-violet-700 font-bold hover:bg-violet-100 cursor-pointer"
+                          >
+                            <LifeBuoy className="h-3 w-3" />
+                            <span>Get Help</span>
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -977,11 +1002,16 @@ export const DashboardPage: React.FC = () => {
                   aria-label="Ticket category"
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white"
                 >
-                  <option value="Order Issue">Order Issue</option>
+                  <option value="Order not starting">Order not starting</option>
+                  <option value="Order delayed">Order delayed</option>
+                  <option value="Order partially completed">Order partially completed</option>
+                  <option value="Order marked completed but issue remains">Order marked completed but issue remains</option>
+                  <option value="Incorrect order information">Incorrect order information</option>
+                  <option value="Payment or wallet issue">Payment or wallet issue</option>
                   <option value="Refill Request">Refill Request</option>
-                  <option value="Payment / Deposit">Payment / Deposit</option>
                   <option value="API Support">API Support</option>
                   <option value="Child Panel">Child Panel</option>
+                  <option value="Other">Other</option>
                 </select>
                 <input
                   type="text"
@@ -1229,6 +1259,228 @@ export const DashboardPage: React.FC = () => {
           </div>
         </section>
       </div>
+
+      {/* Order Details & Tracking Modal */}
+      {detailOrder && (() => {
+        const progress = calculateOrderProgress({
+          quantity: detailOrder.quantity,
+          remains: detailOrder.remains,
+          status: detailOrder.status,
+          dispatchStatus: detailOrder.dispatchStatus,
+        });
+        const completedQty = detailOrder.completedQuantity ?? progress.completedQuantity ?? 0;
+        const pct = progress.progressPercent;
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="order-detail-title"
+          >
+            <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200 shadow-2xl">
+              <div className="px-6 py-4 border-b border-slate-100 flex items-start justify-between gap-4 sticky top-0 bg-white">
+                <div>
+                  <div className="text-xs font-mono font-bold text-violet-700">
+                    Order #{detailOrder.id} · {detailOrder.platform}
+                  </div>
+                  <h3 id="order-detail-title" className="text-lg font-extrabold text-slate-900 mt-0.5">
+                    {detailOrder.serviceName}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailOrder(null)}
+                  className="h-9 w-9 inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer shrink-0"
+                  aria-label="Close order details modal"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-5 text-xs">
+                {/* Progress Bar */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`font-extrabold text-sm ${
+                        detailOrder.status === 'Completed'
+                          ? 'text-emerald-700'
+                          : detailOrder.status === 'Cancelled' || detailOrder.status === 'Failed'
+                            ? 'text-red-700'
+                            : detailOrder.status === 'Partial'
+                              ? 'text-amber-700'
+                              : 'text-violet-700'
+                      }`}
+                    >
+                      {detailOrder.status}
+                    </span>
+                    <span className="font-mono font-bold text-slate-900 tabular-nums">
+                      {pct !== null ? `${pct}% Delivered` : 'Pending upstream update'}
+                    </span>
+                  </div>
+                  <div className="h-2.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${
+                        detailOrder.status === 'Completed'
+                          ? 'bg-emerald-500'
+                          : detailOrder.status === 'Failed' || detailOrder.status === 'Cancelled'
+                            ? 'bg-red-500'
+                            : 'bg-violet-600'
+                      }`}
+                      style={{ width: `${pct ?? 0}%` }}
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 pt-1 text-center font-mono">
+                    <div className="rounded-lg bg-white border border-slate-200 p-2">
+                      <div className="text-[10px] font-sans text-slate-500">Ordered</div>
+                      <div className="font-bold text-slate-900 tabular-nums">{detailOrder.quantity.toLocaleString()}</div>
+                    </div>
+                    <div className="rounded-lg bg-white border border-slate-200 p-2">
+                      <div className="text-[10px] font-sans text-slate-500">Completed</div>
+                      <div className="font-bold text-emerald-700 tabular-nums">{completedQty.toLocaleString()}</div>
+                    </div>
+                    <div className="rounded-lg bg-white border border-slate-200 p-2">
+                      <div className="text-[10px] font-sans text-slate-500">Remaining</div>
+                      <div className="font-bold text-slate-900 tabular-nums">{detailOrder.remains.toLocaleString()}</div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Key Info Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <div className="text-slate-500">Purchase Price</div>
+                    <div className="font-mono font-bold text-violet-700 text-sm mt-0.5 tabular-nums">
+                      {formatCurrency(detailOrder.chargeInr, currency)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <div className="text-slate-500">Start Count</div>
+                    <div className="font-mono font-bold text-slate-900 mt-0.5 tabular-nums">
+                      {detailOrder.startCount.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3 col-span-2 sm:col-span-1">
+                    <div className="text-slate-500">Placed Date</div>
+                    <div className="font-semibold text-slate-900 mt-0.5">
+                      {detailOrder.createdAt.slice(0, 16).replace('T', ' ')}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3 col-span-2">
+                    <div className="text-slate-500">Target Link</div>
+                    <div className="font-mono text-slate-800 break-all mt-0.5">{detailOrder.link}</div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <div className="text-slate-500 flex items-center gap-1">
+                      <Clock className="h-3 w-3" />
+                      <span>Est. Completion</span>
+                    </div>
+                    {detailOrder.estimatedCompletion ? (
+                      <>
+                        <div className="font-semibold text-slate-900 mt-0.5">{detailOrder.estimatedCompletion}</div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">Estimate, not a guarantee</div>
+                      </>
+                    ) : (
+                      <div className="text-slate-500 mt-0.5">Estimated completion time unavailable.</div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Sync / Failure Notice */}
+                {(detailOrder.failureReason || detailOrder.lastSyncError || detailOrder.lastSyncedAt) && (
+                  <div
+                    className={`rounded-xl border px-4 py-3 space-y-1 ${
+                      detailOrder.failureReason || detailOrder.lastSyncError
+                        ? 'bg-amber-50 border-amber-200 text-amber-900'
+                        : 'bg-slate-50 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {detailOrder.lastSyncedAt && (
+                      <div className="text-[11px] font-semibold">
+                        Last status check: {detailOrder.lastSyncedAt.slice(0, 16).replace('T', ' ')}
+                      </div>
+                    )}
+                    {detailOrder.failureReason && (
+                      <div className="font-semibold">{detailOrder.failureReason}</div>
+                    )}
+                    {detailOrder.lastSyncError && (
+                      <div className="text-[11px]">{detailOrder.lastSyncError}</div>
+                    )}
+                  </div>
+                )}
+
+                {/* Order Status History Timeline */}
+                <div className="space-y-2">
+                  <div className="font-bold text-slate-900 text-sm">Order Status History</div>
+                  {detailLoading ? (
+                    <div className="py-4 text-center text-slate-500 inline-flex items-center gap-2">
+                      <Loader2 className="h-4 w-4 animate-spin text-violet-600" />
+                      <span>Loading tracking timeline…</span>
+                    </div>
+                  ) : detailError ? (
+                    <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-red-700">
+                      {detailError}
+                    </div>
+                  ) : detailHistory.length === 0 ? (
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-slate-500">
+                      No status changes logged yet.
+                    </div>
+                  ) : (
+                    <div className="border border-slate-200 rounded-xl divide-y divide-slate-100">
+                      {detailHistory.map((h) => (
+                        <div key={h.id} className="px-4 py-2.5 flex items-start justify-between gap-3">
+                          <div className="space-y-0.5">
+                            <div className="font-bold text-slate-900">
+                              {h.previousStatus ? `${h.previousStatus} → ${h.nextStatus}` : h.nextStatus}
+                            </div>
+                            {h.note && <div className="text-slate-600">{h.note}</div>}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-500 whitespace-nowrap shrink-0">
+                            {h.createdAt.slice(0, 16).replace('T', ' ')}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Actions */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    disabled={syncingOrders}
+                    onClick={async () => {
+                      await syncMyOrders(detailOrder.id);
+                      await handleOpenOrderDetails(detailOrder);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncingOrders ? 'animate-spin' : ''}`} />
+                    <span>Refresh Status</span>
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleGetHelpForOrder(detailOrder)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 text-white font-bold hover:bg-violet-700 cursor-pointer"
+                    >
+                      <LifeBuoy className="h-3.5 w-3.5" />
+                      <span>Create Support Ticket</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDetailOrder(null)}
+                      className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

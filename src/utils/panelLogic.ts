@@ -1,4 +1,12 @@
-import type { CurrencyCode, PlatformKey, SmmService } from '../types/smm';
+import type {
+  CurrencyCode,
+  OrderStatus,
+  PlatformKey,
+  ProviderCurrency,
+  PublicSmmService,
+  SmmOrder,
+  SmmService,
+} from '../types/smm';
 
 export const CURRENCY_RATES: Record<CurrencyCode, { symbol: string; rate: number; label: string }> = {
   INR: { symbol: '₹', rate: 1, label: 'INR ₹' },
@@ -45,6 +53,117 @@ export function orderChargeInrToPaise(chargeInr: number): number {
   if (!Number.isFinite(chargeInr) || chargeInr <= 0) return 0;
   return Math.max(1, Math.round(chargeInr * 100));
 }
+
+export function toPublicService(service: SmmService): PublicSmmService {
+  const {
+    providerName: _providerName,
+    providerCurrency: _providerCurrency,
+    providerServiceId: _providerServiceId,
+    providerRatePer1kInr: _providerRatePer1kInr,
+    markupPercent: _markupPercent,
+    ...publicFields
+  } = service;
+  return { ...publicFields, cancel: false };
+}
+
+export function toCustomerSafeOrder(order: SmmOrder): SmmOrder {
+  const {
+    providerName: _providerName,
+    providerCurrency: _providerCurrency,
+    exchangeRateToInr: _exchangeRateToInr,
+    providerCostRaw: _providerCostRaw,
+    providerServiceId: _providerServiceId,
+    providerOrderId: _providerOrderId,
+    dispatchStatus: _dispatchStatus,
+    providerCostInr: _providerCostInr,
+    profitInr: _profitInr,
+    ...customerSafe
+  } = order;
+  return customerSafe;
+}
+
+export interface ResellerEconomicsInput {
+  quantity: number;
+  retailRatePer1kInr: number;
+  wholesaleRatePer1k: number;
+  providerCurrency: ProviderCurrency;
+  exchangeRateToInr?: number;
+}
+
+export interface ResellerEconomicsResult {
+  customerChargePaise: number;
+  providerCostPaise: number;
+  grossMarginPaise: number;
+  customerChargeInr: number;
+  providerCostInr: number;
+  grossMarginInr: number;
+  providerCostRaw: number;
+  exchangeRateToInr: number;
+}
+
+export function calculateResellerEconomics(input: ResellerEconomicsInput): ResellerEconomicsResult {
+  const qty = Number.isFinite(input.quantity) && input.quantity > 0 ? Math.floor(input.quantity) : 0;
+  const fx =
+    input.providerCurrency === 'INR'
+      ? 1
+      : Number.isFinite(input.exchangeRateToInr) && (input.exchangeRateToInr ?? 0) > 0
+        ? Number(input.exchangeRateToInr)
+        : input.providerCurrency === 'EUR'
+          ? 91
+          : 84;
+  const retailRate = Number.isFinite(input.retailRatePer1kInr) && input.retailRatePer1kInr > 0 ? input.retailRatePer1kInr : 0;
+  const wholesaleRate = Number.isFinite(input.wholesaleRatePer1k) && input.wholesaleRatePer1k > 0 ? input.wholesaleRatePer1k : 0;
+
+  const customerChargePaise = qty > 0 && retailRate > 0 ? Math.max(1, Math.round((qty / 1000) * retailRate * 100)) : 0;
+  const providerCostRaw = qty > 0 && wholesaleRate > 0 ? Math.round(((qty / 1000) * wholesaleRate) * 1_000_000) / 1_000_000 : 0;
+  const providerCostPaise = qty > 0 && wholesaleRate > 0 ? Math.max(0, Math.round(providerCostRaw * fx * 100)) : 0;
+  const grossMarginPaise = customerChargePaise - providerCostPaise;
+
+  return {
+    customerChargePaise,
+    providerCostPaise,
+    grossMarginPaise,
+    customerChargeInr: customerChargePaise / 100,
+    providerCostInr: providerCostPaise / 100,
+    grossMarginInr: grossMarginPaise / 100,
+    providerCostRaw,
+    exchangeRateToInr: fx,
+  };
+}
+
+export function calculateOrderProgress(input: {
+  quantity: number;
+  remains: number;
+  status: OrderStatus;
+  dispatchStatus?: SmmOrder['dispatchStatus'];
+}): { completedQuantity: number | null; remainingQuantity: number; progressPercent: number | null; reliable: boolean } {
+  const qty = Number.isFinite(input.quantity) && input.quantity > 0 ? Math.floor(input.quantity) : 0;
+  const rawRem = Number.isFinite(input.remains) && input.remains >= 0 ? Math.floor(input.remains) : qty;
+  const clampedRem = qty > 0 ? Math.min(qty, rawRem) : 0;
+
+  if (input.status === 'Completed') {
+    return { completedQuantity: qty, remainingQuantity: 0, progressPercent: 100, reliable: true };
+  }
+  if (input.status === 'Failed' || input.status === 'Cancelled') {
+    const completed = input.dispatchStatus === 'synced' && clampedRem < qty ? qty - clampedRem : null;
+    return {
+      completedQuantity: completed,
+      remainingQuantity: clampedRem,
+      progressPercent: completed !== null && qty > 0 ? Math.round((completed / qty) * 100) : null,
+      reliable: completed !== null,
+    };
+  }
+  if (qty <= 0) {
+    return { completedQuantity: null, remainingQuantity: 0, progressPercent: null, reliable: false };
+  }
+  if (input.status === 'Pending' && clampedRem === qty) {
+    return { completedQuantity: 0, remainingQuantity: qty, progressPercent: 0, reliable: true };
+  }
+  const completed = Math.max(0, qty - clampedRem);
+  const progressPercent = Math.max(0, Math.min(100, Math.round((completed / qty) * 100)));
+  return { completedQuantity: completed, remainingQuantity: clampedRem, progressPercent, reliable: true };
+}
+
 
 export type ServiceSortKey = 'default' | 'price_asc' | 'price_desc' | 'min_asc' | 'max_desc';
 

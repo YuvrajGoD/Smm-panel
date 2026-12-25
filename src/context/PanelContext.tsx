@@ -18,10 +18,12 @@ import type {
   ChildPanelOrder,
   CurrencyCode,
   OrderNotification,
+  OrderStatusHistoryItem,
   SmmOrder,
   SmmService,
   SupportTicket,
   UserAccount,
+  WalletTransactionEntry,
 } from '../types/smm';
 import { generateApiKey, normalizePath } from '../utils/panelLogic';
 
@@ -222,9 +224,12 @@ export interface ServerWalletSummary {
   balanceInr: number;
   spentPaise: number;
   spentInr: number;
+  totalDepositedPaise: number;
+  totalDepositedInr: number;
   totalOrders: number;
   ledgerCount: number;
   ledger: ServerWalletLedgerItem[];
+  transactions: WalletTransactionEntry[];
   persistenceMode:
     | 'neon_postgresql'
     | 'ephemeral_starter_tier_not_durable'
@@ -260,6 +265,9 @@ interface PanelContextValue {
   adminRole: 'owner' | 'staff' | null;
   syncingOrders: boolean;
   syncMyOrders: (orderId?: number) => Promise<void>;
+  fetchOrderDetails: (
+    orderId: number
+  ) => Promise<{ ok: boolean; order?: SmmOrder; history?: OrderStatusHistoryItem[]; error?: string }>;
   loginModalOpen: boolean;
   setLoginModalOpen: (open: boolean) => void;
   loginWithGoogle: (extraProfile?: {
@@ -276,10 +284,10 @@ interface PanelContextValue {
     isDripFeed?: boolean;
     runs?: number;
     intervalMinutes?: number;
-  }) => Promise<{ ok: boolean; orderId?: number; autoRefunded?: boolean; error?: string }>;
+  }) => Promise<{ ok: boolean; orderId?: number; dispatchFailed?: boolean; error?: string }>;
   placeMassOrders: (
     items: Array<{ service: SmmService; link: string; quantity: number }>
-  ) => Promise<{ ok: boolean; count?: number; error?: string }>;
+  ) => Promise<{ ok: boolean; count?: number; failedCount?: number; error?: string }>;
   requestRefill: (orderId: number) => Promise<void>;
   cancelOrder: (orderId: number) => Promise<void>;
   regenerateApiKey: () => Promise<void>;
@@ -626,6 +634,8 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const data = (await res.json().catch(() => ({}))) as {
           orders?: SmmOrder[];
           syncedCount?: number;
+          statusChangedCount?: number;
+          syncError?: string;
           error?: string;
         };
         if (!res.ok) {
@@ -636,12 +646,18 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setOrders(data.orders);
         }
         void refreshServerWallet();
-        toast(
-          data.syncedCount && data.syncedCount > 0
-            ? `Synced ${data.syncedCount} order(s) with delivery provider.`
-            : 'All active provider orders are already up to date.',
-          'info'
-        );
+        if (data.syncError) {
+          toast(`Sync warning: ${data.syncError}`, 'error');
+        } else if (data.syncedCount && data.syncedCount > 0) {
+          toast(
+            `Synced ${data.syncedCount} order(s)${
+              data.statusChangedCount ? ` (${data.statusChangedCount} updated)` : ''
+            }.`,
+            'info'
+          );
+        } else {
+          toast('All active orders are already up to date.', 'info');
+        }
       } catch {
         toast('Network error while syncing order statuses.', 'error');
       } finally {
@@ -649,6 +665,41 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     },
     [refreshServerWallet, toast]
+  );
+
+  const fetchOrderDetails = useCallback(
+    async (
+      orderId: number
+    ): Promise<{ ok: boolean; order?: SmmOrder; history?: OrderStatusHistoryItem[]; error?: string }> => {
+      const fbUser = auth.currentUser;
+      if (!fbUser || !fbUser.emailVerified) {
+        return { ok: false, error: 'Please sign in with Google to view order details.' };
+      }
+      try {
+        const idToken = await fbUser.getIdToken();
+        const res = await fetch('/api/orders', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ action: 'details', orderId }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          order?: SmmOrder;
+          history?: OrderStatusHistoryItem[];
+          error?: string;
+        };
+        if (!res.ok || !data.order) {
+          return { ok: false, error: data.error || 'Unable to load order details.' };
+        }
+        setOrders((prev) => prev.map((o) => (o.id === orderId ? data.order! : o)));
+        return { ok: true, order: data.order, history: Array.isArray(data.history) ? data.history : [] };
+      } catch {
+        return { ok: false, error: 'Network error while loading order details.' };
+      }
+    },
+    []
   );
 
   const placeOrder = useCallback(
@@ -659,7 +710,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isDripFeed?: boolean;
       runs?: number;
       intervalMinutes?: number;
-    }): Promise<{ ok: boolean; orderId?: number; autoRefunded?: boolean; error?: string }> => {
+    }): Promise<{ ok: boolean; orderId?: number; dispatchFailed?: boolean; error?: string }> => {
       const fbUser = auth.currentUser;
       if (!fbUser || !fbUser.emailVerified || !profileUser) {
         setLoginModalOpen(true);
@@ -685,7 +736,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
         const data = (await res.json().catch(() => ({}))) as {
           order?: SmmOrder;
-          autoRefunded?: boolean;
+          dispatchFailed?: boolean;
           balancePaise?: number;
           balanceInr?: number;
           spentInr?: number;
@@ -708,11 +759,12 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             : prev
         );
         void refreshServerWallet();
-        if (data.autoRefunded) {
+        if (data.dispatchFailed) {
           const reason =
-            data.order.failureReason || 'Order was rejected by upstream provider and refunded automatically.';
-          toast(`Order #${data.order.id} refunded: ${reason}`, 'error');
-          return { ok: false, orderId: data.order.id, autoRefunded: true, error: reason };
+            data.order.failureReason ||
+            'Order could not be started automatically. Please open a Support Ticket with your Order ID for review.';
+          toast(`Order #${data.order.id} needs attention: ${reason}`, 'error');
+          return { ok: true, orderId: data.order.id, dispatchFailed: true, error: reason };
         }
         toast(`Order #${data.order.id} placed successfully!`);
         return { ok: true, orderId: data.order.id };
@@ -726,7 +778,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const placeMassOrders = useCallback(
     async (
       items: Array<{ service: SmmService; link: string; quantity: number }>
-    ): Promise<{ ok: boolean; count?: number; error?: string }> => {
+    ): Promise<{ ok: boolean; count?: number; failedCount?: number; error?: string }> => {
       const fbUser = auth.currentUser;
       if (!fbUser || !fbUser.emailVerified || !profileUser) {
         setLoginModalOpen(true);
@@ -752,7 +804,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const data = (await res.json().catch(() => ({}))) as {
           orders?: SmmOrder[];
           count?: number;
-          refundedCount?: number;
+          failedCount?: number;
           balancePaise?: number;
           balanceInr?: number;
           spentInr?: number;
@@ -775,15 +827,15 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             : prev
         );
         void refreshServerWallet();
-        if (data.refundedCount && data.refundedCount > 0) {
+        if (data.failedCount && data.failedCount > 0) {
           toast(
-            `Placed ${data.count ?? data.orders.length} orders (${data.refundedCount} auto-refunded after provider validation).`,
+            `Placed ${data.count ?? data.orders.length} orders (${data.failedCount} failed to start — open a Support Ticket for review).`,
             'info'
           );
         } else {
           toast(`${data.count ?? data.orders.length} mass orders placed atomically!`);
         }
-        return { ok: true, count: data.count ?? data.orders.length };
+        return { ok: true, count: data.count ?? data.orders.length, failedCount: data.failedCount ?? 0 };
       } catch {
         return { ok: false, error: 'Network error while submitting mass orders.' };
       }
@@ -821,38 +873,12 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const cancelOrder = useCallback(
     async (orderId: number) => {
-      const fbUser = auth.currentUser;
-      if (!fbUser || !fbUser.emailVerified) return;
-      try {
-        const idToken = await fbUser.getIdToken();
-        const res = await fetch('/api/orders', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({ action: 'cancel', orderId }),
-        });
-        const data = (await res.json().catch(() => ({}))) as {
-          order?: SmmOrder;
-          refundedInr?: number;
-          balanceInr?: number;
-          error?: string;
-        };
-        if (!res.ok || !data.order) {
-          toast(data.error || 'Unable to cancel order.', 'error');
-          return;
-        }
-        setOrders((prev) => prev.map((o) => (o.id === orderId ? data.order! : o)));
-        void refreshServerWallet();
-        toast(
-          `Order #${orderId} cancelled. ₹${(data.refundedInr ?? 0).toFixed(2)} refunded to your wallet.`
-        );
-      } catch {
-        toast('Network error while cancelling order.', 'error');
-      }
+      toast(
+        `Self-service cancellations are disabled. Please open a Support Ticket referencing Order #${orderId} for review.`,
+        'info'
+      );
     },
-    [refreshServerWallet, toast]
+    [toast]
   );
 
   const regenerateApiKey = useCallback(async () => {
@@ -1066,6 +1092,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     adminRole,
     syncingOrders,
     syncMyOrders,
+    fetchOrderDetails,
     loginModalOpen,
     setLoginModalOpen,
     loginWithGoogle,

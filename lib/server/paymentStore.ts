@@ -6,17 +6,23 @@ import type {
   AdminPaymentLedgerRow,
   AdminPaymentSessionRow,
   AdminStaffMember,
+  BusinessExpenseCategory,
+  BusinessExpenseRecord,
   ChildPanelOrder,
   ContactInquiry,
   CurrencyCode,
+  ManualAdjustmentRecord,
   OrderDispatchStatus,
   OrderNotification,
   OrderStatus,
+  OrderStatusHistoryItem,
   PlatformKey,
+  ProviderCurrency,
   ServiceKind,
   SmmOrder,
   SmmService,
   SupportTicket,
+  WalletTransactionEntry,
 } from '../../src/types/smm.ts';
 import { getOrCreateNeonPool, isValidPostgresUrl, NeonPaymentStore } from './neonPaymentStore.ts';
 
@@ -89,9 +95,12 @@ export interface WalletSummary {
   balanceInr: number;
   spentPaise: number;
   spentInr: number;
+  totalDepositedPaise: number;
+  totalDepositedInr: number;
   totalOrders: number;
   ledgerCount: number;
   ledger: WalletLedgerEntry[];
+  transactions: WalletTransactionEntry[];
   persistenceMode: WalletPersistenceMode;
   durable: boolean;
   notice: string;
@@ -108,8 +117,13 @@ export interface ServerOrderItemInput {
   dripIntervalMinutes?: number;
   refillAllowed: boolean;
   cancelAllowed: boolean;
+  providerName?: string;
+  providerCurrency?: ProviderCurrency;
+  exchangeRateToInr?: number;
+  providerCostRaw?: number;
   providerServiceId?: number | null;
   providerCostPaise?: number;
+  estimatedCompletion?: string | null;
 }
 
 export interface AtomicOrderPlaceResult {
@@ -138,10 +152,20 @@ export interface AdminOverviewStats {
   totalUsers: number;
   totalWalletLiabilityInr: number;
   totalDepositsInr: number;
+  totalOrderSpendingInr: number;
   totalOrders: number;
   pendingOrders: number;
+  failedOrders: number;
   totalRevenueInr: number;
   totalProviderCostInr: number;
+  grossMarginInr: number;
+  promoBonusesInr: number;
+  manualAdjustmentCreditsInr: number;
+  manualAdjustmentDebitsInr: number;
+  manualAdjustmentsNetInr: number;
+  gatewayFeesInr: number;
+  providerTopupsInr: number;
+  otherExpensesInr: number;
   netProfitInr: number;
   openTickets: number;
   newInquiries: number;
@@ -150,6 +174,8 @@ export interface AdminOverviewStats {
 export interface CatalogUpsertInput {
   serviceId: number;
   providerServiceId: number | null;
+  providerName?: string;
+  providerCurrency?: ProviderCurrency;
   platform: Exclude<PlatformKey, 'All'>;
   category: string;
   name: string;
@@ -186,11 +212,14 @@ export interface PaymentStore {
   getWalletSummary(uid: string): Promise<WalletSummary>;
 
   // Server-authoritative SMM commerce & account persistence
-  syncUserApiKey(uid: string, apiKey: string): Promise<void>;
+  syncUserApiKey(uid: string, apiKey: string, email?: string): Promise<void>;
   findUidByApiKey(apiKey: string): Promise<string | null>;
   listOrders(uid: string): Promise<SmmOrder[]>;
+  getOrderByIdForUser(uid: string, orderId: number): Promise<SmmOrder | null>;
+  listOrderHistory(uid: string, orderId: number): Promise<OrderStatusHistoryItem[]>;
+  listOrderHistoryForAdmin(orderId: number): Promise<OrderStatusHistoryItem[]>;
+  listPendingSyncOrders(limit?: number): Promise<SmmOrder[]>;
   placeOrdersAtomic(uid: string, items: ServerOrderItemInput[]): Promise<AtomicOrderPlaceResult>;
-  cancelOrderAtomic(uid: string, orderId: number): Promise<AtomicOrderCancelResult>;
   requestOrderRefill(uid: string, orderId: number): Promise<SmmOrder | null>;
   recordOrderDispatchResult(input: {
     orderId: number;
@@ -201,14 +230,20 @@ export interface PaymentStore {
     providerCostPaise?: number;
     failureReason?: string | null;
   }): Promise<SmmOrder | null>;
-  refundFailedDispatchAtomic(orderId: number, reason: string): Promise<{ order: SmmOrder; refundedPaise: number } | null>;
+  markOrderDispatchFailedAtomic(orderId: number, reason: string): Promise<SmmOrder | null>;
   syncOrderStatusFromProviderAtomic(input: {
     orderId: number;
     status: OrderStatus;
+    rawStatus?: string | null;
     startCount: number;
     remains: number;
     providerChargePaise: number | null;
-  }): Promise<{ order: SmmOrder; refundedPaise: number } | null>;
+    providerCurrency?: ProviderCurrency;
+    exchangeRateToInr?: number;
+    providerCostRaw?: number | null;
+    source?: 'provider_sync' | 'cron_sync';
+  }): Promise<{ order: SmmOrder; statusChanged: boolean } | null>;
+  recordOrderSyncError(orderId: number, errorMessage: string): Promise<void>;
   listNotifications(uid: string): Promise<OrderNotification[]>;
   markNotificationsRead(uid: string, notificationIds?: number[]): Promise<void>;
 
@@ -270,16 +305,33 @@ export interface PaymentStore {
     providerOrderId?: string | null;
     providerCostPaise?: number;
     failureReason?: string | null;
-    refundFull?: boolean;
     actorEmail: string;
-  }): Promise<{ order: SmmOrder; refundedPaise: number } | null>;
+  }): Promise<{ order: SmmOrder } | null>;
   listAllCustomersForAdmin(limit?: number): Promise<AdminCustomerSummary[]>;
-  adjustCustomerWalletAtomic(input: {
+  applyManualAdjustmentAtomic(input: {
     uid: string;
     deltaPaise: number;
     reason: string;
     actorEmail: string;
-  }): Promise<{ ok: boolean; balancePaise: number; error?: string }>;
+    idempotencyKey: string;
+    orderId?: number | null;
+    ticketId?: number | null;
+  }): Promise<{
+    ok: boolean;
+    duplicate?: boolean;
+    balancePaise: number;
+    adjustment?: ManualAdjustmentRecord;
+    error?: string;
+  }>;
+  listManualAdjustments(limit?: number): Promise<ManualAdjustmentRecord[]>;
+  recordBusinessExpense(input: {
+    category: BusinessExpenseCategory;
+    amountPaise: number;
+    description: string;
+    referenceId?: string | null;
+    recordedBy: string;
+  }): Promise<BusinessExpenseRecord>;
+  listBusinessExpenses(limit?: number): Promise<BusinessExpenseRecord[]>;
   listAllPaymentsForAdmin(
     limit?: number
   ): Promise<{ sessions: AdminPaymentSessionRow[]; ledger: AdminPaymentLedgerRow[] }>;
@@ -288,6 +340,11 @@ export interface PaymentStore {
     ticketId: number;
     text: string;
     status?: SupportTicket['status'];
+    actorEmail: string;
+  }): Promise<SupportTicket | null>;
+  adminAddTicketInternalNote(input: {
+    ticketId: number;
+    text: string;
     actorEmail: string;
   }): Promise<SupportTicket | null>;
 }
@@ -303,10 +360,13 @@ export class EphemeralSerializedStore implements PaymentStore {
   private readonly orderToSessionId = new Map<string, string>();
   private readonly consumedKeys = new Set<string>();
   private readonly ledgerByUid = new Map<string, WalletLedgerEntry[]>();
+  private readonly walletTxByUid = new Map<string, WalletTransactionEntry[]>();
   private readonly balanceByUid = new Map<string, number>();
   private readonly spentByUid = new Map<string, number>();
+  private readonly emailByUid = new Map<string, string>();
   private readonly totalOrdersByUid = new Map<string, number>();
   private readonly ordersByUid = new Map<string, SmmOrder[]>();
+  private readonly historyByOrderId = new Map<number, OrderStatusHistoryItem[]>();
   private readonly ticketsByUid = new Map<string, SupportTicket[]>();
   private readonly childPanelsByUid = new Map<string, ChildPanelOrder[]>();
   private readonly claimedDomains = new Set<string>();
@@ -315,14 +375,62 @@ export class EphemeralSerializedStore implements PaymentStore {
   private readonly notificationsByUid = new Map<string, OrderNotification[]>();
   private readonly catalogById = new Map<number, SmmService>(SMM_SERVICES.map((s) => [s.id, { ...s }]));
   private readonly inquiries: ContactInquiry[] = [];
+  private readonly manualAdjustments: ManualAdjustmentRecord[] = [];
+  private readonly adjustmentKeys = new Set<string>();
+  private readonly businessExpenses: BusinessExpenseRecord[] = [];
   private readonly staffByEmail = new Map<string, AdminStaffMember>();
   private readonly auditLogs: AdminAuditLog[] = [];
   private readonly locks = new Map<string, Promise<unknown>>();
   private nextOrderId = 100001;
+  private nextHistoryId = 1;
   private nextTicketId = 1001;
   private nextNotificationId = 1;
   private nextInquiryId = 1;
+  private nextExpenseId = 1;
   private nextAuditId = 1;
+
+  private pushHistory(
+    orderId: number,
+    previousStatus: string | null,
+    nextStatus: string,
+    source: OrderStatusHistoryItem['source'],
+    note: string
+  ): void {
+    const prev = this.historyByOrderId.get(orderId) ?? [];
+    prev.push({
+      id: this.nextHistoryId++,
+      orderId,
+      previousStatus,
+      nextStatus,
+      source,
+      note: note.slice(0, 300),
+      createdAt: new Date().toISOString(),
+    });
+    this.historyByOrderId.set(orderId, prev);
+  }
+
+  private pushWalletTx(
+    uid: string,
+    txType: string,
+    deltaPaise: number,
+    balanceAfterPaise: number,
+    referenceId: string,
+    description: string
+  ): WalletTransactionEntry {
+    const entry: WalletTransactionEntry = {
+      txId: `TX_${crypto.randomBytes(6).toString('hex').toUpperCase()}`,
+      txType,
+      deltaInr: deltaPaise / 100,
+      balanceAfterInr: balanceAfterPaise / 100,
+      referenceId,
+      description: description.slice(0, 200),
+      createdAt: new Date().toISOString(),
+    };
+    const list = this.walletTxByUid.get(uid) ?? [];
+    list.unshift(entry);
+    this.walletTxByUid.set(uid, list.slice(0, 200));
+    return entry;
+  }
 
   private async withLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
     const previous = this.locks.get(lockKey) ?? Promise.resolve();
@@ -500,6 +608,11 @@ export class EphemeralSerializedStore implements PaymentStore {
     const spentPaise = this.spentByUid.get(uid) ?? 0;
     const totalOrders = this.totalOrdersByUid.get(uid) ?? 0;
     const ledger = (this.ledgerByUid.get(uid) ?? []).slice(0, 100);
+    const totalDepositedPaise = (this.ledgerByUid.get(uid) ?? []).reduce(
+      (acc, l) => acc + l.verifiedAmountPaise,
+      0
+    );
+    const transactions = (this.walletTxByUid.get(uid) ?? []).slice(0, 100);
     return {
       uid,
       currency: 'INR',
@@ -507,9 +620,12 @@ export class EphemeralSerializedStore implements PaymentStore {
       balanceInr: balancePaise / 100,
       spentPaise,
       spentInr: spentPaise / 100,
+      totalDepositedPaise,
+      totalDepositedInr: totalDepositedPaise / 100,
       totalOrders,
       ledgerCount: ledger.length,
       ledger,
+      transactions,
       persistenceMode: this.persistenceMode,
       durable: this.durable,
       notice:
@@ -517,12 +633,13 @@ export class EphemeralSerializedStore implements PaymentStore {
     };
   }
 
-  async syncUserApiKey(uid: string, apiKey: string): Promise<void> {
+  async syncUserApiKey(uid: string, apiKey: string, email?: string): Promise<void> {
     const prevHash = this.apiKeyHashByUid.get(uid);
     if (prevHash) this.uidByApiKeyHash.delete(prevHash);
     const nextHash = hashApiKey(apiKey);
     this.apiKeyHashByUid.set(uid, nextHash);
     this.uidByApiKeyHash.set(nextHash, uid);
+    if (email) this.emailByUid.set(uid, email.trim().toLowerCase());
   }
 
   async findUidByApiKey(apiKey: string): Promise<string | null> {
@@ -531,6 +648,35 @@ export class EphemeralSerializedStore implements PaymentStore {
 
   async listOrders(uid: string): Promise<SmmOrder[]> {
     return (this.ordersByUid.get(uid) ?? []).map((o) => ({ ...o }));
+  }
+
+  async getOrderByIdForUser(uid: string, orderId: number): Promise<SmmOrder | null> {
+    const hit = (this.ordersByUid.get(uid) ?? []).find((o) => o.id === orderId);
+    return hit ? { ...hit } : null;
+  }
+
+  async listOrderHistory(uid: string, orderId: number): Promise<OrderStatusHistoryItem[]> {
+    const owns = (this.ordersByUid.get(uid) ?? []).some((o) => o.id === orderId);
+    if (!owns) return [];
+    return (this.historyByOrderId.get(orderId) ?? []).map((h) => ({ ...h }));
+  }
+
+  async listOrderHistoryForAdmin(orderId: number): Promise<OrderStatusHistoryItem[]> {
+    return (this.historyByOrderId.get(orderId) ?? []).map((h) => ({ ...h }));
+  }
+
+  async listPendingSyncOrders(limit = 50): Promise<SmmOrder[]> {
+    return Array.from(this.ordersByUid.values())
+      .flat()
+      .filter(
+        (o) =>
+          Boolean(o.providerOrderId) &&
+          o.status !== 'Completed' &&
+          o.status !== 'Cancelled' &&
+          o.status !== 'Failed'
+      )
+      .slice(0, limit)
+      .map((o) => ({ ...o }));
   }
 
   async placeOrdersAtomic(uid: string, items: ServerOrderItemInput[]): Promise<AtomicOrderPlaceResult> {
@@ -575,7 +721,7 @@ export class EphemeralSerializedStore implements PaymentStore {
       const created: SmmOrder[] = items.map((item) => {
         const id = this.nextOrderId++;
         const costPaise = Math.max(0, item.providerCostPaise ?? 0);
-        return {
+        const order: SmmOrder = {
           id,
           uid,
           serviceId: item.serviceId,
@@ -586,6 +732,7 @@ export class EphemeralSerializedStore implements PaymentStore {
           chargeInr: item.chargePaise / 100,
           startCount: 0,
           remains: item.quantity,
+          completedQuantity: 0,
           status: 'Pending',
           createdAt: now,
           dripFeed:
@@ -594,22 +741,42 @@ export class EphemeralSerializedStore implements PaymentStore {
               : undefined,
           refillRequested: false,
           refillAllowed: item.refillAllowed,
-          cancelAllowed: item.cancelAllowed,
-          providerName: item.providerServiceId ? 'luvsmm' : 'manual',
+          cancelAllowed: false,
+          providerName: item.providerName ?? (item.providerServiceId ? 'luvsmm' : 'manual'),
+          providerCurrency: item.providerCurrency ?? 'INR',
+          exchangeRateToInr: item.exchangeRateToInr ?? 1,
+          providerCostRaw: item.providerCostRaw ?? 0,
           providerServiceId: item.providerServiceId ?? null,
           providerOrderId: null,
           dispatchStatus: 'pending_dispatch',
           providerCostInr: costPaise / 100,
           profitInr: (item.chargePaise - costPaise) / 100,
           failureReason: null,
+          estimatedCompletion: item.estimatedCompletion ?? null,
+          providerRawStatus: null,
+          lastSyncError: null,
+          syncAttempts: 0,
           lastSyncedAt: null,
         };
+        this.pushHistory(id, null, 'Pending', 'customer_order', `Order placed for ${item.quantity.toLocaleString()} units.`);
+        return order;
       });
 
       this.balanceByUid.set(uid, nextBalance);
       this.spentByUid.set(uid, nextSpent);
       this.totalOrdersByUid.set(uid, nextTotalOrders);
       this.ordersByUid.set(uid, [...created.slice().reverse(), ...existing]);
+      const firstId = created[0]?.id ?? 0;
+      this.pushWalletTx(
+        uid,
+        'order_debit',
+        -totalPaise,
+        nextBalance,
+        String(firstId),
+        created.length === 1
+          ? `Order #${firstId} (${items[0].serviceName})`
+          : `Mass batch (${created.length} orders starting #${firstId})`
+      );
 
       return {
         outcome: 'placed',
@@ -621,47 +788,17 @@ export class EphemeralSerializedStore implements PaymentStore {
     });
   }
 
-  async cancelOrderAtomic(uid: string, orderId: number): Promise<AtomicOrderCancelResult> {
-    return this.withLock(`acct:${uid}`, async () => {
-      const list = this.ordersByUid.get(uid) ?? [];
-      const target = list.find((o) => o.id === orderId);
-      if (!target) {
-        return { outcome: 'not_found', refundedPaise: 0 };
-      }
-      if (target.status === 'Cancelled') {
-        return { outcome: 'already_cancelled', order: { ...target }, refundedPaise: 0 };
-      }
-      if (!target.cancelAllowed || target.status === 'Completed' || target.status === 'Partial') {
-        return { outcome: 'not_cancellable', order: { ...target }, refundedPaise: 0 };
-      }
-      const refundPaise = Math.max(1, Math.round(target.chargeInr * 100));
-      target.status = 'Cancelled';
-      target.cancelAllowed = false;
-      target.remains = 0;
-      target.providerCostInr = 0;
-      target.profitInr = 0;
-
-      const nextBalance = (this.balanceByUid.get(uid) ?? 0) + refundPaise;
-      this.balanceByUid.set(uid, nextBalance);
-      const currentSpent = this.spentByUid.get(uid) ?? 0;
-      this.spentByUid.set(uid, Math.max(0, currentSpent - refundPaise));
-
-      return {
-        outcome: 'cancelled',
-        order: { ...target },
-        refundedPaise: refundPaise,
-        balancePaise: nextBalance,
-      };
-    });
-  }
-
   async requestOrderRefill(uid: string, orderId: number): Promise<SmmOrder | null> {
     return this.withLock(`acct:${uid}`, async () => {
       const list = this.ordersByUid.get(uid) ?? [];
       const target = list.find((o) => o.id === orderId);
-      if (!target || !target.refillAllowed || target.status === 'Cancelled') return null;
+      if (!target || !target.refillAllowed || target.status === 'Cancelled' || target.status === 'Failed') return null;
+      const prev = target.status;
       target.refillRequested = true;
       if (target.status === 'Partial') target.status = 'In Progress';
+      if (target.status !== prev) {
+        this.pushHistory(target.id, prev, target.status, 'customer_order', 'Customer requested refill.');
+      }
       return { ...target };
     });
   }
@@ -678,6 +815,7 @@ export class EphemeralSerializedStore implements PaymentStore {
     const found = this.findOrderRef(input.orderId);
     if (!found) return null;
     const { order } = found;
+    const prevStatus = order.status;
     order.dispatchStatus = input.dispatchStatus;
     if (input.providerName !== undefined) order.providerName = input.providerName;
     if (input.providerServiceId !== undefined) order.providerServiceId = input.providerServiceId;
@@ -689,118 +827,130 @@ export class EphemeralSerializedStore implements PaymentStore {
     }
     if (input.dispatchStatus === 'dispatched' && order.status === 'Pending') {
       order.status = 'In Progress';
+      this.pushHistory(order.id, prevStatus, 'In Progress', 'provider_dispatch', 'Order dispatched to upstream provider.');
     }
     order.lastSyncedAt = new Date().toISOString();
     return { ...order };
   }
 
-  async refundFailedDispatchAtomic(
-    orderId: number,
-    reason: string
-  ): Promise<{ order: SmmOrder; refundedPaise: number } | null> {
+  async markOrderDispatchFailedAtomic(orderId: number, reason: string): Promise<SmmOrder | null> {
     const found = this.findOrderRef(orderId);
     if (!found) return null;
     return this.withLock(`acct:${found.uid}`, async () => {
       const { order, uid } = found;
-      if (order.status === 'Cancelled') {
-        return { order: { ...order }, refundedPaise: 0 };
+      const prevStatus = order.status;
+      if (order.status === 'Failed' || order.status === 'Cancelled') {
+        return { ...order };
       }
-      const refundPaise = Math.max(1, Math.round(order.chargeInr * 100));
-      order.status = 'Cancelled';
+      const cleanReason = reason.trim().slice(0, 240) || 'Provider rejected order';
+      order.status = 'Failed';
       order.dispatchStatus = 'dispatch_failed';
       order.cancelAllowed = false;
-      order.remains = 0;
-      order.providerCostInr = 0;
-      order.profitInr = 0;
-      order.failureReason = reason.slice(0, 240);
+      order.failureReason = cleanReason;
       order.lastSyncedAt = new Date().toISOString();
 
-      const nextBalance = (this.balanceByUid.get(uid) ?? 0) + refundPaise;
-      this.balanceByUid.set(uid, nextBalance);
-      this.spentByUid.set(uid, Math.max(0, (this.spentByUid.get(uid) ?? 0) - refundPaise));
-
+      this.pushHistory(
+        order.id,
+        prevStatus,
+        'Failed',
+        'provider_dispatch',
+        `Dispatch failed (no automatic refund). Admin review required via Support Ticket.`
+      );
       this.pushNotification(
         uid,
-        'dispatch_failed_refunded',
-        `Order #${order.id} could not be fulfilled (${order.failureReason}). ₹${(refundPaise / 100).toFixed(2)} was refunded to your wallet.`,
+        'order_failed',
+        `Order #${order.id} could not be processed upstream. No automatic refund is issued — please open a Support Ticket for review.`,
         order.id
       );
 
-      return { order: { ...order }, refundedPaise: refundPaise };
+      return { ...order };
     });
   }
 
   async syncOrderStatusFromProviderAtomic(input: {
     orderId: number;
     status: OrderStatus;
+    rawStatus?: string | null;
     startCount: number;
     remains: number;
     providerChargePaise: number | null;
-  }): Promise<{ order: SmmOrder; refundedPaise: number } | null> {
+    providerCurrency?: ProviderCurrency;
+    exchangeRateToInr?: number;
+    providerCostRaw?: number | null;
+    source?: 'provider_sync' | 'cron_sync';
+  }): Promise<{ order: SmmOrder; statusChanged: boolean } | null> {
     const found = this.findOrderRef(input.orderId);
     if (!found) return null;
     return this.withLock(`acct:${found.uid}`, async () => {
       const { order, uid } = found;
-      if (order.status === 'Cancelled') {
-        order.lastSyncedAt = new Date().toISOString();
-        return { order: { ...order }, refundedPaise: 0 };
-      }
       const prevStatus = order.status;
+      const source = input.source ?? 'provider_sync';
+      if (order.status === 'Cancelled' || order.status === 'Failed') {
+        order.lastSyncedAt = new Date().toISOString();
+        return { order: { ...order }, statusChanged: false };
+      }
       const chargePaise = Math.max(1, Math.round(order.chargeInr * 100));
       const clampedRemains = Math.max(0, Math.min(order.quantity, Math.floor(input.remains)));
-      let refundedPaise = 0;
+      const nextRemains = input.status === 'Completed' ? 0 : clampedRemains;
+      const completedQuantity = Math.max(0, order.quantity - nextRemains);
 
-      if (input.status === 'Cancelled') {
-        refundedPaise = chargePaise;
-        order.status = 'Cancelled';
-        order.remains = 0;
-        order.cancelAllowed = false;
-        order.providerCostInr = 0;
-        order.profitInr = 0;
-        this.balanceByUid.set(uid, (this.balanceByUid.get(uid) ?? 0) + refundedPaise);
-        this.spentByUid.set(uid, Math.max(0, (this.spentByUid.get(uid) ?? 0) - refundedPaise));
-        this.pushNotification(
-          uid,
-          'dispatch_failed_refunded',
-          `Order #${order.id} was cancelled upstream. ₹${(refundedPaise / 100).toFixed(2)} has been refunded to your wallet.`,
-          order.id
+      order.status = input.status;
+      order.startCount = input.startCount;
+      order.remains = nextRemains;
+      order.completedQuantity = completedQuantity;
+      order.cancelAllowed = false;
+      order.providerRawStatus = input.rawStatus ?? order.providerRawStatus ?? null;
+      order.lastSyncError = null;
+      order.syncAttempts = (order.syncAttempts ?? 0) + 1;
+      if (input.providerCurrency) order.providerCurrency = input.providerCurrency;
+      if (input.exchangeRateToInr !== undefined) order.exchangeRateToInr = input.exchangeRateToInr;
+      if (input.providerCostRaw !== undefined && input.providerCostRaw !== null) {
+        order.providerCostRaw = input.providerCostRaw;
+      }
+      if (input.providerChargePaise !== null) {
+        order.providerCostInr = input.providerChargePaise / 100;
+        order.profitInr = (chargePaise - input.providerChargePaise) / 100;
+      }
+
+      const statusChanged = input.status !== prevStatus;
+      if (statusChanged) {
+        this.pushHistory(
+          order.id,
+          prevStatus,
+          input.status,
+          source,
+          input.status === 'Partial'
+            ? `Provider reported Partial (${completedQuantity.toLocaleString()} delivered, ${clampedRemains.toLocaleString()} remaining). No automatic refund.`
+            : input.status === 'Cancelled' || input.status === 'Failed'
+              ? `Provider reported ${input.status}. No automatic refund — review via Support Ticket.`
+              : `Status updated from ${prevStatus} to ${input.status}.`
         );
-      } else if (input.status === 'Partial' && prevStatus !== 'Partial' && clampedRemains > 0) {
-        refundedPaise = Math.min(chargePaise, Math.round((chargePaise * clampedRemains) / order.quantity));
-        order.status = 'Partial';
-        order.startCount = input.startCount;
-        order.remains = clampedRemains;
-        order.cancelAllowed = false;
-        if (input.providerChargePaise !== null) {
-          order.providerCostInr = input.providerChargePaise / 100;
-        }
-        const netCharge = chargePaise - refundedPaise;
-        const costPaise = Math.round((order.providerCostInr ?? 0) * 100);
-        order.profitInr = (netCharge - costPaise) / 100;
-        if (refundedPaise > 0) {
-          this.balanceByUid.set(uid, (this.balanceByUid.get(uid) ?? 0) + refundedPaise);
-          this.spentByUid.set(uid, Math.max(0, (this.spentByUid.get(uid) ?? 0) - refundedPaise));
-          this.pushNotification(
-            uid,
-            'partial_refunded',
-            `Order #${order.id} finished partially (${clampedRemains} remaining). ₹${(refundedPaise / 100).toFixed(2)} was refunded to your wallet.`,
-            order.id
-          );
-        }
-      } else {
-        order.status = input.status;
-        order.startCount = input.startCount;
-        order.remains = input.status === 'Completed' ? 0 : clampedRemains;
-        if (input.status === 'Completed') order.cancelAllowed = false;
-        if (input.providerChargePaise !== null) {
-          order.providerCostInr = input.providerChargePaise / 100;
-          order.profitInr = (chargePaise - input.providerChargePaise) / 100;
-        }
-        if (input.status === 'Completed' && prevStatus !== 'Completed') {
+        if (input.status === 'Completed') {
           this.pushNotification(
             uid,
             'order_completed',
             `Order #${order.id} (${order.serviceName}) completed successfully.`,
+            order.id
+          );
+        } else if (input.status === 'Partial') {
+          this.pushNotification(
+            uid,
+            'order_partial',
+            `Order #${order.id} finished partially (${clampedRemains.toLocaleString()} remaining). No automatic refund — open a Support Ticket if you need review.`,
+            order.id
+          );
+        } else if (input.status === 'Failed') {
+          this.pushNotification(
+            uid,
+            'order_failed',
+            `Order #${order.id} was marked Failed upstream. No automatic refund — open a Support Ticket for review.`,
+            order.id
+          );
+        } else if (input.status === 'Cancelled') {
+          this.pushNotification(
+            uid,
+            'order_cancelled',
+            `Order #${order.id} was marked Cancelled upstream. No automatic refund — open a Support Ticket for review.`,
             order.id
           );
         }
@@ -808,8 +958,15 @@ export class EphemeralSerializedStore implements PaymentStore {
 
       order.dispatchStatus = 'synced';
       order.lastSyncedAt = new Date().toISOString();
-      return { order: { ...order }, refundedPaise };
+      return { order: { ...order }, statusChanged };
     });
+  }
+
+  async recordOrderSyncError(orderId: number, errorMessage: string): Promise<void> {
+    const found = this.findOrderRef(orderId);
+    if (!found) return;
+    found.order.lastSyncError = errorMessage.trim().slice(0, 240);
+    found.order.syncAttempts = (found.order.syncAttempts ?? 0) + 1;
   }
 
   async listNotifications(uid: string): Promise<OrderNotification[]> {
@@ -863,6 +1020,8 @@ export class EphemeralSerializedStore implements PaymentStore {
       reviewsCount: existing?.reviewsCount ?? 'New',
       serviceKind: input.serviceKind,
       isActive: input.isActive,
+      providerName: input.providerName ?? existing?.providerName ?? 'luvsmm',
+      providerCurrency: input.providerCurrency ?? existing?.providerCurrency ?? 'USD',
       providerServiceId: input.providerServiceId,
       providerRatePer1kInr: input.providerRatePer1kInr,
       markupPercent: input.markupPercent,
@@ -872,7 +1031,10 @@ export class EphemeralSerializedStore implements PaymentStore {
   }
 
   async listTickets(uid: string): Promise<SupportTicket[]> {
-    return (this.ticketsByUid.get(uid) ?? []).map((t) => ({ ...t, messages: [...t.messages] }));
+    return (this.ticketsByUid.get(uid) ?? []).map(({ internalNotes: _internalNotes, ...rest }) => ({
+      ...rest,
+      messages: [...rest.messages],
+    }));
   }
 
   async createTicket(
@@ -1033,38 +1195,78 @@ export class EphemeralSerializedStore implements PaymentStore {
     const allOrders = Array.from(this.ordersByUid.values()).flat();
     let totalWalletLiabilityPaise = 0;
     for (const bal of this.balanceByUid.values()) totalWalletLiabilityPaise += bal;
+    let totalOrderSpendingPaise = 0;
+    for (const s of this.spentByUid.values()) totalOrderSpendingPaise += s;
     let totalDepositsPaise = 0;
+    let promoBonusesPaise = 0;
     for (const entries of this.ledgerByUid.values()) {
-      for (const e of entries) totalDepositsPaise += e.verifiedAmountPaise;
+      for (const e of entries) {
+        totalDepositsPaise += e.verifiedAmountPaise;
+        promoBonusesPaise += e.bonusPaise;
+      }
     }
     let totalRevenuePaise = 0;
     let totalCostPaise = 0;
-    let totalProfitPaise = 0;
     let pendingOrders = 0;
+    let failedOrders = 0;
     for (const o of allOrders) {
-      if (o.status !== 'Cancelled') {
-        totalRevenuePaise += Math.round(o.chargeInr * 100);
-        totalCostPaise += Math.round((o.providerCostInr ?? 0) * 100);
-        totalProfitPaise += Math.round((o.profitInr ?? 0) * 100);
-      }
+      totalRevenuePaise += Math.round(o.chargeInr * 100);
+      totalCostPaise += Math.round((o.providerCostInr ?? 0) * 100);
       if (o.status === 'Pending' || o.status === 'In Progress' || o.status === 'Processing') {
         pendingOrders += 1;
       }
+      if (o.status === 'Failed') {
+        failedOrders += 1;
+      }
     }
+    const grossMarginPaise = totalRevenuePaise - totalCostPaise;
+
+    let manualCreditsPaise = 0;
+    let manualDebitsPaise = 0;
+    for (const adj of this.manualAdjustments) {
+      const p = Math.round(adj.deltaInr * 100);
+      if (p > 0) manualCreditsPaise += p;
+      else manualDebitsPaise += Math.abs(p);
+    }
+    const manualNetPaise = manualCreditsPaise - manualDebitsPaise;
+
+    let gatewayFeesPaise = 0;
+    let providerTopupsPaise = 0;
+    let otherExpensesPaise = 0;
+    for (const exp of this.businessExpenses) {
+      const p = Math.round(exp.amountInr * 100);
+      if (exp.category === 'gateway_fee') gatewayFeesPaise += p;
+      else if (exp.category === 'provider_topup') providerTopupsPaise += p;
+      else otherExpensesPaise += p;
+    }
+
+    const netProfitPaise =
+      grossMarginPaise - promoBonusesPaise - gatewayFeesPaise - otherExpensesPaise - manualNetPaise;
+
     const openTickets = Array.from(this.ticketsByUid.values())
       .flat()
-      .filter((t) => t.status === 'Open').length;
+      .filter((t) => t.status === 'Open' || t.status === 'Under Review').length;
     const newInquiries = this.inquiries.filter((i) => i.status === 'New').length;
     const uids = new Set([...this.balanceByUid.keys(), ...this.ordersByUid.keys()]);
     return {
       totalUsers: uids.size,
       totalWalletLiabilityInr: totalWalletLiabilityPaise / 100,
       totalDepositsInr: totalDepositsPaise / 100,
+      totalOrderSpendingInr: totalOrderSpendingPaise / 100,
       totalOrders: allOrders.length,
       pendingOrders,
+      failedOrders,
       totalRevenueInr: totalRevenuePaise / 100,
       totalProviderCostInr: totalCostPaise / 100,
-      netProfitInr: totalProfitPaise / 100,
+      grossMarginInr: grossMarginPaise / 100,
+      promoBonusesInr: promoBonusesPaise / 100,
+      manualAdjustmentCreditsInr: manualCreditsPaise / 100,
+      manualAdjustmentDebitsInr: manualDebitsPaise / 100,
+      manualAdjustmentsNetInr: manualNetPaise / 100,
+      gatewayFeesInr: gatewayFeesPaise / 100,
+      providerTopupsInr: providerTopupsPaise / 100,
+      otherExpensesInr: otherExpensesPaise / 100,
+      netProfitInr: netProfitPaise / 100,
       openTickets,
       newInquiries,
     };
@@ -1090,32 +1292,17 @@ export class EphemeralSerializedStore implements PaymentStore {
     providerOrderId?: string | null;
     providerCostPaise?: number;
     failureReason?: string | null;
-    refundFull?: boolean;
     actorEmail: string;
-  }): Promise<{ order: SmmOrder; refundedPaise: number } | null> {
+  }): Promise<{ order: SmmOrder } | null> {
     const found = this.findOrderRef(input.orderId);
     if (!found) return null;
-    if (input.refundFull) {
-      const refunded = await this.refundFailedDispatchAtomic(
-        input.orderId,
-        input.failureReason || `Refunded by admin (${input.actorEmail})`
-      );
-      if (refunded) {
-        await this.logAdminAction({
-          actorEmail: input.actorEmail,
-          action: 'order_manual_refund',
-          targetType: 'smm_order',
-          targetId: String(input.orderId),
-          details: { refundedPaise: refunded.refundedPaise, reason: input.failureReason ?? null },
-        });
-      }
-      return refunded;
-    }
     const { order } = found;
+    const prevStatus = order.status;
     if (input.status) {
       order.status = input.status;
       if (input.status === 'Completed') {
         order.remains = 0;
+        order.completedQuantity = order.quantity;
         order.cancelAllowed = false;
       }
     }
@@ -1127,6 +1314,9 @@ export class EphemeralSerializedStore implements PaymentStore {
       order.profitInr = (Math.round(order.chargeInr * 100) - input.providerCostPaise) / 100;
     }
     order.lastSyncedAt = new Date().toISOString();
+    if (input.status && input.status !== prevStatus) {
+      this.pushHistory(order.id, prevStatus, input.status, 'admin', `Updated by ${input.actorEmail}.`);
+    }
     await this.logAdminAction({
       actorEmail: input.actorEmail,
       action: 'order_admin_update',
@@ -1134,11 +1324,11 @@ export class EphemeralSerializedStore implements PaymentStore {
       targetId: String(input.orderId),
       details: { status: order.status, dispatchStatus: order.dispatchStatus },
     });
-    return { order: { ...order }, refundedPaise: 0 };
+    return { order: { ...order } };
   }
 
   async listAllCustomersForAdmin(limit = 200): Promise<AdminCustomerSummary[]> {
-    const emailByUid = new Map<string, string>();
+    const emailByUid = new Map<string, string>(this.emailByUid);
     for (const sess of this.sessions.values()) {
       if (sess.email) emailByUid.set(sess.uid, sess.email);
     }
@@ -1162,28 +1352,119 @@ export class EphemeralSerializedStore implements PaymentStore {
       }));
   }
 
-  async adjustCustomerWalletAtomic(input: {
+  async applyManualAdjustmentAtomic(input: {
     uid: string;
     deltaPaise: number;
     reason: string;
     actorEmail: string;
-  }): Promise<{ ok: boolean; balancePaise: number; error?: string }> {
+    idempotencyKey: string;
+    orderId?: number | null;
+    ticketId?: number | null;
+  }): Promise<{
+    ok: boolean;
+    duplicate?: boolean;
+    balancePaise: number;
+    adjustment?: ManualAdjustmentRecord;
+    error?: string;
+  }> {
     return this.withLock(`acct:${input.uid}`, async () => {
+      const cleanKey = input.idempotencyKey.trim();
+      if (this.adjustmentKeys.has(cleanKey)) {
+        return {
+          ok: false,
+          duplicate: true,
+          balancePaise: this.balanceByUid.get(input.uid) ?? 0,
+          error: 'This manual adjustment key was already processed (duplicate blocked).',
+        };
+      }
       const cur = this.balanceByUid.get(input.uid) ?? 0;
       const next = cur + input.deltaPaise;
       if (next < 0) {
         return { ok: false, balancePaise: cur, error: 'Wallet balance cannot go below ₹0.00.' };
       }
       this.balanceByUid.set(input.uid, next);
+      this.adjustmentKeys.add(cleanKey);
+
+      const txType = input.deltaPaise >= 0 ? 'manual_adjustment_credit' : 'manual_adjustment_debit';
+      const tx = this.pushWalletTx(
+        input.uid,
+        txType,
+        input.deltaPaise,
+        next,
+        input.orderId ? `ORDER-${input.orderId}` : input.ticketId ? `TKT-${input.ticketId}` : cleanKey,
+        `Manual adjustment by ${input.actorEmail}: ${input.reason}`
+      );
+      const adjustment: ManualAdjustmentRecord = {
+        adjustmentId: `ADJ_${crypto.randomBytes(6).toString('hex').toUpperCase()}`,
+        idempotencyKey: cleanKey,
+        uid: input.uid,
+        orderId: input.orderId ?? null,
+        ticketId: input.ticketId ?? null,
+        deltaInr: input.deltaPaise / 100,
+        reason: input.reason,
+        actorEmail: input.actorEmail,
+        txId: tx.txId,
+        createdAt: new Date().toISOString(),
+      };
+      this.manualAdjustments.unshift(adjustment);
+      this.pushNotification(
+        input.uid,
+        'manual_adjustment',
+        `A manual wallet adjustment of ${input.deltaPaise >= 0 ? '+' : '-'}₹${(Math.abs(input.deltaPaise) / 100).toFixed(2)} was applied by support: ${input.reason}`,
+        input.orderId ?? null
+      );
       await this.logAdminAction({
         actorEmail: input.actorEmail,
-        action: input.deltaPaise >= 0 ? 'wallet_admin_credit' : 'wallet_admin_debit',
+        action: txType,
         targetType: 'wallet_account',
         targetId: input.uid,
-        details: { deltaPaise: input.deltaPaise, balanceAfterPaise: next, reason: input.reason },
+        details: {
+          adjustmentId: adjustment.adjustmentId,
+          idempotencyKey: cleanKey,
+          deltaPaise: input.deltaPaise,
+          balanceAfterPaise: next,
+          orderId: input.orderId ?? null,
+          ticketId: input.ticketId ?? null,
+          reason: input.reason,
+        },
       });
-      return { ok: true, balancePaise: next };
+      return { ok: true, balancePaise: next, adjustment };
     });
+  }
+
+  async listManualAdjustments(limit = 100): Promise<ManualAdjustmentRecord[]> {
+    return this.manualAdjustments.slice(0, limit).map((a) => ({ ...a }));
+  }
+
+  async recordBusinessExpense(input: {
+    category: BusinessExpenseCategory;
+    amountPaise: number;
+    description: string;
+    referenceId?: string | null;
+    recordedBy: string;
+  }): Promise<BusinessExpenseRecord> {
+    const rec: BusinessExpenseRecord = {
+      id: this.nextExpenseId++,
+      category: input.category,
+      amountInr: input.amountPaise / 100,
+      description: input.description.trim().slice(0, 240),
+      referenceId: input.referenceId?.trim() || null,
+      recordedBy: input.recordedBy,
+      createdAt: new Date().toISOString(),
+    };
+    this.businessExpenses.unshift(rec);
+    await this.logAdminAction({
+      actorEmail: input.recordedBy,
+      action: 'business_expense_recorded',
+      targetType: 'business_expense',
+      targetId: String(rec.id),
+      details: { category: rec.category, amountPaise: input.amountPaise },
+    });
+    return { ...rec };
+  }
+
+  async listBusinessExpenses(limit = 100): Promise<BusinessExpenseRecord[]> {
+    return this.businessExpenses.slice(0, limit).map((e) => ({ ...e }));
   }
 
   async listAllPaymentsForAdmin(
@@ -1229,7 +1510,12 @@ export class EphemeralSerializedStore implements PaymentStore {
     const out: Array<SupportTicket & { uid: string }> = [];
     for (const [uid, list] of this.ticketsByUid.entries()) {
       for (const t of list) {
-        out.push({ ...t, uid, messages: [...t.messages] });
+        out.push({
+          ...t,
+          uid,
+          messages: [...t.messages],
+          internalNotes: t.internalNotes ? [...t.internalNotes] : [],
+        });
       }
     }
     return out.sort((a, b) => b.id - a.id).slice(0, limit);
@@ -1245,7 +1531,7 @@ export class EphemeralSerializedStore implements PaymentStore {
       const hit = list.find((t) => t.id === input.ticketId);
       if (!hit) continue;
       const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
-      hit.status = input.status ?? 'Answered';
+      hit.status = input.status ?? 'Awaiting Customer';
       hit.updatedAt = now;
       hit.messages = [...hit.messages, { sender: 'support', text: input.text.trim(), time: now }];
       this.pushNotification(
@@ -1261,7 +1547,32 @@ export class EphemeralSerializedStore implements PaymentStore {
         targetId: String(input.ticketId),
         details: { status: hit.status },
       });
-      return { ...hit, messages: [...hit.messages] };
+      return { ...hit, messages: [...hit.messages], internalNotes: hit.internalNotes ? [...hit.internalNotes] : [] };
+    }
+    return null;
+  }
+
+  async adminAddTicketInternalNote(input: {
+    ticketId: number;
+    text: string;
+    actorEmail: string;
+  }): Promise<SupportTicket | null> {
+    for (const list of this.ticketsByUid.values()) {
+      const hit = list.find((t) => t.id === input.ticketId);
+      if (!hit) continue;
+      const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      hit.internalNotes = [
+        ...(hit.internalNotes ?? []),
+        { actorEmail: input.actorEmail, text: input.text.trim(), time: now },
+      ];
+      await this.logAdminAction({
+        actorEmail: input.actorEmail,
+        action: 'ticket_internal_note_added',
+        targetType: 'support_ticket',
+        targetId: String(input.ticketId),
+        details: { noteLength: input.text.trim().length },
+      });
+      return { ...hit, messages: [...hit.messages], internalNotes: [...hit.internalNotes] };
     }
     return null;
   }

@@ -48,8 +48,18 @@
       "destination": "/api/site?route=notifications"
     },
     {
+      "source": "/api/cron/sync-orders",
+      "destination": "/api/site?route=cron-sync"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/sync-orders",
+      "schedule": "0 3 * * *"
     }
   ]
 }

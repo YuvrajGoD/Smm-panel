@@ -739,7 +739,7 @@ export async function handleWalletSummary(
       return;
     }
     try {
-      await store.syncUserApiKey(user.uid, cleanKey);
+      await store.syncUserApiKey(user.uid, cleanKey, user.email);
       sendJson(res, 200, { ok: true });
     } catch {
       auditLog('database_write_failed', { route: 'wallet_summary_sync_key' });

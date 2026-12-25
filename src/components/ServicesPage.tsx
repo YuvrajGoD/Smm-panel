@@ -308,7 +308,9 @@ export const ServicesPage: React.FC = () => {
                     <span className="text-sm font-extrabold text-slate-900 truncate">{group.category}</span>
                   </div>
                   <div className="flex items-center gap-2 text-xs font-bold text-violet-700 shrink-0">
-                    <span className="tabular-nums">{group.items.length} Services</span>
+                    <span className="tabular-nums">
+                      {group.items.length} {group.items.length === 1 ? 'Service' : 'Services'}
+                    </span>
                     {isCollapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
                   </div>
                 </button>
@@ -450,7 +452,7 @@ export const ServicesPage: React.FC = () => {
                 <div className="rounded-xl bg-slate-50 p-3">
                   <div className="text-slate-500">Cancel Support</div>
                   <div className="font-bold text-slate-900 mt-0.5">
-                    {activeService.cancel ? 'Supported before dispatch' : 'Not available'}
+                    Submit a Support Ticket for review
                   </div>
                 </div>
               </div>

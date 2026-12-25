@@ -262,6 +262,47 @@ export function getLuvSmmConfig(): { apiKey: string; apiUrl: string } | null {
   return { apiKey, apiUrl };
 }
 
+export function getExchangeRateToInr(currency: string | undefined | null): number {
+  const cur = (currency || 'INR').trim().toUpperCase();
+  if (cur === 'INR') return 1;
+  if (cur === 'USD') {
+    const raw = Number((process.env.USD_TO_INR_RATE || '').trim());
+    return Number.isFinite(raw) && raw > 1 && raw < 500 ? raw : 84;
+  }
+  if (cur === 'EUR') {
+    const raw = Number((process.env.EUR_TO_INR_RATE || '').trim());
+    return Number.isFinite(raw) && raw > 1 && raw < 500 ? raw : 91;
+  }
+  return 1;
+}
+
+export function getCronSecret(): string | null {
+  const secret = (process.env.CRON_SECRET || '').trim();
+  return secret.length >= 16 ? secret : null;
+}
+
+export function verifyCronBearerToken(req: ApiRequest): boolean {
+  const expected = getCronSecret();
+  if (!expected) return false;
+  const authHeader = getSingleHeader(req, 'authorization');
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+  const provided = authHeader.slice(7).trim();
+  if (!provided || provided.length !== expected.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(provided, 'utf8'), Buffer.from(expected, 'utf8'));
+}
+
+export function sanitizeProviderErrorForCustomer(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/https?:\/\/\S+/gi, '[upstream]')
+    .replace(/luvsmm/gi, 'upstream provider')
+    .replace(/key=[a-zA-Z0-9_-]+/gi, 'key=[redacted]')
+    .replace(/psm_live_[a-zA-Z0-9]+/gi, '[redacted]')
+    .trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, 180);
+}
+
 export function getCanonicalAppUrl(): string {
   const configured = (process.env.APP_URL || '').trim();
   if (configured && /^https:\/\//i.test(configured)) {

@@ -270,7 +270,7 @@ export const FAQ_ITEMS: Record<(typeof FAQ_CATEGORIES)[number], { q: string; a: 
     },
     {
       q: 'Why is PulseSMM considered the best SMM panel for resellers?',
-      a: 'Resellers rely on PulseSMM for raw wholesale margins, instant auto-refunds on partial orders, 1-click refill warranties, 0%-fee UPI deposits, and a documented v2.0 REST API with Child Panel support.',
+      a: 'Resellers rely on PulseSMM for clear wholesale margins, transparent order tracking, dedicated Support Ticket review for partial or failed orders, 0%-fee UPI deposits, and a documented v2.0 REST API with Child Panel support.',
     },
   ],
   'Choose an SMM': [
@@ -316,7 +316,7 @@ export const FAQ_ITEMS: Record<(typeof FAQ_CATEGORIES)[number], { q: string; a: 
     },
     {
       q: 'What happens if a client submits a private account URL?',
-      a: 'Our pre-flight order validator flags unreachable or private targets and automatically refunds any unfulfilled balance back to your wallet escrow.',
+      a: 'Our order validation flags unreachable or private targets and marks them Failed if rejected upstream. No automatic refund is issued — open a Support Ticket with your Order ID for admin review.',
     },
   ],
 };
@@ -367,8 +367,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
           'Direct Indian provider nodes offer localized profiles and realistic drip-feed pacing tailored specifically for Indian Creator and Business audiences.',
         ],
         bullets: [
-          'Direct competitive rates/1K wholesale floor pricing',
-          'Instant auto-refunds back to wallet escrow',
+          'Transparent order tracking with status history timelines',
+          'Dedicated Support Ticket review for failed or partial orders',
           '24/7 WhatsApp support in English and Hindi',
         ],
       },
@@ -455,10 +455,10 @@ export const BLOG_ARTICLES: BlogArticle[] = [
       },
       {
         heading: 'Five Signals of a True Wholesale Provider',
-        body: ['Evaluate uptime, automated refund handling, and API clarity before depositing bulk balances.'],
+        body: ['Evaluate uptime, clear ticket-based dispute handling, and API clarity before depositing bulk balances.'],
         bullets: [
           'Documented v2.0 REST API with batch status endpoints',
-          'Instant auto-refund when partial orders complete',
+          'Audited Support Ticket review for failed or partial orders',
           'Transparent min/max limits and average start times',
           'Active 24/7 WhatsApp and ticket response SLA',
         ],
@@ -539,7 +539,7 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
     "min": "1000",
     "max": "1000000",
     "refill": false,
-    "cancel": true
+    "cancel": false
   },
   {
     "service": 1526,
@@ -550,7 +550,7 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
     "min": "500",
     "max": "5000000",
     "refill": true,
-    "cancel": true
+    "cancel": false
   }
 ]`,
   },
@@ -717,7 +717,7 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
     title: 'Create Cancel',
     action: 'cancel',
     badge: 'POST',
-    description: 'Request cancellation for eligible pending orders before upstream push.',
+    description: 'Self-service cancellations are disabled. Submit a Support Ticket with your Order ID for admin review.',
     params: [
       { name: 'key', type: 'string', required: true, description: 'Your unique API secret key.' },
       { name: 'action', type: 'string', required: true, description: 'Set value to cancel' },
@@ -729,9 +729,9 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
       python: `requests.post("https://smm-panel-beta-tan.vercel.app/api/v2", data={"key": "YOUR_API_KEY", "action": "cancel", "orders": "849201"})`,
       node: `fetch('https://smm-panel-beta-tan.vercel.app/api/v2', { method: 'POST', body: new URLSearchParams({ key: 'YOUR_API_KEY', action: 'cancel', orders: '849201' }) })`,
     },
-    responseJson: `[
-  { "order": 849201, "cancel": 1 }
-]`,
+    responseJson: `{
+  "error": "Self-service order cancellation is disabled. Please submit a Support Ticket for review."
+}`,
   },
   {
     id: 'balance',
@@ -1201,11 +1201,11 @@ export const PLATFORM_PAGES: Record<string, PlatformPageConfig> = {
 };
 
 export const SLA_MATRIX = [
-  { platform: 'Instagram Growth', start: '0 – 15 Minutes', capacity: '10K – 100K / Day', warranty: '30 – 365 Days', cancel: 'If In Queue (< 5m)', refund: 'Auto on Partial/Stall' },
-  { platform: 'YouTube Views & Subs', start: '0 – 1 Hour', capacity: '5K – 50K / Day', warranty: 'Lifetime Guaranteed', cancel: 'Prior to upstream push', refund: 'Auto on Partial/Stall' },
-  { platform: 'Telegram Members/Views', start: '0 – 2 Minutes', capacity: '50K – 500K / Day', warranty: '30 – 60 Days', cancel: 'Instant Execution', refund: 'Auto on Invalid Channel' },
-  { platform: 'Facebook Page Likes', start: '10 – 30 Minutes', capacity: '2K – 20K / Day', warranty: '30 – 90 Days', cancel: 'Prior to server push', refund: 'Auto on Partial/Stall' },
-  { platform: 'Wholesale REST API', start: '< 250ms API ping', capacity: 'Unlimited Threads', warranty: 'Per Endpoint Tag', cancel: 'Via API /cancel', refund: 'Instant JSON Callback' },
+  { platform: 'Instagram Growth', start: '0 – 15 Minutes', capacity: '10K – 100K / Day', warranty: '30 – 365 Days', cancel: 'Via Support Ticket', refund: 'Manual review only' },
+  { platform: 'YouTube Views & Subs', start: '0 – 1 Hour', capacity: '5K – 50K / Day', warranty: 'Lifetime Guaranteed', cancel: 'Via Support Ticket', refund: 'Manual review only' },
+  { platform: 'Telegram Members/Views', start: '0 – 2 Minutes', capacity: '50K – 500K / Day', warranty: '30 – 60 Days', cancel: 'Via Support Ticket', refund: 'Manual review only' },
+  { platform: 'Facebook Page Likes', start: '10 – 30 Minutes', capacity: '2K – 20K / Day', warranty: '30 – 90 Days', cancel: 'Via Support Ticket', refund: 'Manual review only' },
+  { platform: 'Wholesale REST API', start: '< 250ms API ping', capacity: 'Unlimited Threads', warranty: 'Per Endpoint Tag', cancel: 'Disabled (Ticket)', refund: 'Manual review only' },
 ];
 
 export const VIDEO_TUTORIALS = [
@@ -1214,5 +1214,5 @@ export const VIDEO_TUTORIALS = [
   { title: 'Using Drip-Feed & Mass Order for Agency Campaigns', duration: '06:05', category: 'Resellers', summary: 'Split bulk campaigns across staggered intervals and submit 50+ client URLs in one click using the ID | Link | Qty format.' },
   { title: 'Connecting PulseSMM REST API v2 to Your Child Panel', duration: '07:20', category: 'API', summary: 'Generate your API key, call action=services, sync pricing automatically, and enable webhook status polling.' },
   { title: 'Reaching 4,000 YouTube Watch Hours Safely', duration: '05:54', category: 'YouTube', summary: 'Video length requirements, pacing best practices, and how to track verified watch time inside YouTube Studio.' },
-  { title: 'Triggering 1-Click Auto-Refills & Auto-Refund Checks', duration: '02:51', category: 'Support', summary: 'Understand partial order escrow refunds and request instant warranty top-ups without opening support tickets.' },
+  { title: 'Tracking Order Status & Opening Support Tickets', duration: '02:51', category: 'Support', summary: 'Check order progress timelines, request eligible refills, and submit a Support Ticket for failed or partial order reviews.' },
 ];

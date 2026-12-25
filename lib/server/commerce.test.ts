@@ -3,12 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
+import { handleAdmin } from './adminHandlers.ts';
 import { handleApiV2, handleChildPanels, handleOrders, handleTickets } from './commerceHandlers.ts';
 import { handleWalletSummary } from './famgatewayHandlers.ts';
 import { NeonPaymentStore } from './neonPaymentStore.ts';
 import { createMockPgPool } from './neonPaymentStore.test.ts';
 import { isProductionDatabaseMissing, type QrSessionRecord } from './paymentStore.ts';
 import { clearRateLimitsForTests, type ApiRequest, type ApiResponse } from './security.ts';
+import { handleCatalog, handleCronSync } from './siteHandlers.ts';
 
 function makeSession(overrides: Partial<QrSessionRecord> = {}): QrSessionRecord {
   const now = Date.now();
@@ -207,28 +209,35 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
   assert.equal(listRes.statusCode, 200);
   assert.equal((listRes.jsonBody.orders as unknown[]).length, 1);
 
-  // Concurrent cancel requests must refund ₹12.00 EXACTLY ONCE
+  // Self-service cancel requests MUST be rejected (HTTP 400) — NO auto-refunds!
   const c1 = makeRes();
-  const c2 = makeRes();
-  await Promise.all([
-    handleOrders(
-      makeReq({ method: 'POST', rawBody: JSON.stringify({ action: 'cancel', orderId: createdOrder.id }) }),
-      c1.res,
-      { store: freshStore, verifyUser: aliceVerify }
-    ),
-    handleOrders(
-      makeReq({ method: 'POST', rawBody: JSON.stringify({ action: 'cancel', orderId: createdOrder.id }) }),
-      c2.res,
-      { store: freshStore, verifyUser: aliceVerify }
-    ),
-  ]);
-  const statuses = [c1.statusCode, c2.statusCode].sort();
-  assert.deepEqual(statuses, [200, 409]);
+  await handleOrders(
+    makeReq({ method: 'POST', rawBody: JSON.stringify({ action: 'cancel', orderId: createdOrder.id }) }),
+    c1.res,
+    { store: freshStore, verifyUser: aliceVerify }
+  );
+  assert.equal(c1.statusCode, 400);
   const finalWallet = await freshStore.getWalletSummary('user_alice');
-  assert.equal(finalWallet.balancePaise, 250000);
-  assert.equal(finalWallet.spentPaise, 0);
+  assert.equal(finalWallet.balancePaise, 248800);
+  assert.equal(finalWallet.spentPaise, 1200);
+  assert.equal(finalWallet.totalDepositedPaise, 250000);
+  assert.ok(finalWallet.transactions.length >= 1);
 
-  // Over-budget mass order -> 402 without modifying wallet (1,000,000 x ₹12/1k = ₹12,000 > ₹2,500)
+  // Order details returns owner-scoped order + status history without internal provider fields
+  const detailsRes = makeRes();
+  await handleOrders(
+    makeReq({ method: 'POST', rawBody: JSON.stringify({ action: 'details', orderId: createdOrder.id }) }),
+    detailsRes.res,
+    { store: freshStore, verifyUser: aliceVerify }
+  );
+  assert.equal(detailsRes.statusCode, 200);
+  const detOrder = detailsRes.jsonBody.order as Record<string, unknown>;
+  assert.equal('providerOrderId' in detOrder, false);
+  assert.equal('providerCostInr' in detOrder, false);
+  assert.equal('profitInr' in detOrder, false);
+  assert.ok((detailsRes.jsonBody.history as unknown[]).length >= 1);
+
+  // Over-budget mass order -> 402 without modifying wallet (1,000,000 x ₹12/1k = ₹12,000 > ₹2,488)
   const brokeRes = makeRes();
   await handleOrders(
     makeReq({
@@ -242,7 +251,7 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
     { store: freshStore, verifyUser: aliceVerify }
   );
   assert.equal(brokeRes.statusCode, 402);
-  assert.equal((await freshStore.getWalletSummary('user_alice')).balancePaise, 250000);
+  assert.equal((await freshStore.getWalletSummary('user_alice')).balancePaise, 248800);
 });
 
 test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlencoded workflow succeed end-to-end', async () => {
@@ -389,4 +398,244 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
     { store, verifyUser: async () => ({ uid: 'user_bob', email: 'bob@example.com' }) }
   );
   assert.equal(cpDup.statusCode, 409);
+
+  // API v2 services strips wholesale fields and sets cancel: false
+  const v2Svcs = makeRes();
+  await handleApiV2(
+    makeReq({ method: 'POST', rawBody: `key=${apiKey}&action=services` }),
+    v2Svcs.res,
+    { store }
+  );
+  assert.equal(v2Svcs.statusCode, 200);
+  const firstSvc = (v2Svcs.jsonBody as unknown as Array<Record<string, unknown>>)[0];
+  assert.equal(firstSvc.cancel, false);
+  assert.equal('providerRatePer1kInr' in firstSvc, false);
+  assert.equal('providerServiceId' in firstSvc, false);
+  assert.equal('markupPercent' in firstSvc, false);
+
+  // API v2 cancel is disabled (returns standard v2 error object, no refund)
+  const v2Cancel = makeRes();
+  await handleApiV2(
+    makeReq({ method: 'POST', rawBody: `key=${apiKey}&action=cancel&orders=${apiOrderId}` }),
+    v2Cancel.res,
+    { store }
+  );
+  assert.equal(v2Cancel.statusCode, 200);
+  const cancelArr = v2Cancel.jsonBody as unknown as Array<{ order: number; cancel: { error: string } }>;
+  assert.equal(cancelArr[0].order, apiOrderId);
+  assert.match(cancelArr[0].cancel.error, /support ticket/i);
+});
+
+test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, internal ticket notes, cron auth, and reseller overview financials', async () => {
+  clearRateLimitsForTests();
+  const prevOwner = process.env.ADMIN_OWNER_EMAIL;
+  const prevCron = process.env.CRON_SECRET;
+  process.env.ADMIN_OWNER_EMAIL = 'yuvrajfack@gmail.com';
+  try {
+    const { pool } = createMockPgPool();
+    const store = new NeonPaymentStore(pool);
+    const ownerVerify = async () => ({ uid: 'owner_uid', email: 'yuvrajfack@gmail.com' });
+    const aliceVerify = async () => ({ uid: 'user_alice', email: 'alice@example.com' });
+
+    // 1) Public catalog strips wholesale & provider fields
+    const pubCat = makeRes();
+    await handleCatalog(makeReq({ method: 'GET' }), pubCat.res, { store });
+    assert.equal(pubCat.statusCode, 200);
+    const pubServices = pubCat.jsonBody.services as Array<Record<string, unknown>>;
+    assert.ok(pubServices.length >= 3);
+    for (const s of pubServices) {
+      assert.equal('providerServiceId' in s, false);
+      assert.equal('providerRatePer1kInr' in s, false);
+      assert.equal('markupPercent' in s, false);
+      assert.equal('providerName' in s, false);
+      assert.equal('providerCurrency' in s, false);
+    }
+
+    // 2) Fund Alice ₹2,000 (+₹60 bonus = ₹2,060 balance) and place 1 order (₹12)
+    await store.saveSession(makeSession({ sessionId: 'QRFIN0001', externalOrderId: 'FG_FIN_1', amountInr: 2000, amountPaise: 200000, bonusRate: 3, bonusInr: 60, bonusPaise: 6000, totalCreditInr: 2060, totalCreditPaise: 206000, payableAmountInr: 2000, payableAmountPaise: 200000 }));
+    await store.applyServerVerifiedCreditAtomic({
+      sessionId: 'QRFIN0001',
+      gatewayOrderId: 'FG_FIN_1',
+      transactionReference: 'UTR_FIN_01',
+      verifiedAmountPaise: 200000,
+      currency: 'INR',
+      source: 'webhook',
+    });
+
+    const ordRes = makeRes();
+    await handleOrders(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({ action: 'create', serviceId: 1526, link: 'https://www.youtube.com/watch?v=9bZkp7q19f0', quantity: 10000 }),
+      }),
+      ordRes.res,
+      {
+        store,
+        verifyUser: aliceVerify,
+        luvsmmConfig: { apiKey: 'k_test', apiUrl: 'https://luvsmm.com/api/v2' },
+        fetchImpl: (async () => new Response(JSON.stringify({ order: 991122 }), { status: 200 })) as typeof fetch,
+      }
+    );
+    assert.equal(ordRes.statusCode, 200);
+
+    // 3) Manual wallet adjustment: idempotency dedupe blocks double credit
+    const adjPayload = {
+      uid: 'user_alice',
+      amountInr: 15,
+      reason: 'Goodwill credit for ticket investigation',
+      idempotencyKey: 'adj-key-unique-001',
+    };
+    const adj1 = makeRes();
+    await handleAdmin(
+      makeReq({ method: 'POST', rawBody: JSON.stringify(adjPayload) }),
+      adj1.res,
+      'customers',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(adj1.statusCode, 200);
+    const adj2 = makeRes();
+    await handleAdmin(
+      makeReq({ method: 'POST', rawBody: JSON.stringify(adjPayload) }),
+      adj2.res,
+      'customers',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(adj2.statusCode, 409);
+    const aliceNotifs = await store.listNotifications('user_alice');
+    assert.ok(aliceNotifs.some((n) => n.kind === 'manual_adjustment'));
+
+    // 4) Record business expenses & verify all 11+ financial metrics
+    const exp1 = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({ category: 'gateway_fee', amountInr: 10, description: 'UPI gateway fee' }),
+      }),
+      exp1.res,
+      'expenses',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(exp1.statusCode, 201);
+
+    const exp2 = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({ category: 'provider_topup', amountInr: 500, description: 'Provider balance deposit' }),
+      }),
+      exp2.res,
+      'expenses',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(exp2.statusCode, 201);
+
+    const exp3 = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({ category: 'operating_expense', amountInr: 5, description: 'Domain monitoring' }),
+      }),
+      exp3.res,
+      'expenses',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(exp3.statusCode, 201);
+
+    const ov = await store.getAdminOverviewStats();
+    assert.equal(ov.totalDepositsInr, 2000);
+    assert.equal(ov.promoBonusesInr, 60);
+    assert.equal(ov.manualAdjustmentCreditsInr, 15);
+    assert.equal(ov.manualAdjustmentsNetInr, 15);
+    assert.equal(ov.gatewayFeesInr, 10);
+    assert.equal(ov.providerTopupsInr, 500);
+    assert.equal(ov.otherExpensesInr, 5);
+    assert.equal(ov.grossMarginInr, Number((ov.totalRevenueInr - ov.totalProviderCostInr).toFixed(2)));
+    assert.equal(
+      ov.netProfitInr,
+      Number((ov.grossMarginInr - 60 - 10 - 5 - 15).toFixed(2))
+    );
+
+    // 5) Ticket internal notes: visible to admin, stripped for customer
+    const tCreate = makeRes();
+    await handleTickets(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          action: 'create',
+          subject: 'Need status review',
+          category: 'Partial Delivery',
+          message: 'Please check delivery progress.',
+        }),
+      }),
+      tCreate.res,
+      { store, verifyUser: aliceVerify }
+    );
+    assert.equal(tCreate.statusCode, 200);
+    const ticketId = Number((tCreate.jsonBody.ticket as { id: number }).id);
+
+    const noteRes = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({ action: 'internal_note', ticketId, text: 'Secret provider check note' }),
+      }),
+      noteRes.res,
+      'tickets',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(noteRes.statusCode, 200);
+    assert.equal(((noteRes.jsonBody.ticket as { internalNotes?: unknown[] }).internalNotes ?? []).length, 1);
+
+    const custTickets = makeRes();
+    await handleTickets(makeReq({ method: 'GET' }), custTickets.res, { store, verifyUser: aliceVerify });
+    assert.equal(custTickets.statusCode, 200);
+    const custTkt = (custTickets.jsonBody.tickets as Array<Record<string, unknown>>)[0];
+    assert.equal('internalNotes' in custTkt, false);
+
+    // 6) Cron sync auth: 503 when unset, 401 on wrong token, 200 + history update on valid token
+    delete process.env.CRON_SECRET;
+    const cronUnset = makeRes();
+    await handleCronSync(makeReq({ method: 'GET' }), cronUnset.res, { store });
+    assert.equal(cronUnset.statusCode, 503);
+
+    process.env.CRON_SECRET = 'super_secret_cron_token_12345';
+    const cronBad = makeRes();
+    await handleCronSync(
+      makeReq({ method: 'GET', headers: { authorization: 'Bearer wrong_token' } }),
+      cronBad.res,
+      { store }
+    );
+    assert.equal(cronBad.statusCode, 401);
+
+    const cronOk = makeRes();
+    await handleCronSync(
+      makeReq({ method: 'GET', headers: { authorization: 'Bearer super_secret_cron_token_12345' } }),
+      cronOk.res,
+      {
+        store,
+        luvsmmConfig: { apiKey: 'k_test', apiUrl: 'https://luvsmm.com/api/v2' },
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({
+              status: 'Completed',
+              charge: '0.50',
+              start_count: '10',
+              remains: '0',
+              currency: 'USD',
+            }),
+            { status: 200 }
+          )) as typeof fetch,
+      }
+    );
+    assert.equal(cronOk.statusCode, 200);
+    assert.equal(cronOk.jsonBody.syncedCount, 1);
+    const orderIdNum = Number((ordRes.jsonBody.order as { id: number }).id);
+    const hist = await store.listOrderHistoryForAdmin(orderIdNum);
+    assert.ok(hist.some((h) => h.source === 'cron_sync' && h.nextStatus === 'Completed'));
+  } finally {
+    if (prevOwner === undefined) delete process.env.ADMIN_OWNER_EMAIL;
+    else process.env.ADMIN_OWNER_EMAIL = prevOwner;
+    if (prevCron === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = prevCron;
+  }
 });

@@ -31,6 +31,7 @@ interface MockDbState {
     string,
     {
       uid: string;
+      email: string | null;
       currency: string;
       balance_paise: bigint;
       spent_paise: bigint;
@@ -45,6 +46,7 @@ interface MockDbState {
   walletTransactions: Map<string, Record<string, unknown>>;
   idempotencyKeys: Map<string, { key_hash: string; key_type: string; session_id: string; created_at: Date }>;
   smmOrders: Map<number, Record<string, unknown>>;
+  orderStatusHistory: Array<Record<string, unknown>>;
   supportTickets: Map<number, Record<string, unknown>>;
   childPanels: Map<string, Record<string, unknown>>;
   serviceCatalog: Map<number, Record<string, unknown>>;
@@ -52,11 +54,15 @@ interface MockDbState {
   contactInquiries: Map<number, Record<string, unknown>>;
   adminStaff: Map<string, Record<string, unknown>>;
   adminAuditLogs: Array<Record<string, unknown>>;
+  manualAdjustments: Map<string, Record<string, unknown>>;
+  businessExpenses: Array<Record<string, unknown>>;
   nextOrderId: number;
+  nextHistoryId: number;
   nextTicketId: number;
   nextNotificationId: number;
   nextInquiryId: number;
   nextAuditId: number;
+  nextExpenseId: number;
 }
 
 function createEmptyDbState(): MockDbState {
@@ -67,6 +73,7 @@ function createEmptyDbState(): MockDbState {
     walletTransactions: new Map(),
     idempotencyKeys: new Map(),
     smmOrders: new Map(),
+    orderStatusHistory: [],
     supportTickets: new Map(),
     childPanels: new Map(),
     serviceCatalog: new Map(),
@@ -74,11 +81,15 @@ function createEmptyDbState(): MockDbState {
     contactInquiries: new Map(),
     adminStaff: new Map(),
     adminAuditLogs: [],
+    manualAdjustments: new Map(),
+    businessExpenses: [],
     nextOrderId: 100001,
+    nextHistoryId: 1,
     nextTicketId: 1001,
     nextNotificationId: 1,
     nextInquiryId: 1,
     nextAuditId: 1,
+    nextExpenseId: 1,
   };
 }
 
@@ -90,6 +101,7 @@ function cloneDbState(state: MockDbState): MockDbState {
     walletTransactions: new Map(Array.from(state.walletTransactions.entries()).map(([k, v]) => [k, { ...v }])),
     idempotencyKeys: new Map(Array.from(state.idempotencyKeys.entries()).map(([k, v]) => [k, { ...v }])),
     smmOrders: new Map(Array.from(state.smmOrders.entries()).map(([k, v]) => [k, { ...v }])),
+    orderStatusHistory: state.orderStatusHistory.map((r) => ({ ...r })),
     supportTickets: new Map(Array.from(state.supportTickets.entries()).map(([k, v]) => [k, { ...v }])),
     childPanels: new Map(Array.from(state.childPanels.entries()).map(([k, v]) => [k, { ...v }])),
     serviceCatalog: new Map(Array.from(state.serviceCatalog.entries()).map(([k, v]) => [k, { ...v }])),
@@ -97,11 +109,15 @@ function cloneDbState(state: MockDbState): MockDbState {
     contactInquiries: new Map(Array.from(state.contactInquiries.entries()).map(([k, v]) => [k, { ...v }])),
     adminStaff: new Map(Array.from(state.adminStaff.entries()).map(([k, v]) => [k, { ...v }])),
     adminAuditLogs: state.adminAuditLogs.map((r) => ({ ...r })),
+    manualAdjustments: new Map(Array.from(state.manualAdjustments.entries()).map(([k, v]) => [k, { ...v }])),
+    businessExpenses: state.businessExpenses.map((r) => ({ ...r })),
     nextOrderId: state.nextOrderId,
+    nextHistoryId: state.nextHistoryId,
     nextTicketId: state.nextTicketId,
     nextNotificationId: state.nextNotificationId,
     nextInquiryId: state.nextInquiryId,
     nextAuditId: state.nextAuditId,
+    nextExpenseId: state.nextExpenseId,
   };
 }
 
@@ -214,14 +230,17 @@ export function createMockPgPool(
     if (sql.startsWith('INSERT INTO wallet_accounts')) {
       const uid = String(values[0]);
       if (sql.includes('api_key_hash')) {
-        const keyHash = String(values[1]);
+        const email = values[1] == null ? null : String(values[1]);
+        const keyHash = String(values[2]);
         const existing = db.walletAccounts.get(uid);
         if (existing) {
           existing.api_key_hash = keyHash;
+          if (email) existing.email = email;
           existing.updated_at = new Date();
         } else {
           db.walletAccounts.set(uid, {
             uid,
+            email,
             currency: 'INR',
             balance_paise: 0n,
             spent_paise: 0n,
@@ -236,6 +255,7 @@ export function createMockPgPool(
       if (!db.walletAccounts.has(uid)) {
         db.walletAccounts.set(uid, {
           uid,
+          email: null,
           currency: 'INR',
           balance_paise: 0n,
           spent_paise: 0n,
@@ -379,6 +399,14 @@ export function createMockPgPool(
       return { rows: [{ balance_paise: acct.balance_paise.toString() }], rowCount: 1 };
     }
 
+    if (sql.includes('AS total_deposited_paise FROM wallet_ledger')) {
+      let dep = 0n;
+      for (const l of db.walletLedger.values()) {
+        if (l.uid === String(values[0])) dep += BigInt(String(l.verified_amount_paise));
+      }
+      return { rows: [{ total_deposited_paise: dep.toString() }], rowCount: 1 };
+    }
+
     if (sql.includes('FROM wallet_ledger WHERE uid = $1')) {
       if (options?.failOnRead) throw new Error('simulated postgres read error');
       const rows = Array.from(db.walletLedger.values())
@@ -388,13 +416,22 @@ export function createMockPgPool(
       return { rows, rowCount: rows.length };
     }
 
+    if (sql.includes('FROM wallet_transactions WHERE uid = $1')) {
+      const rows = Array.from(db.walletTransactions.values())
+        .filter((r) => r.uid === String(values[0]))
+        .sort((a, b) => new Date(b.created_at as Date).getTime() - new Date(a.created_at as Date).getTime())
+        .map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+
     if (sql.startsWith('INSERT INTO smm_orders')) {
       const orderId = db.nextOrderId++;
       const [
         uid, service_id, service_name, platform, target_link,
         quantity, charge_paise, drip_runs, drip_interval_minutes,
-        refill_allowed, cancel_allowed, provider_name, provider_service_id,
-        provider_cost_paise, profit_paise, now,
+        refill_allowed, provider_name, provider_currency, exchange_rate_to_inr,
+        provider_cost_raw, provider_service_id, provider_cost_paise, profit_paise,
+        estimated_completion, now,
       ] = values;
       const row: Record<string, unknown> = {
         order_id: orderId,
@@ -407,25 +444,91 @@ export function createMockPgPool(
         charge_paise: String(charge_paise),
         start_count: 0,
         remains: Number(quantity),
+        completed_quantity: 0,
         status: 'Pending',
         drip_runs: drip_runs ?? null,
         drip_interval_minutes: drip_interval_minutes ?? null,
         refill_requested: false,
         refill_allowed: Boolean(refill_allowed),
-        cancel_allowed: Boolean(cancel_allowed),
+        cancel_allowed: false,
         provider_name: String(provider_name ?? 'manual'),
+        provider_currency: String(provider_currency ?? 'INR'),
+        exchange_rate_to_inr: Number(exchange_rate_to_inr ?? 1),
+        provider_cost_raw: Number(provider_cost_raw ?? 0),
         provider_service_id: provider_service_id != null ? Number(provider_service_id) : null,
         provider_order_id: null,
         dispatch_status: 'pending_dispatch',
         provider_cost_paise: String(provider_cost_paise ?? 0),
         profit_paise: String(profit_paise ?? charge_paise),
         failure_reason: null,
+        estimated_completion: estimated_completion ?? null,
+        provider_raw_status: null,
+        last_sync_error: null,
+        sync_attempts: 0,
         last_synced_at: null,
         created_at: now,
         updated_at: now,
       };
       db.smmOrders.set(orderId, row);
       return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.startsWith('INSERT INTO order_status_history')) {
+      const id = db.nextHistoryId++;
+      let previous_status: string | null = null;
+      let next_status = '';
+      let source = 'admin_update';
+      let note = '';
+      let created_at: unknown = new Date();
+      const order_id = Number(values[0]);
+      if (sql.includes("'customer_order'") && sql.includes("'Pending'")) {
+        previous_status = null;
+        next_status = 'Pending';
+        source = 'customer_order';
+        note = String(values[1] ?? '');
+        created_at = values[2] ?? new Date();
+      } else if (sql.includes("'customer_order'")) {
+        previous_status = null;
+        next_status = String(values[1] ?? '');
+        source = 'customer_order';
+        note = 'Customer requested refill.';
+        created_at = new Date();
+      } else if (sql.includes("'provider_dispatch'") && sql.includes("'In Progress'")) {
+        previous_status = 'Pending';
+        next_status = 'In Progress';
+        source = 'provider_dispatch';
+        note = 'Order dispatched to upstream provider.';
+        created_at = values[1] ?? new Date();
+      } else if (sql.includes("'provider_dispatch'") && sql.includes("'Failed'")) {
+        previous_status = values[1] == null ? null : String(values[1]);
+        next_status = 'Failed';
+        source = 'provider_dispatch';
+        note = String(values[2] ?? '');
+        created_at = values[3] ?? new Date();
+      } else if (sql.includes("'admin_update'")) {
+        previous_status = values[1] == null ? null : String(values[1]);
+        next_status = String(values[2] ?? '');
+        source = 'admin_update';
+        note = String(values[3] ?? '');
+        created_at = values[4] ?? new Date();
+      } else {
+        previous_status = values[1] == null ? null : String(values[1]);
+        next_status = String(values[2] ?? '');
+        source = String(values[3] ?? 'provider_sync');
+        note = String(values[4] ?? '');
+        created_at = values[5] ?? new Date();
+      }
+      const row = { history_id: id, order_id, previous_status, next_status, source, note, created_at };
+      db.orderStatusHistory.push(row);
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.includes('FROM order_status_history WHERE order_id = $1')) {
+      const orderId = Number(values[0]);
+      const rows = db.orderStatusHistory
+        .filter((h) => Number(h.order_id) === orderId)
+        .map((h) => ({ ...h }));
+      return { rows, rowCount: rows.length };
     }
 
     if (sql.includes('FROM smm_orders WHERE uid = $1')) {
@@ -449,6 +552,21 @@ export function createMockPgPool(
       return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
     }
 
+    if (sql.includes('FROM smm_orders WHERE provider_order_id IS NOT NULL')) {
+      const limit = Number(values[0] ?? 50);
+      const rows = Array.from(db.smmOrders.values())
+        .filter(
+          (r) =>
+            r.provider_order_id != null &&
+            r.status !== 'Completed' &&
+            r.status !== 'Cancelled' &&
+            r.status !== 'Failed'
+        )
+        .slice(0, limit)
+        .map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+
     if (sql.includes('FROM smm_orders ORDER BY order_id DESC')) {
       const limit = Number(values[0] ?? 200);
       const rows = Array.from(db.smmOrders.values())
@@ -461,17 +579,24 @@ export function createMockPgPool(
     if (sql.startsWith('UPDATE smm_orders') && sql.includes("dispatch_status = 'dispatch_failed'")) {
       const [orderId, reason, now] = values;
       const row = db.smmOrders.get(Number(orderId));
-      if (!row || row.status === 'Cancelled') return { rows: [], rowCount: 0 };
-      row.status = 'Cancelled';
+      if (!row || row.status === 'Failed' || row.status === 'Cancelled') return { rows: [], rowCount: 0 };
+      row.status = 'Failed';
       row.dispatch_status = 'dispatch_failed';
       row.cancel_allowed = false;
-      row.remains = 0;
-      row.provider_cost_paise = '0';
-      row.profit_paise = '0';
       row.failure_reason = String(reason);
       row.last_synced_at = now;
       row.updated_at = now;
       return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.startsWith('UPDATE smm_orders') && sql.includes('SET last_sync_error = $2')) {
+      const [orderId, errMsg] = values;
+      const row = db.smmOrders.get(Number(orderId));
+      if (!row) return { rows: [], rowCount: 0 };
+      row.last_sync_error = String(errMsg);
+      row.sync_attempts = Number(row.sync_attempts ?? 0) + 1;
+      row.updated_at = new Date();
+      return { rows: [], rowCount: 1 };
     }
 
     if (sql.startsWith('UPDATE smm_orders') && sql.includes('SET dispatch_status = $2')) {
@@ -511,48 +636,27 @@ export function createMockPgPool(
       return { rows: [{ ...row }], rowCount: 1 };
     }
 
-    if (sql.startsWith('UPDATE smm_orders') && sql.includes("SET status = 'Cancelled', dispatch_status = 'synced'")) {
-      const [orderId, now] = values;
-      const row = db.smmOrders.get(Number(orderId));
-      if (!row) return { rows: [], rowCount: 0 };
-      row.status = 'Cancelled';
-      row.dispatch_status = 'synced';
-      row.remains = 0;
-      row.cancel_allowed = false;
-      row.provider_cost_paise = '0';
-      row.profit_paise = '0';
-      row.last_synced_at = now;
-      row.updated_at = now;
-      return { rows: [{ ...row }], rowCount: 1 };
-    }
-
-    if (sql.startsWith('UPDATE smm_orders') && sql.includes("SET status = 'Partial', dispatch_status = 'synced'")) {
-      const [orderId, startCount, remains, costPaise, profitPaise, now] = values;
-      const row = db.smmOrders.get(Number(orderId));
-      if (!row) return { rows: [], rowCount: 0 };
-      row.status = 'Partial';
-      row.dispatch_status = 'synced';
-      row.start_count = Number(startCount);
-      row.remains = Number(remains);
-      row.cancel_allowed = false;
-      row.provider_cost_paise = String(costPaise);
-      row.profit_paise = String(profitPaise);
-      row.last_synced_at = now;
-      row.updated_at = now;
-      return { rows: [{ ...row }], rowCount: 1 };
-    }
-
     if (sql.startsWith('UPDATE smm_orders') && sql.includes("SET status = $2, dispatch_status = 'synced'")) {
-      const [orderId, status, startCount, remains, cancelAllowed, costPaise, profitPaise, now] = values;
+      const [
+        orderId, status, startCount, remains, completedQty, costPaise, profitPaise,
+        providerCurrency, exchangeRateToInr, providerCostRaw, providerRawStatus, now,
+      ] = values;
       const row = db.smmOrders.get(Number(orderId));
       if (!row) return { rows: [], rowCount: 0 };
       row.status = String(status);
       row.dispatch_status = 'synced';
       row.start_count = Number(startCount);
       row.remains = Number(remains);
-      row.cancel_allowed = Boolean(cancelAllowed);
+      row.completed_quantity = Number(completedQty);
+      row.cancel_allowed = false;
       row.provider_cost_paise = String(costPaise);
       row.profit_paise = String(profitPaise);
+      if (providerCurrency != null) row.provider_currency = String(providerCurrency);
+      if (exchangeRateToInr != null) row.exchange_rate_to_inr = Number(exchangeRateToInr);
+      if (providerCostRaw != null) row.provider_cost_raw = Number(providerCostRaw);
+      if (providerRawStatus != null) row.provider_raw_status = String(providerRawStatus);
+      row.last_sync_error = null;
+      row.sync_attempts = Number(row.sync_attempts ?? 0) + 1;
       row.last_synced_at = now;
       row.updated_at = now;
       return { rows: [{ ...row }], rowCount: 1 };
@@ -580,24 +684,11 @@ export function createMockPgPool(
       if (hasFailureReason) row.failure_reason = failureReason ?? null;
       if (status === 'Completed') {
         row.remains = 0;
-        row.cancel_allowed = false;
+        row.completed_quantity = Number(row.quantity);
       }
+      row.cancel_allowed = false;
       row.last_synced_at = now;
       row.updated_at = now;
-      return { rows: [{ ...row }], rowCount: 1 };
-    }
-
-    if (sql.startsWith('UPDATE smm_orders') && sql.includes("SET status = 'Cancelled'")) {
-      const [orderId, uid] = values;
-      const row = db.smmOrders.get(Number(orderId));
-      if (!row || row.uid !== String(uid) || row.status === 'Cancelled') {
-        return { rows: [], rowCount: 0 };
-      }
-      row.status = 'Cancelled';
-      row.cancel_allowed = false;
-      row.remains = 0;
-      row.provider_cost_paise = '0';
-      row.profit_paise = '0';
       return { rows: [{ ...row }], rowCount: 1 };
     }
 
@@ -613,29 +704,35 @@ export function createMockPgPool(
     }
 
     if (sql.startsWith('INSERT INTO wallet_transactions')) {
-      const [tx_id, uid, txOrDelta, maybeDelta, maybeBal, maybeRef, maybeDesc, maybeCreated] = values;
+      const [tx_id, uid, txOrDelta, maybeDelta, maybeBal, maybeRef, maybeDesc, maybeIdemOrCreated, maybeCreated] = values;
       let tx_type = 'order_debit';
       let delta_paise = maybeDelta;
       let balance_after_paise = maybeBal;
       let reference_id = maybeRef;
       let description = maybeDesc;
-      let created_at = maybeCreated;
+      let idempotency_key: string | null = null;
+      let created_at = maybeIdemOrCreated;
 
-      if (sql.includes('$1, $2, $3, $4, $5, $6, $7, $8')) {
+      if (sql.includes('$1, $2, $3, $4, $5, $6, $7, $8, $9')) {
+        tx_type = String(txOrDelta);
+        idempotency_key = maybeIdemOrCreated == null ? null : String(maybeIdemOrCreated);
+        created_at = maybeCreated;
+      } else if (sql.includes('$1, $2, $3, $4, $5, $6, $7, $8')) {
         tx_type = String(txOrDelta);
       } else {
-        tx_type = sql.includes("'order_debit'")
-          ? 'order_debit'
-          : sql.includes("'order_refund'")
-          ? 'order_refund'
-          : sql.includes("'provider_failure_refund'")
-          ? 'provider_failure_refund'
-          : 'child_panel_debit';
+        tx_type = sql.includes("'order_debit'") ? 'order_debit' : 'child_panel_debit';
         delta_paise = txOrDelta;
         balance_after_paise = maybeDelta;
         reference_id = maybeBal;
         description = maybeRef;
         created_at = maybeDesc;
+      }
+      if (idempotency_key) {
+        for (const existing of db.walletTransactions.values()) {
+          if (existing.idempotency_key === idempotency_key) {
+            throw pgUniqueError('duplicate wallet_transactions.idempotency_key');
+          }
+        }
       }
       db.walletTransactions.set(String(tx_id), {
         tx_id: String(tx_id),
@@ -645,29 +742,95 @@ export function createMockPgPool(
         balance_after_paise: String(balance_after_paise),
         reference_id: String(reference_id),
         description: String(description),
+        idempotency_key,
         created_at,
       });
       return { rows: [], rowCount: 1 };
     }
 
+    if (sql.startsWith('INSERT INTO manual_adjustments')) {
+      const [
+        adjustment_id, idempotency_key, uid, order_id, ticket_id,
+        delta_paise, reason, actor_email, tx_id, created_at,
+      ] = values;
+      for (const existing of db.manualAdjustments.values()) {
+        if (existing.idempotency_key === String(idempotency_key)) {
+          throw pgUniqueError('duplicate manual_adjustments.idempotency_key');
+        }
+      }
+      const row = {
+        adjustment_id: String(adjustment_id),
+        idempotency_key: String(idempotency_key),
+        uid: String(uid),
+        order_id: order_id == null ? null : Number(order_id),
+        ticket_id: ticket_id == null ? null : Number(ticket_id),
+        delta_paise: String(delta_paise),
+        reason: String(reason),
+        actor_email: String(actor_email),
+        tx_id: String(tx_id),
+        created_at,
+      };
+      db.manualAdjustments.set(String(adjustment_id), row);
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.includes('FROM manual_adjustments WHERE idempotency_key = $1')) {
+      const key = String(values[0]);
+      for (const row of db.manualAdjustments.values()) {
+        if (row.idempotency_key === key) return { rows: [{ ...row }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+
+    if (sql.includes('FROM manual_adjustments ORDER BY created_at DESC')) {
+      const limit = Number(values[0] ?? 100);
+      const rows = Array.from(db.manualAdjustments.values())
+        .sort((a, b) => new Date(b.created_at as Date).getTime() - new Date(a.created_at as Date).getTime())
+        .slice(0, limit)
+        .map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+
+    if (sql.startsWith('INSERT INTO business_expenses')) {
+      const [category, amount_paise, description, reference_id, recorded_by] = values;
+      const row = {
+        expense_id: db.nextExpenseId++,
+        category: String(category),
+        amount_paise: String(amount_paise),
+        description: String(description),
+        reference_id: reference_id == null ? null : String(reference_id),
+        recorded_by: String(recorded_by),
+        created_at: new Date(),
+      };
+      db.businessExpenses.push(row);
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.includes('FROM business_expenses ORDER BY created_at DESC')) {
+      const limit = Number(values[0] ?? 100);
+      const rows = [...db.businessExpenses].reverse().slice(0, limit).map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+
     if (sql.startsWith('INSERT INTO order_notifications')) {
       const id = db.nextNotificationId++;
-      let uid = String(values[0]);
-      let order_id: number | null = null;
+      const uid = String(values[0]);
+      const order_id: number | null = values[1] != null ? Number(values[1]) : null;
+      const message = String(values[2] ?? '');
+      const created_at = (values[3] as Date) ?? new Date();
       let kind = 'order_completed';
-      let message = '';
-      let created_at = new Date();
-      if (sql.includes("'dispatch_failed_refunded'") || sql.includes("'partial_refunded'") || sql.includes("'order_completed'") || sql.includes("'ticket_replied'")) {
-        kind = sql.includes("'dispatch_failed_refunded'")
-          ? 'dispatch_failed_refunded'
-          : sql.includes("'partial_refunded'")
-          ? 'partial_refunded'
-          : sql.includes("'ticket_replied'")
-          ? 'ticket_replied'
-          : 'order_completed';
-        order_id = values[1] != null ? Number(values[1]) : null;
-        message = String(values[2]);
-        created_at = values[3] as Date;
+      for (const k of [
+        'order_failed',
+        'order_partial',
+        'order_cancelled',
+        'manual_adjustment',
+        'ticket_replied',
+        'order_completed',
+      ]) {
+        if (sql.includes(`'${k}'`)) {
+          kind = k;
+          break;
+        }
       }
       const row = { notification_id: id, uid, order_id, kind, message, is_read: false, created_at };
       db.orderNotifications.set(id, row);
@@ -701,6 +864,8 @@ export function createMockPgPool(
       const [
         service_id,
         provider_service_id,
+        provider_name,
+        provider_currency,
         platform,
         category,
         name,
@@ -728,6 +893,8 @@ export function createMockPgPool(
       const row: Record<string, unknown> = {
         service_id: id,
         provider_service_id: provider_service_id != null ? Number(provider_service_id) : null,
+        provider_name: String(provider_name ?? 'luvsmm'),
+        provider_currency: String(provider_currency ?? 'USD'),
         platform: String(platform),
         category: String(category),
         name: String(name),
@@ -778,6 +945,7 @@ export function createMockPgPool(
         order_id: order_id ?? null,
         status: 'Open',
         messages_json: JSON.parse(String(messagesJson)),
+        internal_notes_json: [],
         updated_at: now,
       };
       db.supportTickets.set(ticketId, row);
@@ -797,6 +965,17 @@ export function createMockPgPool(
         .sort((a, b) => new Date(b.updated_at as Date).getTime() - new Date(a.updated_at as Date).getTime())
         .map((r) => ({ ...r }));
       return { rows, rowCount: rows.length };
+    }
+
+    if (sql.startsWith('UPDATE support_tickets') && sql.includes('internal_notes_json = COALESCE')) {
+      const [ticketId, noteJson, now] = values;
+      const row = db.supportTickets.get(Number(ticketId));
+      if (!row) return { rows: [], rowCount: 0 };
+      const prevNotes = Array.isArray(row.internal_notes_json) ? row.internal_notes_json : [];
+      const added = JSON.parse(String(noteJson)) as unknown[];
+      row.internal_notes_json = [...prevNotes, ...added];
+      row.updated_at = now;
+      return { rows: [{ ...row }], rowCount: 1 };
     }
 
     if (sql.startsWith('UPDATE support_tickets') && sql.includes('WHERE ticket_id = $1 AND uid = $2')) {
@@ -884,14 +1063,27 @@ export function createMockPgPool(
     }
 
     if (sql.startsWith('INSERT INTO admin_audit_logs')) {
-      const [actorEmail, action, targetType, targetId, detailsJson] = values;
+      let actorEmail = String(values[0]);
+      let action = String(values[1]);
+      let targetType = '';
+      let targetId = '';
+      let detailsJson = '{}';
+      if (sql.includes("'manual_adjustment'")) {
+        targetType = 'manual_adjustment';
+        targetId = String(values[2]);
+        detailsJson = String(values[3]);
+      } else {
+        targetType = String(values[2]);
+        targetId = String(values[3]);
+        detailsJson = String(values[4]);
+      }
       const row = {
         audit_id: db.nextAuditId++,
-        actor_email: String(actorEmail),
-        action: String(action),
-        target_type: String(targetType),
-        target_id: String(targetId),
-        details_json: JSON.parse(String(detailsJson)),
+        actor_email: actorEmail,
+        action,
+        target_type: targetType,
+        target_id: targetId,
+        details_json: JSON.parse(detailsJson),
         created_at: new Date(),
       };
       db.adminAuditLogs.push(row);
@@ -903,47 +1095,83 @@ export function createMockPgPool(
       return { rows, rowCount: rows.length };
     }
 
-    if (sql.includes('AS liability_paise FROM wallet_accounts')) {
+    if (sql.includes('AS liability_paise')) {
       let liability = 0n;
-      for (const a of db.walletAccounts.values()) liability += a.balance_paise;
-      return { rows: [{ total_users: db.walletAccounts.size, liability_paise: liability.toString() }], rowCount: 1 };
+      let spending = 0n;
+      for (const a of db.walletAccounts.values()) {
+        liability += a.balance_paise;
+        spending += a.spent_paise;
+      }
+      return {
+        rows: [{ total_users: db.walletAccounts.size, liability_paise: liability.toString(), spending_paise: spending.toString() }],
+        rowCount: 1,
+      };
     }
 
-    if (sql.includes('AS deposits_paise FROM wallet_ledger')) {
+    if (sql.includes('AS deposits_paise')) {
       let dep = 0n;
-      for (const l of db.walletLedger.values()) dep += BigInt(String(l.verified_amount_paise));
-      return { rows: [{ deposits_paise: dep.toString() }], rowCount: 1 };
+      let bonuses = 0n;
+      for (const l of db.walletLedger.values()) {
+        dep += BigInt(String(l.verified_amount_paise));
+        bonuses += BigInt(String(l.bonus_paise ?? 0));
+      }
+      return { rows: [{ deposits_paise: dep.toString(), bonuses_paise: bonuses.toString() }], rowCount: 1 };
     }
 
     if (sql.includes('AS pending_orders')) {
       let pending = 0;
+      let failed = 0;
       let rev = 0n;
       let cost = 0n;
-      let profit = 0n;
       for (const o of db.smmOrders.values()) {
         if (o.status === 'Pending' || o.status === 'In Progress' || o.status === 'Processing') pending++;
-        if (o.status !== 'Cancelled') {
-          rev += BigInt(String(o.charge_paise));
-          cost += BigInt(String(o.provider_cost_paise ?? 0));
-          profit += BigInt(String(o.profit_paise ?? o.charge_paise));
-        }
+        if (o.status === 'Failed') failed++;
+        rev += BigInt(String(o.charge_paise));
+        cost += BigInt(String(o.provider_cost_paise ?? 0));
       }
       return {
         rows: [
           {
             total_orders: db.smmOrders.size,
             pending_orders: pending,
+            failed_orders: failed,
             revenue_paise: rev.toString(),
             cost_paise: cost.toString(),
-            profit_paise: profit.toString(),
           },
         ],
         rowCount: 1,
       };
     }
 
+    if (sql.includes('AS credits_paise') && sql.includes('FROM manual_adjustments')) {
+      let credits = 0n;
+      let debits = 0n;
+      for (const a of db.manualAdjustments.values()) {
+        const d = BigInt(String(a.delta_paise));
+        if (d > 0n) credits += d;
+        else debits += -d;
+      }
+      return { rows: [{ credits_paise: credits.toString(), debits_paise: debits.toString() }], rowCount: 1 };
+    }
+
+    if (sql.includes('AS gateway_fees_paise') && sql.includes('FROM business_expenses')) {
+      let gw = 0n;
+      let topup = 0n;
+      let other = 0n;
+      for (const e of db.businessExpenses) {
+        const amt = BigInt(String(e.amount_paise));
+        if (e.category === 'gateway_fee') gw += amt;
+        else if (e.category === 'provider_topup') topup += amt;
+        else other += amt;
+      }
+      return {
+        rows: [{ gateway_fees_paise: gw.toString(), provider_topups_paise: topup.toString(), other_expenses_paise: other.toString() }],
+        rowCount: 1,
+      };
+    }
+
     if (sql.includes('AS open_tickets FROM support_tickets')) {
-      const open = Array.from(db.supportTickets.values()).filter((t) => t.status === 'Open').length;
+      const open = Array.from(db.supportTickets.values()).filter((t) => t.status === 'Open' || t.status === 'Under Review').length;
       return { rows: [{ open_tickets: open }], rowCount: 1 };
     }
 
@@ -1041,6 +1269,7 @@ export function createMockPgPool(
               backingState.walletTransactions = txSnapshot.walletTransactions;
               backingState.idempotencyKeys = txSnapshot.idempotencyKeys;
               backingState.smmOrders = txSnapshot.smmOrders;
+              backingState.orderStatusHistory = txSnapshot.orderStatusHistory;
               backingState.supportTickets = txSnapshot.supportTickets;
               backingState.childPanels = txSnapshot.childPanels;
               backingState.serviceCatalog = txSnapshot.serviceCatalog;
@@ -1048,11 +1277,15 @@ export function createMockPgPool(
               backingState.contactInquiries = txSnapshot.contactInquiries;
               backingState.adminStaff = txSnapshot.adminStaff;
               backingState.adminAuditLogs = txSnapshot.adminAuditLogs;
+              backingState.manualAdjustments = txSnapshot.manualAdjustments;
+              backingState.businessExpenses = txSnapshot.businessExpenses;
               backingState.nextOrderId = txSnapshot.nextOrderId;
+              backingState.nextHistoryId = txSnapshot.nextHistoryId;
               backingState.nextTicketId = txSnapshot.nextTicketId;
               backingState.nextNotificationId = txSnapshot.nextNotificationId;
               backingState.nextInquiryId = txSnapshot.nextInquiryId;
               backingState.nextAuditId = txSnapshot.nextAuditId;
+              backingState.nextExpenseId = txSnapshot.nextExpenseId;
             }
             txSnapshot = null;
             inTx = false;
@@ -1171,12 +1404,16 @@ test('db/neon/schema.sql defines required tables, BIGINT paise, UNIQUE constrain
   assert.match(sql, /CREATE TABLE IF NOT EXISTS payment_sessions/);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS wallet_ledger/);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS idempotency_keys/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS order_status_history/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS manual_adjustments/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS business_expenses/);
   assert.match(sql, /balance_paise BIGINT/);
   assert.match(sql, /external_order_id TEXT UNIQUE/);
   assert.match(sql, /gateway_order_id TEXT NOT NULL UNIQUE/);
   assert.match(sql, /transaction_reference TEXT NOT NULL UNIQUE/);
   assert.match(sql, /trg_wallet_ledger_immutable/);
   assert.match(sql, /BEFORE UPDATE OR DELETE ON wallet_ledger/);
+  assert.match(sql, /trg_manual_adjustments_immutable/);
 });
 
 test('isValidPostgresUrl accepts postgres/postgresql URLs and rejects invalid ones', () => {

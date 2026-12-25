@@ -837,6 +837,81 @@ export const AddFundsPanel: React.FC = () => {
             <div className="p-8 text-center text-slate-500">No verified deposits recorded yet.</div>
           )}
         </div>
+        <p className="mt-2.5 text-[11px] text-slate-500 leading-relaxed">
+          Paid right before a QR code expired and do not see the credit after 5 minutes? Open a Support Ticket under{' '}
+          <strong className="text-slate-700">Payment or wallet issue</strong> with your Session ID and UPI UTR reference so our team can verify and reconcile it manually.
+        </p>
+      </div>
+
+      {/* Wallet Transaction History */}
+      <div>
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <h3 className="text-sm font-bold text-slate-900">Wallet Transaction History</h3>
+          <span className="text-[11px] text-slate-500">
+            Deposits, order deductions &amp; manual adjustments
+          </span>
+        </div>
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 font-bold text-slate-500 border-b border-slate-200">
+                <th className="py-2.5 px-4">Type</th>
+                <th className="py-2.5 px-4">Reference</th>
+                <th className="py-2.5 px-4">Description</th>
+                <th className="py-2.5 px-4 text-right">Amount</th>
+                <th className="py-2.5 px-4 text-right">Balance After</th>
+                <th className="py-2.5 px-4">Date</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {(serverWallet?.transactions ?? []).map((tx) => {
+                const isCredit = tx.deltaInr >= 0;
+                const typeLabel =
+                  tx.txType === 'famgateway_deposit'
+                    ? 'Deposit'
+                    : tx.txType === 'order_charge'
+                      ? 'Order Charge'
+                      : tx.txType === 'child_panel_charge'
+                        ? 'Child Panel'
+                        : tx.txType === 'manual_adjustment_credit'
+                          ? 'Support Credit'
+                          : tx.txType === 'manual_adjustment_debit'
+                            ? 'Support Debit'
+                            : tx.txType.replace(/_/g, ' ');
+                return (
+                  <tr key={tx.txId}>
+                    <td className="py-2.5 px-4 font-bold text-slate-800 whitespace-nowrap capitalize">
+                      {typeLabel}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                      {tx.referenceId || tx.txId}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-600 max-w-xs truncate" title={tx.description}>
+                      {tx.description}
+                    </td>
+                    <td
+                      className={`py-2.5 px-4 text-right font-mono font-bold tabular-nums whitespace-nowrap ${
+                        isCredit ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      {isCredit ? '+' : '-'}
+                      {formatCurrency(Math.abs(tx.deltaInr), currency)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono font-semibold text-slate-800 tabular-nums whitespace-nowrap">
+                      {formatCurrency(tx.balanceAfterInr, currency)}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-500 whitespace-nowrap">
+                      {tx.createdAt.slice(0, 16).replace('T', ' ')}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {(!serverWallet || !serverWallet.transactions || serverWallet.transactions.length === 0) && (
+            <div className="p-8 text-center text-slate-500">No wallet transactions recorded yet.</div>
+          )}
+        </div>
       </div>
     </div>
   );

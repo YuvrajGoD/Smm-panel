@@ -19,6 +19,7 @@ export type PlatformKey =
   | 'Other';
 
 export type ServiceKind = 'ad_campaign' | 'traffic' | 'legacy_restricted';
+export type ProviderCurrency = 'INR' | 'USD' | 'EUR';
 
 export interface SmmService {
   id: number;
@@ -42,10 +43,17 @@ export interface SmmService {
   reviewsCount?: string;
   serviceKind?: ServiceKind;
   isActive?: boolean;
+  providerName?: string;
+  providerCurrency?: ProviderCurrency;
   providerServiceId?: number | null;
   providerRatePer1kInr?: number;
   markupPercent?: number;
 }
+
+export type PublicSmmService = Omit<
+  SmmService,
+  'providerName' | 'providerCurrency' | 'providerServiceId' | 'providerRatePer1kInr' | 'markupPercent'
+>;
 
 export type OrderStatus =
   | 'Pending'
@@ -53,7 +61,8 @@ export type OrderStatus =
   | 'Processing'
   | 'Completed'
   | 'Partial'
-  | 'Cancelled';
+  | 'Cancelled'
+  | 'Failed';
 
 export type OrderDispatchStatus =
   | 'pending_dispatch'
@@ -61,6 +70,16 @@ export type OrderDispatchStatus =
   | 'dispatch_failed'
   | 'synced'
   | 'manual';
+
+export interface OrderStatusHistoryItem {
+  id: number;
+  orderId: number;
+  previousStatus: string | null;
+  nextStatus: string;
+  source: 'customer_order' | 'provider_dispatch' | 'provider_sync' | 'cron_sync' | 'admin' | 'admin_update';
+  note: string;
+  createdAt: string;
+}
 
 export interface SmmOrder {
   id: number;
@@ -73,6 +92,7 @@ export interface SmmOrder {
   chargeInr: number;
   startCount: number;
   remains: number;
+  completedQuantity?: number;
   status: OrderStatus;
   createdAt: string;
   dripFeed?: {
@@ -83,19 +103,69 @@ export interface SmmOrder {
   refillAllowed: boolean;
   cancelAllowed: boolean;
   providerName?: string;
+  providerCurrency?: ProviderCurrency;
+  exchangeRateToInr?: number;
+  providerCostRaw?: number;
   providerServiceId?: number | null;
   providerOrderId?: string | null;
   dispatchStatus?: OrderDispatchStatus;
   providerCostInr?: number;
   profitInr?: number;
   failureReason?: string | null;
+  estimatedCompletion?: string | null;
+  providerRawStatus?: string | null;
+  lastSyncError?: string | null;
+  syncAttempts?: number;
   lastSyncedAt?: string | null;
+}
+
+export interface WalletTransactionEntry {
+  txId: string;
+  txType: string;
+  deltaInr: number;
+  balanceAfterInr: number;
+  referenceId: string;
+  description: string;
+  createdAt: string;
+}
+
+export interface ManualAdjustmentRecord {
+  adjustmentId: string;
+  idempotencyKey: string;
+  uid: string;
+  orderId?: number | null;
+  ticketId?: number | null;
+  deltaInr: number;
+  reason: string;
+  actorEmail: string;
+  txId: string;
+  createdAt: string;
+}
+
+export type BusinessExpenseCategory = 'gateway_fee' | 'provider_topup' | 'operating_expense' | 'other';
+
+export interface BusinessExpenseRecord {
+  id: number;
+  category: BusinessExpenseCategory;
+  amountInr: number;
+  description: string;
+  referenceId?: string | null;
+  recordedBy: string;
+  createdAt: string;
 }
 
 export interface OrderNotification {
   id: number;
   orderId?: number | null;
-  kind: 'dispatch_failed_refunded' | 'partial_refunded' | 'order_completed' | 'ticket_replied';
+  kind:
+    | 'dispatch_failed_refunded'
+    | 'partial_refunded'
+    | 'order_completed'
+    | 'ticket_replied'
+    | 'order_failed'
+    | 'order_partial'
+    | 'order_cancelled'
+    | 'manual_adjustment';
   message: string;
   isRead: boolean;
   createdAt: string;
@@ -187,15 +257,48 @@ export interface WalletDeposit {
   createdAt: string;
 }
 
+export type SupportTicketCategory =
+  | 'Order not starting'
+  | 'Order delayed'
+  | 'Order partially completed'
+  | 'Order marked completed but issue remains'
+  | 'Incorrect order information'
+  | 'Payment or wallet issue'
+  | 'Order Delay'
+  | 'Incorrect Status'
+  | 'Partial Delivery'
+  | 'Payment Issue'
+  | 'Cancellation Request'
+  | 'Refund Review'
+  | 'Other'
+  | 'Order Issue'
+  | 'Refill Request'
+  | 'Payment / Deposit'
+  | 'API Support'
+  | 'Child Panel';
+
+export type SupportTicketStatus =
+  | 'Open'
+  | 'Under Review'
+  | 'Awaiting Customer'
+  | 'Resolved'
+  | 'Closed'
+  | 'Answered';
+
 export interface SupportTicket {
   id: number;
   subject: string;
   orderId?: string;
-  category: 'Order Issue' | 'Refill Request' | 'Payment / Deposit' | 'API Support' | 'Child Panel';
-  status: 'Open' | 'Answered' | 'Closed';
+  category: SupportTicketCategory;
+  status: SupportTicketStatus;
   updatedAt: string;
   messages: {
     sender: 'user' | 'support';
+    text: string;
+    time: string;
+  }[];
+  internalNotes?: {
+    actorEmail: string;
     text: string;
     time: string;
   }[];

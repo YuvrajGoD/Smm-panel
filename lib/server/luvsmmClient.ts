@@ -1,5 +1,5 @@
 import type { OrderStatus } from '../../src/types/smm.ts';
-import { isSafeExternalHttpsUrl } from './security.ts';
+import { getExchangeRateToInr, isSafeExternalHttpsUrl } from './security.ts';
 
 export const DEFAULT_LUVSMM_API_URL = 'https://luvsmm.com/api/v2';
 
@@ -19,6 +19,8 @@ export interface LuvSmmStatusItem {
   providerOrderId: string;
   status: OrderStatus;
   rawStatus: string;
+  rawCharge: number | null;
+  exchangeRateToInr: number;
   chargePaise: number | null;
   startCount: number;
   remains: number;
@@ -32,7 +34,8 @@ export function normalizeLuvSmmStatus(rawStatus: string | undefined | null): Ord
   if (s === 'processing') return 'Processing';
   if (s === 'completed' || s === 'complete' || s === 'success' || s === 'finished') return 'Completed';
   if (s === 'partial') return 'Partial';
-  if (s === 'canceled' || s === 'cancelled' || s === 'refunded' || s === 'fail' || s === 'failed' || s === 'rejected') {
+  if (s === 'fail' || s === 'failed' || s === 'rejected' || s === 'error') return 'Failed';
+  if (s === 'canceled' || s === 'cancelled' || s === 'refunded') {
     return 'Cancelled';
   }
   return 'In Progress';
@@ -45,11 +48,21 @@ export function computeWholesaleCostPaise(providerRatePer1kInr: number, quantity
   return Math.max(0, Math.round((providerRatePer1kInr / 1000) * quantity * 100));
 }
 
-export function convertProviderChargeToPaise(chargeRaw: unknown, currencyRaw?: unknown): number | null {
+export function convertProviderChargeToPaise(
+  chargeRaw: unknown,
+  currencyRaw?: unknown,
+  exchangeRateOverride?: number
+): number | null {
   const num = typeof chargeRaw === 'number' ? chargeRaw : Number(String(chargeRaw ?? '').trim());
   if (!Number.isFinite(num) || num < 0) return null;
   const cur = String(currencyRaw || 'INR').trim().toUpperCase();
-  const inr = cur === 'USD' ? num * 84 : cur === 'EUR' ? num * 91 : num;
+  const rate =
+    cur === 'INR'
+      ? 1
+      : typeof exchangeRateOverride === 'number' && Number.isFinite(exchangeRateOverride) && exchangeRateOverride > 0
+        ? exchangeRateOverride
+        : getExchangeRateToInr(cur);
+  const inr = num * rate;
   return Math.max(0, Math.round(inr * 100));
 }
 
@@ -300,11 +313,15 @@ export async function fetchLuvSmmOrderStatus(params: {
     const currency = typeof obj.currency === 'string' ? obj.currency.toUpperCase() : 'INR';
     const remainsNum = Number(obj.remains);
     const startNum = Number(obj.start_count);
+    const chargeNum = Number(String(obj.charge ?? '').trim());
+    const exchangeRateToInr = getExchangeRateToInr(currency);
     items[id] = {
       providerOrderId: id,
       status: normalizeLuvSmmStatus(rawStatus),
       rawStatus,
-      chargePaise: convertProviderChargeToPaise(obj.charge, currency),
+      rawCharge: Number.isFinite(chargeNum) && chargeNum >= 0 ? chargeNum : null,
+      exchangeRateToInr,
+      chargePaise: convertProviderChargeToPaise(obj.charge, currency, exchangeRateToInr),
       startCount: Number.isFinite(startNum) && startNum >= 0 ? Math.floor(startNum) : 0,
       remains: Number.isFinite(remainsNum) && remainsNum >= 0 ? Math.floor(remainsNum) : 0,
       currency,

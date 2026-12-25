@@ -1,9 +1,10 @@
 import { isCatalogServiceOrderable } from '../../src/data/services.ts';
 import type { CurrencyCode, SmmOrder, SmmService, SupportTicket } from '../../src/types/smm.ts';
-import { calculateOrderCharge, orderChargeInrToPaise } from '../../src/utils/panelLogic.ts';
 import {
-  cancelLuvSmmOrders,
-  computeWholesaleCostPaise,
+  calculateResellerEconomics,
+  toCustomerSafeOrder,
+} from '../../src/utils/panelLogic.ts';
+import {
   fetchLuvSmmOrderStatus,
   refillLuvSmmOrder,
   submitLuvSmmOrder,
@@ -17,10 +18,12 @@ import {
 import {
   auditLog,
   enforceRateLimit,
+  getExchangeRateToInr,
   getLuvSmmConfig,
   isAllowedBrowserOrigin,
   readJsonBody,
   readRawBodyBuffer,
+  sanitizeProviderErrorForCustomer,
   sendJson,
   verifyFirebaseBearerToken,
   type ApiRequest,
@@ -28,14 +31,30 @@ import {
 } from './security.ts';
 
 const VALID_TICKET_CATEGORIES = new Set<SupportTicket['category']>([
+  'Order Delay',
   'Order Issue',
-  'Refill Request',
+  'Incorrect Status',
+  'Partial Delivery',
+  'Payment Issue',
   'Payment / Deposit',
+  'Cancellation Request',
+  'Refill Request',
+  'Refund Review',
   'API Support',
   'Child Panel',
+  'Other',
 ]);
 const VALID_CURRENCIES = new Set<CurrencyCode>(['INR', 'USD', 'EUR', 'PKR']);
 const CHILD_PANEL_MONTHLY_PRICE_PAISE = 210_000; // ₹2,100.00 fixed server price
+
+function sanitizeOrderForCustomer(order: SmmOrder): SmmOrder {
+  const safe = toCustomerSafeOrder(order);
+  return {
+    ...safe,
+    failureReason: sanitizeProviderErrorForCustomer(safe.failureReason),
+    lastSyncError: sanitizeProviderErrorForCustomer(safe.lastSyncError),
+  };
+}
 
 function validateTargetLink(raw: unknown): { ok: true; link: string } | { ok: false; error: string } {
   if (typeof raw !== 'string') {
@@ -101,17 +120,24 @@ function buildValidatedOrderItem(params: {
     : undefined;
 
   const totalQty = quantity * runs;
-  const chargeInr = calculateOrderCharge(service.ratePer1kInr, quantity, runs);
-  const chargePaise = orderChargeInrToPaise(chargeInr);
-  if (chargePaise <= 0) {
-    return { ok: false, error: 'Calculated order charge is invalid.' };
-  }
-
+  const providerCurrency = service.providerCurrency ?? (service.providerServiceId ? 'USD' : 'INR');
+  const exchangeRateToInr = getExchangeRateToInr(providerCurrency);
   const wholesaleRate =
     typeof service.providerRatePer1kInr === 'number' && service.providerRatePer1kInr >= 0
       ? service.providerRatePer1kInr
-      : service.ratePer1kInr;
-  const providerCostPaise = computeWholesaleCostPaise(wholesaleRate, totalQty);
+      : 0;
+
+  const economics = calculateResellerEconomics({
+    quantity: totalQty,
+    retailRatePer1kInr: service.ratePer1kInr,
+    wholesaleRatePer1k: wholesaleRate,
+    providerCurrency,
+    exchangeRateToInr,
+  });
+
+  if (economics.customerChargePaise <= 0) {
+    return { ok: false, error: 'Calculated order charge is invalid.' };
+  }
 
   return {
     ok: true,
@@ -122,19 +148,25 @@ function buildValidatedOrderItem(params: {
       platform: service.platform,
       link: linkRes.link,
       quantity: totalQty,
-      chargePaise,
+      chargePaise: economics.customerChargePaise,
       dripRuns: isDrip ? runs : undefined,
       dripIntervalMinutes: intervalMinutes,
       refillAllowed: service.refill,
-      cancelAllowed: service.cancel,
+      cancelAllowed: false,
+      providerName: service.providerName ?? (service.providerServiceId ? 'luvsmm' : 'manual'),
+      providerCurrency,
+      exchangeRateToInr: economics.exchangeRateToInr,
+      providerCostRaw: economics.providerCostRaw,
       providerServiceId: service.providerServiceId ?? null,
-      providerCostPaise,
+      providerCostPaise: economics.providerCostPaise,
+      estimatedCompletion: service.avgTime?.trim() || null,
     },
   };
 }
 
 /**
  * Phase 2 dispatch outside database transactions so Neon locks are never held across upstream HTTP calls.
+ * Non-retryable upstream rejections mark the order Failed with NO automatic refund (admin review via Support Ticket).
  */
 async function dispatchOrdersToProvider(params: {
   store: PaymentStore;
@@ -142,9 +174,9 @@ async function dispatchOrdersToProvider(params: {
   serviceById: Map<number, SmmService>;
   luvsmmCfg: { apiKey: string; apiUrl: string } | null;
   fetchImpl?: typeof fetch;
-}): Promise<{ orders: SmmOrder[]; refundedCount: number }> {
+}): Promise<{ orders: SmmOrder[]; failedCount: number }> {
   const updatedOrders: SmmOrder[] = [];
-  let refundedCount = 0;
+  let failedCount = 0;
 
   for (const order of params.orders) {
     const svc = params.serviceById.get(order.serviceId);
@@ -152,8 +184,8 @@ async function dispatchOrdersToProvider(params: {
 
     if (!providerServiceId || !params.luvsmmCfg) {
       const reason = !params.luvsmmCfg
-        ? 'LUVSMM_API_KEY not configured on server (queued for manual/admin dispatch)'
-        : 'No LuvSMM provider service ID mapped (queued for manual dispatch)';
+        ? 'Provider API key not configured on server (queued for manual/admin dispatch)'
+        : 'No provider service ID mapped (queued for manual dispatch)';
       const upd = await params.store.recordOrderDispatchResult({
         orderId: order.id,
         dispatchStatus: 'manual',
@@ -191,10 +223,10 @@ async function dispatchOrdersToProvider(params: {
     }
 
     if (!res.retryable) {
-      const refunded = await params.store.refundFailedDispatchAtomic(order.id, res.error);
-      refundedCount += 1;
-      auditLog('order_dispatch_rejected_refunded', { orderId: order.id, httpStatus: res.httpStatus });
-      updatedOrders.push(refunded?.order ?? order);
+      const failed = await params.store.markOrderDispatchFailedAtomic(order.id, res.error);
+      failedCount += 1;
+      auditLog('order_dispatch_failed_no_auto_refund', { orderId: order.id, httpStatus: res.httpStatus });
+      updatedOrders.push(failed ?? order);
       continue;
     }
 
@@ -209,7 +241,7 @@ async function dispatchOrdersToProvider(params: {
     updatedOrders.push(retryPending ?? order);
   }
 
-  return { orders: updatedOrders, refundedCount };
+  return { orders: updatedOrders, failedCount };
 }
 
 export async function syncUserOrdersWithLuvSmm(params: {
@@ -218,19 +250,19 @@ export async function syncUserOrdersWithLuvSmm(params: {
   targetOrderId?: number;
   luvsmmCfg: { apiKey: string; apiUrl: string } | null;
   fetchImpl?: typeof fetch;
-}): Promise<{ orders: SmmOrder[]; syncedCount: number; refundedCount: number }> {
+}): Promise<{ orders: SmmOrder[]; syncedCount: number; statusChangedCount: number; syncError?: string }> {
   const existingOrders = await params.store.listOrders(params.uid);
   if (!params.luvsmmCfg) {
-    return { orders: existingOrders, syncedCount: 0, refundedCount: 0 };
+    return { orders: existingOrders, syncedCount: 0, statusChangedCount: 0 };
   }
 
   const candidates = existingOrders.filter((o) => {
     if (params.targetOrderId && o.id !== params.targetOrderId) return false;
     if (!o.providerOrderId) return false;
-    return o.status !== 'Completed' && o.status !== 'Cancelled';
+    return o.status !== 'Completed' && o.status !== 'Cancelled' && o.status !== 'Failed';
   });
   if (candidates.length === 0) {
-    return { orders: existingOrders, syncedCount: 0, refundedCount: 0 };
+    return { orders: existingOrders, syncedCount: 0, statusChangedCount: 0 };
   }
 
   const statusRes = await fetchLuvSmmOrderStatus({
@@ -240,29 +272,46 @@ export async function syncUserOrdersWithLuvSmm(params: {
     fetchImpl: params.fetchImpl,
   });
   if (!statusRes.ok) {
-    return { orders: existingOrders, syncedCount: 0, refundedCount: 0 };
+    for (const order of candidates) {
+      await params.store.recordOrderSyncError(order.id, statusRes.error);
+    }
+    const refreshedErr = await params.store.listOrders(params.uid);
+    return {
+      orders: refreshedErr,
+      syncedCount: 0,
+      statusChangedCount: 0,
+      syncError: 'Unable to fetch latest status from upstream provider. Showing last known status.',
+    };
   }
 
   let syncedCount = 0;
-  let refundedCount = 0;
+  let statusChangedCount = 0;
   for (const order of candidates) {
     const item = order.providerOrderId ? statusRes.items[order.providerOrderId] : undefined;
-    if (!item) continue;
+    if (!item) {
+      await params.store.recordOrderSyncError(order.id, 'Order not returned in upstream status response');
+      continue;
+    }
     const updated = await params.store.syncOrderStatusFromProviderAtomic({
       orderId: order.id,
       status: item.status,
+      rawStatus: item.rawStatus,
       startCount: item.startCount,
       remains: item.remains,
       providerChargePaise: item.chargePaise,
+      providerCurrency: order.providerCurrency ?? 'USD',
+      exchangeRateToInr: item.exchangeRateToInr,
+      providerCostRaw: item.rawCharge,
+      source: 'provider_sync',
     });
     if (updated) {
       syncedCount += 1;
-      if (updated.refundedPaise > 0) refundedCount += 1;
+      if (updated.statusChanged) statusChangedCount += 1;
     }
   }
 
   const refreshed = await params.store.listOrders(params.uid);
-  return { orders: refreshed, syncedCount, refundedCount };
+  return { orders: refreshed, syncedCount, statusChangedCount };
 }
 
 export interface CommerceHandlerDeps {
@@ -304,7 +353,7 @@ export async function handleOrders(
   if (req.method === 'GET') {
     try {
       const orders = await store.listOrders(user.uid);
-      sendJson(res, 200, { orders });
+      sendJson(res, 200, { orders: orders.map(sanitizeOrderForCustomer) });
     } catch {
       auditLog('database_read_failed', { route: 'orders_list' });
       sendJson(res, 503, { error: 'Unable to load orders right now.' });
@@ -324,6 +373,29 @@ export async function handleOrders(
   }
 
   const action = body.action;
+
+  if (action === 'details') {
+    const orderId = Number(body.orderId);
+    if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+      sendJson(res, 400, { error: 'Invalid orderId.' });
+      return;
+    }
+    try {
+      const order = await store.getOrderByIdForUser(user.uid, orderId);
+      if (!order) {
+        sendJson(res, 404, { error: 'Order not found.' });
+        return;
+      }
+      const history = await store.listOrderHistory(user.uid, orderId);
+      sendJson(res, 200, {
+        order: sanitizeOrderForCustomer(order),
+        history,
+      });
+    } catch {
+      sendJson(res, 503, { error: 'Unable to load order details right now.' });
+    }
+    return;
+  }
 
   if (action === 'create') {
     const serviceId = Number(body.serviceId);
@@ -370,11 +442,11 @@ export async function handleOrders(
       auditLog('order_placed', {
         count: 1,
         chargePaise: validated.item.chargePaise,
-        refundedCount: dispatched.refundedCount,
+        failedCount: dispatched.failedCount,
       });
       sendJson(res, 200, {
-        order: finalOrder,
-        autoRefunded: dispatched.refundedCount > 0,
+        order: sanitizeOrderForCustomer(finalOrder),
+        dispatchFailed: dispatched.failedCount > 0,
         balancePaise: summary.balancePaise,
         balanceInr: summary.balanceInr,
         spentInr: summary.spentInr,
@@ -443,12 +515,12 @@ export async function handleOrders(
 
       auditLog('mass_orders_placed', {
         count: dispatched.orders.length,
-        refundedCount: dispatched.refundedCount,
+        failedCount: dispatched.failedCount,
       });
       sendJson(res, 200, {
-        orders: dispatched.orders,
+        orders: dispatched.orders.map(sanitizeOrderForCustomer),
         count: dispatched.orders.length,
-        refundedCount: dispatched.refundedCount,
+        failedCount: dispatched.failedCount,
         balancePaise: summary.balancePaise,
         balanceInr: summary.balanceInr,
         spentInr: summary.spentInr,
@@ -477,9 +549,10 @@ export async function handleOrders(
       });
       const summary = await store.getWalletSummary(user.uid);
       sendJson(res, 200, {
-        orders: synced.orders,
+        orders: synced.orders.map(sanitizeOrderForCustomer),
         syncedCount: synced.syncedCount,
-        refundedCount: synced.refundedCount,
+        statusChangedCount: synced.statusChangedCount,
+        syncError: synced.syncError,
         luvsmmConfigured: Boolean(luvsmmCfg),
         balanceInr: summary.balanceInr,
         spentInr: summary.spentInr,
@@ -492,46 +565,10 @@ export async function handleOrders(
   }
 
   if (action === 'cancel') {
-    const orderId = Number(body.orderId);
-    if (!Number.isSafeInteger(orderId) || orderId <= 0) {
-      sendJson(res, 400, { error: 'Invalid orderId.' });
-      return;
-    }
-    try {
-      const userOrders = await store.listOrders(user.uid);
-      const existingOrder = userOrders.find((o) => o.id === orderId);
-      if (existingOrder?.providerOrderId && luvsmmCfg) {
-        await cancelLuvSmmOrders({
-          apiKey: luvsmmCfg.apiKey,
-          apiUrl: luvsmmCfg.apiUrl,
-          providerOrderIds: [existingOrder.providerOrderId],
-          fetchImpl: deps?.fetchImpl,
-        });
-      }
-
-      const result = await store.cancelOrderAtomic(user.uid, orderId);
-      if (result.outcome === 'not_found') {
-        sendJson(res, 404, { error: 'Order not found.' });
-        return;
-      }
-      if (result.outcome === 'already_cancelled') {
-        sendJson(res, 409, { error: 'Order has already been cancelled.' });
-        return;
-      }
-      if (result.outcome === 'not_cancellable') {
-        sendJson(res, 400, { error: 'This order cannot be cancelled.' });
-        return;
-      }
-      auditLog('order_cancelled', { refundedPaise: result.refundedPaise });
-      sendJson(res, 200, {
-        order: result.order,
-        refundedInr: result.refundedPaise / 100,
-        balanceInr: (result.balancePaise ?? 0) / 100,
-      });
-    } catch {
-      auditLog('database_tx_failed', { route: 'order_cancel' });
-      sendJson(res, 503, { error: 'Unable to cancel order right now.' });
-    }
+    sendJson(res, 400, {
+      error:
+        'Orders cannot be cancelled or refunded automatically. Please open a Support Ticket with your Order ID for admin review.',
+    });
     return;
   }
 
@@ -555,7 +592,7 @@ export async function handleOrders(
           fetchImpl: deps?.fetchImpl,
         });
       }
-      sendJson(res, 200, { order: updated });
+      sendJson(res, 200, { order: sanitizeOrderForCustomer(updated) });
     } catch {
       auditLog('database_write_failed', { route: 'order_refill' });
       sendJson(res, 503, { error: 'Unable to request refill right now.' });
@@ -595,7 +632,8 @@ export async function handleTickets(
   if (req.method === 'GET') {
     try {
       const tickets = await store.listTickets(user.uid);
-      sendJson(res, 200, { tickets });
+      const safeTickets = tickets.map(({ internalNotes: _notes, ...rest }) => rest);
+      sendJson(res, 200, { tickets: safeTickets });
     } catch {
       sendJson(res, 503, { error: 'Unable to load support tickets.' });
     }
@@ -632,7 +670,8 @@ export async function handleTickets(
     }
     try {
       const ticket = await store.createTicket(user.uid, { subject, category, orderId, message });
-      sendJson(res, 200, { ticket });
+      const { internalNotes: _notes, ...safeTicket } = ticket;
+      sendJson(res, 200, { ticket: safeTicket });
     } catch {
       sendJson(res, 503, { error: 'Unable to create support ticket right now.' });
     }
@@ -656,7 +695,8 @@ export async function handleTickets(
         sendJson(res, 404, { error: 'Support ticket not found.' });
         return;
       }
-      sendJson(res, 200, { ticket });
+      const { internalNotes: _notes, ...safeTicket } = ticket;
+      sendJson(res, 200, { ticket: safeTicket });
     } catch {
       sendJson(res, 503, { error: 'Unable to reply to support ticket right now.' });
     }
@@ -796,7 +836,7 @@ async function readApiV2Params(req: ApiRequest): Promise<Record<string, string>>
 /**
  * Wholesale REST API v2 handler matching documented SMM panel endpoints:
  * POST /api/v2 with `key` and `action` (`services`, `balance`, `add`, `status`, `cancel`, `refill`).
- * Enforces active advertising & website traffic services only.
+ * Enforces active advertising & website traffic services only and NO automatic refunds.
  */
 export async function handleApiV2(
   req: ApiRequest,
@@ -858,7 +898,7 @@ export async function handleApiV2(
           min: String(s.min),
           max: String(s.max),
           refill: s.refill,
-          cancel: s.cancel,
+          cancel: false,
         }))
       );
       return;
@@ -908,9 +948,11 @@ export async function handleApiV2(
         fetchImpl: deps?.fetchImpl,
       });
       const finalOrder = dispatched.orders[0] ?? placed.orders[0];
-      if (dispatched.refundedCount > 0) {
+      if (dispatched.failedCount > 0) {
         sendJson(res, 400, {
-          error: finalOrder.failureReason || 'Order rejected upstream and refunded automatically.',
+          error:
+            'Order could not be processed upstream. No automatic refund is issued — submit a Support Ticket with this order ID for review.',
+          order: finalOrder.id,
         });
         return;
       }
@@ -975,26 +1017,10 @@ export async function handleApiV2(
         sendJson(res, 400, { error: 'Missing order IDs.' });
         return;
       }
-      const userOrders = await store.listOrders(uid);
-      const byId = new Map(userOrders.map((o) => [o.id, o]));
-      const results = [];
-      for (const id of rawIds) {
-        const hit = byId.get(id);
-        if (hit?.providerOrderId && luvsmmCfg) {
-          await cancelLuvSmmOrders({
-            apiKey: luvsmmCfg.apiKey,
-            apiUrl: luvsmmCfg.apiUrl,
-            providerOrderIds: [hit.providerOrderId],
-            fetchImpl: deps?.fetchImpl,
-          });
-        }
-        const cancelled = await store.cancelOrderAtomic(uid, id);
-        results.push(
-          cancelled.outcome === 'cancelled'
-            ? { order: id, cancel: 1 }
-            : { order: id, cancel: { error: cancelled.outcome } }
-        );
-      }
+      const results = rawIds.map((id) => ({
+        order: id,
+        cancel: { error: 'Submit a Support Ticket for cancellation review. No automatic refunds.' },
+      }));
       sendJson(res, 200, results);
       return;
     }

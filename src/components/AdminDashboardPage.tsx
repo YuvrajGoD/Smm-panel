@@ -4,16 +4,18 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Check,
-  CheckCircle2,
   ClipboardCopy,
+  Clock,
   Database,
   DollarSign,
+  History,
   Inbox,
   Layers,
   ListOrdered,
   Loader2,
   Lock,
   MessageSquare,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
@@ -33,10 +35,15 @@ import type {
   AdminPaymentLedgerRow,
   AdminPaymentSessionRow,
   AdminStaffMember,
+  BusinessExpenseCategory,
+  BusinessExpenseRecord,
   ContactInquiry,
+  ManualAdjustmentRecord,
   OrderDispatchStatus,
   OrderStatus,
+  OrderStatusHistoryItem,
   PlatformKey,
+  ProviderCurrency,
   ServiceKind,
   SmmOrder,
   SmmService,
@@ -54,23 +61,41 @@ type AdminTab =
 
 interface AdminOverviewData {
   stats: {
-    totalRevenueInr: number;
-    totalProviderCostInr: number;
-    totalProfitInr: number;
+    totalUsers: number;
     totalWalletLiabilityInr: number;
     totalDepositsInr: number;
-    pendingOrdersCount: number;
-    openTicketsCount: number;
-    newInquiriesCount: number;
+    totalOrderSpendingInr: number;
+    totalOrders: number;
+    pendingOrders: number;
+    failedOrders: number;
+    totalRevenueInr: number;
+    totalProviderCostInr: number;
+    grossMarginInr: number;
+    promoBonusesInr: number;
+    manualAdjustmentCreditsInr: number;
+    manualAdjustmentDebitsInr: number;
+    manualAdjustmentsNetInr: number;
+    gatewayFeesInr: number;
+    providerTopupsInr: number;
+    otherExpensesInr: number;
+    netProfitInr: number;
+    openTickets: number;
+    newInquiries: number;
   };
   luvsmmConfigured: boolean;
   luvsmmBalance: { balance: number; currency: string } | null;
   luvsmmError: string | null;
   famgatewayConfigured: boolean;
   databaseConfigured: boolean;
+  cronConfigured?: boolean;
+  fxRates?: { USD: number; EUR: number };
   canonicalAppUrl: string;
   ownerEmail: string;
   role: 'owner' | 'staff';
+}
+
+function generateIdempotencyKey(prefix = 'adj'): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 interface LuvSmmUpstreamService {
@@ -140,6 +165,7 @@ function orderStatusStyle(status: OrderStatus): string {
     case 'Partial':
       return 'bg-amber-50 text-amber-800 border-amber-200';
     case 'Cancelled':
+    case 'Failed':
       return 'bg-red-50 text-red-700 border-red-200';
     default:
       return 'bg-slate-100 text-slate-700 border-slate-200';
@@ -168,8 +194,18 @@ export const AdminDashboardPage: React.FC = () => {
   const [catalog, setCatalog] = useState<SmmService[]>([]);
   const [staff, setStaff] = useState<AdminStaffMember[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
+  const [expenses, setExpenses] = useState<BusinessExpenseRecord[]>([]);
+  const [manualAdjustments, setManualAdjustments] = useState<ManualAdjustmentRecord[]>([]);
+  const [fxRates, setFxRates] = useState<{ USD: number; EUR: number }>({ USD: 84, EUR: 91 });
   const [loadingTab, setLoadingTab] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Business Expense Form
+  const [expCategory, setExpCategory] = useState<BusinessExpenseCategory>('gateway_fee');
+  const [expAmount, setExpAmount] = useState('');
+  const [expDesc, setExpDesc] = useState('');
+  const [expRef, setExpRef] = useState('');
+  const [savingExpense, setSavingExpense] = useState(false);
 
   // Orders controls
   const [orderQuery, setOrderQuery] = useState('');
@@ -183,13 +219,32 @@ export const AdminDashboardPage: React.FC = () => {
   const [editProviderCostInr, setEditProviderCostInr] = useState('0');
   const [editFailureReason, setEditFailureReason] = useState('');
   const [savingOrderEdit, setSavingOrderEdit] = useState(false);
+  const [historyOrder, setHistoryOrder] = useState<SmmOrder | null>(null);
+  const [historyItems, setHistoryItems] = useState<OrderStatusHistoryItem[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
 
   // Customers adjustment
   const [customerQuery, setCustomerQuery] = useState('');
   const [adjustUid, setAdjustUid] = useState('');
   const [adjustAmount, setAdjustAmount] = useState('');
   const [adjustReason, setAdjustReason] = useState('');
+  const [adjustOrderId, setAdjustOrderId] = useState('');
+  const [adjustTicketId, setAdjustTicketId] = useState('');
+  const [adjustIdempotencyKey, setAdjustIdempotencyKey] = useState(() => generateIdempotencyKey('cust'));
+  const [adjustConfirmed, setAdjustConfirmed] = useState(false);
   const [adjustingWallet, setAdjustingWallet] = useState(false);
+
+  // Inline Manual Adjustment Modal (from Orders or Tickets)
+  const [adjModal, setAdjModal] = useState<{
+    uid: string;
+    orderId?: number;
+    ticketId?: number;
+    amount: string;
+    reason: string;
+    idempotencyKey: string;
+    confirmed: boolean;
+    submitting: boolean;
+  } | null>(null);
 
   // Payments subtab
   const [paymentSubTab, setPaymentSubTab] = useState<'ledger' | 'sessions'>('ledger');
@@ -197,9 +252,17 @@ export const AdminDashboardPage: React.FC = () => {
   // Tickets & Inquiries
   const [supportSubTab, setSupportSubTab] = useState<'tickets' | 'inquiries'>('tickets');
   const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
+  const [ticketDetails, setTicketDetails] = useState<{
+    wallet: { uid: string; balanceInr: number; spentInr: number; totalDepositedInr: number; totalOrders: number };
+    linkedOrder: SmmOrder | null;
+    orderHistory: OrderStatusHistoryItem[];
+  } | null>(null);
+  const [loadingTicketDetails, setLoadingTicketDetails] = useState(false);
   const [ticketReplyText, setTicketReplyText] = useState('');
-  const [ticketReplyStatus, setTicketReplyStatus] = useState<SupportTicket['status']>('Answered');
+  const [ticketReplyStatus, setTicketReplyStatus] = useState<SupportTicket['status']>('Under Review');
   const [sendingReply, setSendingReply] = useState(false);
+  const [ticketInternalNote, setTicketInternalNote] = useState('');
+  const [savingInternalNote, setSavingInternalNote] = useState(false);
   const [inquiryNotes, setInquiryNotes] = useState<Record<number, string>>({});
   const [inquiryStatuses, setInquiryStatuses] = useState<Record<number, ContactInquiry['status']>>({});
   const [savingInquiryId, setSavingInquiryId] = useState<number | null>(null);
@@ -209,6 +272,8 @@ export const AdminDashboardPage: React.FC = () => {
   const [catalogFormOpen, setCatalogFormOpen] = useState(false);
   const [catServiceId, setCatServiceId] = useState('9002');
   const [catProviderId, setCatProviderId] = useState('');
+  const [catProviderName, setCatProviderName] = useState('luvsmm');
+  const [catProviderCurrency, setCatProviderCurrency] = useState<ProviderCurrency>('USD');
   const [catPlatform, setCatPlatform] = useState<Exclude<PlatformKey, 'All'>>('YouTube');
   const [catCategory, setCatCategory] = useState('YouTube Video Discovery Campaigns');
   const [catName, setCatName] = useState('');
@@ -224,7 +289,7 @@ export const AdminDashboardPage: React.FC = () => {
   const [catAvgTime, setCatAvgTime] = useState('1 - 6 hours');
   const [catRefill, setCatRefill] = useState(false);
   const [catRefillLabel, setCatRefillLabel] = useState('Guaranteed Delivery');
-  const [catCancel, setCatCancel] = useState(true);
+  const [catCancel, setCatCancel] = useState(false);
   const [catDescription, setCatDescription] = useState('');
   const [catActive, setCatActive] = useState(true);
   const [savingService, setSavingService] = useState(false);
@@ -296,16 +361,25 @@ export const AdminDashboardPage: React.FC = () => {
       setLoadingTab(true);
       try {
         if (targetTab === 'overview') {
-          const data = await adminFetch<AdminOverviewData>('overview');
+          const [data, expData] = await Promise.all([
+            adminFetch<AdminOverviewData>('overview'),
+            adminFetch<{ expenses: BusinessExpenseRecord[] }>('expenses'),
+          ]);
           setOverview(data);
           setLuvsmmConfigured(data.luvsmmConfigured);
+          if (data.fxRates) setFxRates(data.fxRates);
+          setExpenses(expData.expenses ?? []);
         } else if (targetTab === 'orders') {
           const data = await adminFetch<{ orders: SmmOrder[]; luvsmmConfigured: boolean }>('orders');
           setOrders(data.orders);
           setLuvsmmConfigured(data.luvsmmConfigured);
         } else if (targetTab === 'customers') {
-          const data = await adminFetch<{ customers: AdminCustomerSummary[] }>('customers');
+          const [data, adjData] = await Promise.all([
+            adminFetch<{ customers: AdminCustomerSummary[] }>('customers'),
+            adminFetch<{ adjustments: ManualAdjustmentRecord[] }>('manual-adjustments'),
+          ]);
           setCustomers(data.customers);
+          setManualAdjustments(adjData.adjustments ?? []);
         } else if (targetTab === 'payments') {
           const data = await adminFetch<{
             sessions: AdminPaymentSessionRow[];
@@ -315,7 +389,7 @@ export const AdminDashboardPage: React.FC = () => {
           setLedger(data.ledger);
         } else if (targetTab === 'tickets') {
           const [tData, iData] = await Promise.all([
-            adminFetch<{ tickets: SupportTicket[] }>('tickets'),
+            adminFetch<{ tickets: Array<SupportTicket & { uid?: string }> }>('tickets'),
             adminFetch<{ inquiries: ContactInquiry[] }>('inquiries'),
           ]);
           setTickets(tData.tickets);
@@ -330,8 +404,9 @@ export const AdminDashboardPage: React.FC = () => {
           setInquiryNotes(noteMap);
           setInquiryStatuses(statusMap);
         } else if (targetTab === 'catalog') {
-          const data = await adminFetch<{ services: SmmService[] }>('catalog');
+          const data = await adminFetch<{ services: SmmService[]; fxRates?: { USD: number; EUR: number } }>('catalog');
           setCatalog(data.services);
+          if (data.fxRates) setFxRates(data.fxRates);
         } else if (targetTab === 'staff') {
           const [sData, lData] = await Promise.all([
             adminFetch<{ staff: AdminStaffMember[]; ownerEmail: string }>('staff'),
@@ -403,23 +478,100 @@ export const AdminDashboardPage: React.FC = () => {
   }, [upstreamServices, upstreamQuery]);
 
   const selectedTicket = useMemo(
-    () => tickets.find((t) => t.id === selectedTicketId) ?? tickets[0] ?? null,
+    () =>
+      (tickets as Array<SupportTicket & { uid?: string }>).find((t) => t.id === selectedTicketId) ??
+      (tickets[0] as (SupportTicket & { uid?: string }) | undefined) ??
+      null,
     [selectedTicketId, tickets]
   );
+
+  // Load linked order & customer wallet context whenever admin selects a ticket
+  useEffect(() => {
+    if (sessionState !== 'authorized' || tab !== 'tickets' || !selectedTicket) {
+      setTicketDetails(null);
+      return;
+    }
+    let active = true;
+    setLoadingTicketDetails(true);
+    adminFetch<{
+      ticket: SupportTicket & { uid?: string };
+      wallet: { uid: string; balanceInr: number; spentInr: number; totalDepositedInr: number; totalOrders: number };
+      linkedOrder: SmmOrder | null;
+      orderHistory: OrderStatusHistoryItem[];
+    }>('tickets', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'details', ticketId: selectedTicket.id }),
+    })
+      .then((res) => {
+        if (!active) return;
+        setTicketDetails({
+          wallet: res.wallet,
+          linkedOrder: res.linkedOrder,
+          orderHistory: res.orderHistory ?? [],
+        });
+        setTickets((prev) => prev.map((t) => (t.id === res.ticket.id ? res.ticket : t)));
+        setTicketReplyStatus(res.ticket.status);
+      })
+      .catch(() => {
+        if (active) setTicketDetails(null);
+      })
+      .finally(() => {
+        if (active) setLoadingTicketDetails(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [adminFetch, selectedTicket?.id, sessionState, tab]);
+
+  // Business Expense Handler
+  const handleAddExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = Number(expAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      toast('Enter a valid positive INR expense amount.', 'error');
+      return;
+    }
+    if (expDesc.trim().length < 3) {
+      toast('Enter a description (at least 3 characters).', 'error');
+      return;
+    }
+    setSavingExpense(true);
+    try {
+      const res = await adminFetch<{ expense: BusinessExpenseRecord }>('expenses', {
+        method: 'POST',
+        body: JSON.stringify({
+          category: expCategory,
+          amountInr: amt,
+          description: expDesc.trim(),
+          referenceId: expRef.trim() || null,
+        }),
+      });
+      setExpenses((prev) => [res.expense, ...prev]);
+      setExpAmount('');
+      setExpDesc('');
+      setExpRef('');
+      toast('Expense recorded. Refreshing financial metrics…', 'success');
+      await loadTabData('overview');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to record expense.', 'error');
+    } finally {
+      setSavingExpense(false);
+    }
+  };
 
   // Order Actions
   const handleSyncOrders = async (orderId?: number) => {
     if (orderId) setActingOrderId(orderId);
     else setSyncingBatch(true);
     try {
-      const data = await adminFetch<{ syncedCount: number; refundedCount: number; orders: SmmOrder[] }>('orders', {
+      const data = await adminFetch<{ syncedCount: number; statusChangedCount: number; orders: SmmOrder[] }>('orders', {
         method: 'POST',
         body: JSON.stringify({ action: 'sync_provider', orderId }),
       });
       setOrders(data.orders);
       toast(
         data.syncedCount > 0
-          ? `Synced ${data.syncedCount} order(s)${data.refundedCount > 0 ? ` (${data.refundedCount} auto-refunded)` : ''}.`
+          ? `Synced ${data.syncedCount} order(s)${data.statusChangedCount > 0 ? ` (${data.statusChangedCount} status change(s))` : ''}.`
           : 'No open LuvSMM-linked orders needed updates.',
         'success'
       );
@@ -428,6 +580,23 @@ export const AdminDashboardPage: React.FC = () => {
     } finally {
       setSyncingBatch(false);
       setActingOrderId(null);
+    }
+  };
+
+  const handleOpenOrderHistory = async (order: SmmOrder) => {
+    setHistoryOrder(order);
+    setHistoryItems([]);
+    setLoadingHistory(true);
+    try {
+      const res = await adminFetch<{ history: OrderStatusHistoryItem[] }>('orders', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'history', orderId: order.id }),
+      });
+      setHistoryItems(res.history ?? []);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not load order history.', 'error');
+    } finally {
+      setLoadingHistory(false);
     }
   };
 
@@ -461,7 +630,7 @@ export const AdminDashboardPage: React.FC = () => {
     if (!editingOrder) return;
     setSavingOrderEdit(true);
     try {
-      const res = await adminFetch<{ order: SmmOrder; refundedInr: number }>('orders', {
+      const res = await adminFetch<{ order: SmmOrder }>('orders', {
         method: 'POST',
         body: JSON.stringify({
           action: 'update_status',
@@ -483,28 +652,72 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
-  const handleCancelAndRefundOrder = async (order: SmmOrder) => {
-    setActingOrderId(order.id);
+  const openManualAdjustmentModal = (opts: {
+    uid: string;
+    orderId?: number;
+    ticketId?: number;
+    suggestedAmount?: string;
+    reason?: string;
+  }) => {
+    setAdjModal({
+      uid: opts.uid,
+      orderId: opts.orderId,
+      ticketId: opts.ticketId,
+      amount: opts.suggestedAmount ?? '',
+      reason: opts.reason ?? '',
+      idempotencyKey: generateIdempotencyKey(opts.orderId ? `ord${opts.orderId}` : 'man'),
+      confirmed: false,
+      submitting: false,
+    });
+  };
+
+  const handleSubmitAdjModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjModal) return;
+    const amount = Number(adjModal.amount);
+    const reason = adjModal.reason.trim();
+    if (!Number.isFinite(amount) || amount === 0) {
+      toast('Enter a non-zero INR amount (negative to debit).', 'error');
+      return;
+    }
+    if (reason.length < 3) {
+      toast('Enter a clear reason (minimum 3 characters).', 'error');
+      return;
+    }
+    if (!adjModal.confirmed) {
+      toast('Tick the confirmation box before applying a manual wallet adjustment.', 'error');
+      return;
+    }
+    setAdjModal((prev) => (prev ? { ...prev, submitting: true } : null));
     try {
-      const res = await adminFetch<{ order: SmmOrder; refundedInr: number }>('refunds', {
-        method: 'POST',
-        body: JSON.stringify({
-          orderId: order.id,
-          reason: 'Cancelled & refunded by Admin',
-          tryProviderCancel: true,
-        }),
-      });
-      setOrders((prev) => prev.map((o) => (o.id === order.id ? res.order : o)));
-      toast(
-        res.refundedInr > 0
-          ? `Order #${order.id} cancelled and ${formatInr(res.refundedInr)} refunded to wallet.`
-          : `Order #${order.id} marked Cancelled.`,
-        'success'
+      const res = await adminFetch<{ ok: boolean; balanceInr: number; adjustment?: ManualAdjustmentRecord }>(
+        'customers',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            uid: adjModal.uid,
+            amountInr: amount,
+            reason,
+            orderId: adjModal.orderId ?? null,
+            ticketId: adjModal.ticketId ?? null,
+            idempotencyKey: adjModal.idempotencyKey,
+          }),
+        }
       );
+      toast(`Manual adjustment applied. New customer balance: ${formatInr(res.balanceInr)}.`, 'success');
+      if (res.adjustment) {
+        setManualAdjustments((prev) => [res.adjustment!, ...prev]);
+      }
+      setAdjModal(null);
+      if (tab === 'customers') await loadTabData('customers');
+      if (tab === 'tickets' && selectedTicket) {
+        setTicketDetails((prev) =>
+          prev ? { ...prev, wallet: { ...prev.wallet, balanceInr: res.balanceInr } } : prev
+        );
+      }
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Refund failed.', 'error');
-    } finally {
-      setActingOrderId(null);
+      toast(err instanceof Error ? err.message : 'Manual adjustment failed.', 'error');
+      setAdjModal((prev) => (prev ? { ...prev, submitting: false } : null));
     }
   };
 
@@ -526,15 +739,34 @@ export const AdminDashboardPage: React.FC = () => {
       toast('Enter an audit reason (minimum 3 characters).', 'error');
       return;
     }
+    if (adjustIdempotencyKey.trim().length < 8) {
+      toast('Idempotency key must be at least 8 characters.', 'error');
+      return;
+    }
+    if (!adjustConfirmed) {
+      toast('Please confirm this manual wallet adjustment before submitting.', 'error');
+      return;
+    }
     setAdjustingWallet(true);
     try {
       const res = await adminFetch<{ ok: boolean; balanceInr: number }>('customers', {
         method: 'POST',
-        body: JSON.stringify({ uid, amountInr: amount, reason }),
+        body: JSON.stringify({
+          uid,
+          amountInr: amount,
+          reason,
+          orderId: adjustOrderId.trim() ? Number(adjustOrderId) : null,
+          ticketId: adjustTicketId.trim() ? Number(adjustTicketId) : null,
+          idempotencyKey: adjustIdempotencyKey.trim(),
+        }),
       });
-      toast(`Wallet updated. New balance: ${formatInr(res.balanceInr)}.`, 'success');
+      toast(`Manual adjustment applied. New balance: ${formatInr(res.balanceInr)}.`, 'success');
       setAdjustAmount('');
       setAdjustReason('');
+      setAdjustOrderId('');
+      setAdjustTicketId('');
+      setAdjustConfirmed(false);
+      setAdjustIdempotencyKey(generateIdempotencyKey('cust'));
       await loadTabData('customers');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Wallet adjustment failed.', 'error');
@@ -543,7 +775,7 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
-  // Ticket Reply
+  // Ticket Reply & Internal Notes
   const handleAdminReplyTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTicket || !ticketReplyText.trim()) return;
@@ -552,6 +784,7 @@ export const AdminDashboardPage: React.FC = () => {
       const res = await adminFetch<{ ticket: SupportTicket }>('tickets', {
         method: 'POST',
         body: JSON.stringify({
+          action: 'reply',
           ticketId: selectedTicket.id,
           text: ticketReplyText.trim(),
           status: ticketReplyStatus,
@@ -564,6 +797,29 @@ export const AdminDashboardPage: React.FC = () => {
       toast(err instanceof Error ? err.message : 'Failed to send reply.', 'error');
     } finally {
       setSendingReply(false);
+    }
+  };
+
+  const handleAddInternalNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTicket || !ticketInternalNote.trim()) return;
+    setSavingInternalNote(true);
+    try {
+      const res = await adminFetch<{ ticket: SupportTicket }>('tickets', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'internal_note',
+          ticketId: selectedTicket.id,
+          text: ticketInternalNote.trim(),
+        }),
+      });
+      setTickets((prev) => prev.map((t) => (t.id === res.ticket.id ? res.ticket : t)));
+      setTicketInternalNote('');
+      toast('Internal note saved (hidden from customer).', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to save internal note.', 'error');
+    } finally {
+      setSavingInternalNote(false);
     }
   };
 
@@ -600,6 +856,8 @@ export const AdminDashboardPage: React.FC = () => {
   const populateCatalogForm = (svc: SmmService) => {
     setCatServiceId(String(svc.id));
     setCatProviderId(svc.providerServiceId ? String(svc.providerServiceId) : '');
+    setCatProviderName(svc.providerName ?? 'luvsmm');
+    setCatProviderCurrency(svc.providerCurrency ?? 'USD');
     setCatPlatform(svc.platform);
     setCatCategory(svc.category);
     setCatName(svc.name);
@@ -616,7 +874,7 @@ export const AdminDashboardPage: React.FC = () => {
     setCatAvgTime(svc.avgTime);
     setCatRefill(svc.refill);
     setCatRefillLabel(svc.refillLabel);
-    setCatCancel(svc.cancel);
+    setCatCancel(false);
     setCatDescription(svc.description);
     setCatActive(Boolean(svc.isActive));
     setCatalogFormOpen(true);
@@ -657,6 +915,8 @@ export const AdminDashboardPage: React.FC = () => {
           action: 'upsert',
           serviceId: Number(catServiceId),
           providerServiceId: catProviderId.trim() ? Number(catProviderId) : null,
+          providerName: catProviderName.trim() || 'luvsmm',
+          providerCurrency: catProviderCurrency,
           platform: catPlatform,
           category: catCategory,
           name: catName,
@@ -672,7 +932,7 @@ export const AdminDashboardPage: React.FC = () => {
           avgTime: catAvgTime,
           refill: catRefill,
           refillLabel: catRefillLabel,
-          cancel: catCancel,
+          cancel: false,
           description: catDescription,
           isActive: catKind === 'legacy_restricted' ? false : catActive,
         }),
@@ -719,17 +979,20 @@ export const AdminDashboardPage: React.FC = () => {
       catalog.reduce((maxId, s) => (s.id > maxId ? s.id : maxId), 9000) + 1;
     setCatServiceId(String(nextId));
     setCatProviderId(String(up.service));
+    setCatProviderName('luvsmm');
+    setCatProviderCurrency('USD');
     setCatName(up.name);
     setCatCategory(up.category || 'Creator & Advertising Campaigns');
     setCatKind('ad_campaign');
-    const rate = Number(up.rate) || 0;
-    setCatProviderRate(rate.toFixed(2));
+    const usdRate = Number(up.rate) || 0;
+    const inrWholesale = usdRate * (fxRates.USD || 84);
+    setCatProviderRate(inrWholesale.toFixed(2));
     setCatMarkup('35');
-    setCatCustomerRate((rate * 1.35).toFixed(2));
+    setCatCustomerRate((inrWholesale * 1.35).toFixed(2));
     setCatMin(String(up.min || 100));
     setCatMax(String(up.max || 100000));
     setCatRefill(Boolean(up.refill));
-    setCatCancel(Boolean(up.cancel));
+    setCatCancel(false);
     setCatDescription(`Upstream LuvSMM #${up.service} (${up.category}). Verify ad/traffic policy compliance before enabling.`);
     setCatActive(true);
     setCatalogFormOpen(true);
@@ -929,14 +1192,30 @@ export const AdminDashboardPage: React.FC = () => {
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 {[
-                  { label: 'Order Revenue', value: formatInr(overview?.stats.totalRevenueInr ?? 0), sub: 'Non-cancelled orders' },
-                  { label: 'LuvSMM Cost', value: formatInr(overview?.stats.totalProviderCostInr ?? 0), sub: 'Recorded wholesale cost' },
-                  { label: 'Net Margin', value: formatInr(overview?.stats.totalProfitInr ?? 0), sub: 'Customer charge minus cost' },
-                  { label: 'Wallet Liability', value: formatInr(overview?.stats.totalWalletLiabilityInr ?? 0), sub: 'Current customer balances' },
                   { label: 'Verified Deposits', value: formatInr(overview?.stats.totalDepositsInr ?? 0), sub: 'FamGateway Neon ledger' },
-                  { label: 'Pending Orders', value: String(overview?.stats.pendingOrdersCount ?? 0), sub: 'Queue requiring action' },
-                  { label: 'Open Tickets', value: String(overview?.stats.openTicketsCount ?? 0), sub: 'Support threads open' },
-                  { label: 'New Inquiries', value: String(overview?.stats.newInquiriesCount ?? 0), sub: 'Public Contact Us leads' },
+                  { label: 'Wallet Liability', value: formatInr(overview?.stats.totalWalletLiabilityInr ?? 0), sub: `${overview?.stats.totalUsers ?? 0} customer accounts` },
+                  { label: 'Order Spending', value: formatInr(overview?.stats.totalOrderSpendingInr ?? 0), sub: 'Total wallet deductions' },
+                  { label: 'Order Revenue', value: formatInr(overview?.stats.totalRevenueInr ?? 0), sub: `${overview?.stats.totalOrders ?? 0} total orders` },
+                  { label: 'Provider Cost', value: formatInr(overview?.stats.totalProviderCostInr ?? 0), sub: 'Recorded wholesale FX cost' },
+                  { label: 'Gross Margin', value: formatInr(overview?.stats.grossMarginInr ?? 0), sub: 'Revenue minus provider cost' },
+                  { label: 'Promo Bonuses', value: formatInr(overview?.stats.promoBonusesInr ?? 0), sub: 'Deposit bonus credits' },
+                  {
+                    label: 'Manual Adjustments',
+                    value: formatInr(overview?.stats.manualAdjustmentsNetInr ?? 0),
+                    sub: `+${formatInr(overview?.stats.manualAdjustmentCreditsInr ?? 0)} / -${formatInr(overview?.stats.manualAdjustmentDebitsInr ?? 0)}`,
+                  },
+                  { label: 'Gateway Fees', value: formatInr(overview?.stats.gatewayFeesInr ?? 0), sub: 'Logged payment fees' },
+                  { label: 'Provider Top-ups', value: formatInr(overview?.stats.providerTopupsInr ?? 0), sub: 'Tracked separately (not double-counted)' },
+                  { label: 'Other Expenses', value: formatInr(overview?.stats.otherExpensesInr ?? 0), sub: 'Operating & misc costs' },
+                  {
+                    label: 'Estimated Net Profit',
+                    value: formatInr(overview?.stats.netProfitInr ?? 0),
+                    sub: 'Gross − bonus − fees − other − adj',
+                  },
+                  { label: 'Pending Orders', value: String(overview?.stats.pendingOrders ?? 0), sub: 'Queue requiring action' },
+                  { label: 'Failed Orders', value: String(overview?.stats.failedOrders ?? 0), sub: 'Support review (no auto-refund)' },
+                  { label: 'Open Tickets', value: String(overview?.stats.openTickets ?? 0), sub: 'Active support threads' },
+                  { label: 'New Inquiries', value: String(overview?.stats.newInquiries ?? 0), sub: 'Public Contact Us leads' },
                 ].map((kpi) => (
                   <div key={kpi.label} className="bg-white border border-slate-200 rounded-xl p-4">
                     <div className="text-xs font-semibold text-slate-500">{kpi.label}</div>
@@ -976,6 +1255,9 @@ export const AdminDashboardPage: React.FC = () => {
                           : 'Unavailable (set LUVSMM_API_KEY)'}
                     </span>
                   </div>
+                  <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-[11px] text-slate-600 leading-relaxed">
+                    <strong className="text-slate-800">Merchant Settlement Note:</strong> FamGateway does not expose bank settlement reports via API. Reconcile actual bank payouts manually inside your FamGateway merchant dashboard.
+                  </div>
                 </div>
 
                 {/* Production Integration & Webhook Checklist */}
@@ -998,6 +1280,21 @@ export const AdminDashboardPage: React.FC = () => {
                       </span>
                       <span className={`font-semibold ${overview?.famgatewayConfigured ? 'text-emerald-700' : 'text-amber-700'}`}>
                         {overview?.famgatewayConfigured ? 'Configured' : 'Missing Key'}
+                      </span>
+                    </div>
+                    <div className="py-2 flex items-center justify-between gap-3">
+                      <span className="text-slate-600 font-medium flex items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 text-slate-400" />
+                        Scheduled Cron Sync (`CRON_SECRET`)
+                      </span>
+                      <span className={`font-semibold ${overview?.cronConfigured ? 'text-emerald-700' : 'text-amber-700'}`}>
+                        {overview?.cronConfigured ? 'Configured' : 'Not Set'}
+                      </span>
+                    </div>
+                    <div className="py-2 flex items-center justify-between gap-3">
+                      <span className="text-slate-600 font-medium">FX Rates (to INR)</span>
+                      <span className="font-mono text-slate-900 font-semibold">
+                        1 USD = ₹{fxRates.USD} · 1 EUR = ₹{fxRates.EUR}
                       </span>
                     </div>
                     <div className="py-2 flex items-center justify-between gap-3">
@@ -1025,6 +1322,102 @@ export const AdminDashboardPage: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              {/* Business Expenses & Gateway Fees Tracker */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">Business Expenses &amp; Gateway Fees</h2>
+                  <p className="text-xs text-slate-500">
+                    Record payment gateway fees, provider top-ups, and operating expenses to calculate accurate Net Profit.
+                  </p>
+                </div>
+                <form onSubmit={handleAddExpense} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs items-end">
+                  <label className="space-y-1">
+                    <span className="font-semibold text-slate-700">Category</span>
+                    <select
+                      value={expCategory}
+                      onChange={(e) => setExpCategory(e.target.value as BusinessExpenseCategory)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-white"
+                    >
+                      <option value="gateway_fee">Gateway Fee</option>
+                      <option value="provider_topup">Provider Top-up</option>
+                      <option value="operating_expense">Operating Expense</option>
+                      <option value="other">Other Expense</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-semibold text-slate-700">Amount (INR)</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={expAmount}
+                      onChange={(e) => setExpAmount(e.target.value)}
+                      placeholder="e.g. 150.00"
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-200 font-mono"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-semibold text-slate-700">Description</span>
+                    <input
+                      type="text"
+                      required
+                      value={expDesc}
+                      onChange={(e) => setExpDesc(e.target.value)}
+                      placeholder="FamGateway fee / Vercel / etc."
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-200"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-semibold text-slate-700">Reference (opt.)</span>
+                    <input
+                      type="text"
+                      value={expRef}
+                      onChange={(e) => setExpRef(e.target.value)}
+                      placeholder="Invoice / UTR"
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-200 font-mono"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={savingExpense}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{savingExpense ? 'Saving...' : 'Log Expense'}</span>
+                  </button>
+                </form>
+
+                {expenses.length > 0 && (
+                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                          <th className="py-2 px-3">Category</th>
+                          <th className="py-2 px-3">Description</th>
+                          <th className="py-2 px-3">Ref</th>
+                          <th className="py-2 px-3 text-right">Amount</th>
+                          <th className="py-2 px-3">By</th>
+                          <th className="py-2 px-3 text-right">Date</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {expenses.slice(0, 15).map((exp) => (
+                          <tr key={exp.id}>
+                            <td className="py-2 px-3 font-mono text-[11px] font-semibold text-slate-700">{exp.category}</td>
+                            <td className="py-2 px-3 text-slate-800">{exp.description}</td>
+                            <td className="py-2 px-3 font-mono text-[11px] text-slate-500">{exp.referenceId || '—'}</td>
+                            <td className="py-2 px-3 text-right font-mono font-bold text-slate-900 tabular-nums">{formatInr(exp.amountInr)}</td>
+                            <td className="py-2 px-3 font-mono text-[11px] text-slate-500">{exp.recordedBy}</td>
+                            <td className="py-2 px-3 text-right font-mono text-[11px] text-slate-500">{formatDateTime(exp.createdAt)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             </>
           )}
 
@@ -1035,7 +1428,7 @@ export const AdminDashboardPage: React.FC = () => {
                 <div>
                   <h2 className="text-base font-bold text-slate-900">Customer Orders & Provider Sync</h2>
                   <p className="text-xs text-slate-500">
-                    Reconcile statuses from LuvSMM, retry failed dispatches, or issue atomic wallet refunds.
+                    Reconcile statuses from LuvSMM, retry failed dispatches, inspect order history, or apply explicit manual wallet adjustments.
                   </p>
                 </div>
                 <button
@@ -1068,11 +1461,12 @@ export const AdminDashboardPage: React.FC = () => {
                 >
                   <option value="All">All Statuses</option>
                   <option value="Pending">Pending</option>
-                  <option value="In Progress">In Progress</option>
                   <option value="Processing">Processing</option>
+                  <option value="In Progress">In Progress</option>
                   <option value="Completed">Completed</option>
                   <option value="Partial">Partial</option>
                   <option value="Cancelled">Cancelled</option>
+                  <option value="Failed">Failed</option>
                 </select>
               </div>
 
@@ -1124,11 +1518,17 @@ export const AdminDashboardPage: React.FC = () => {
                             </td>
                             <td className="py-3 pr-3 font-mono">
                               <div className="text-slate-800 font-semibold">
-                                {o.providerOrderId ? `LuvSMM #${o.providerOrderId}` : 'Unlinked'}
+                                {o.providerOrderId ? `${o.providerName || 'LuvSMM'} #${o.providerOrderId}` : 'Unlinked'}
                               </div>
                               <div className="text-[11px] text-slate-500">
                                 {o.dispatchStatus ?? 'pending_dispatch'}
+                                {o.providerRawStatus ? ` · ${o.providerRawStatus}` : ''}
                               </div>
+                              {o.lastSyncError && (
+                                <div className="text-[10px] text-amber-700 truncate max-w-[160px]" title={o.lastSyncError}>
+                                  Sync err ({o.syncAttempts ?? 0}): {o.lastSyncError}
+                                </div>
+                              )}
                             </td>
                             <td className="py-3 pr-3 text-right font-mono tabular-nums text-slate-700">
                               <div>{o.quantity.toLocaleString()}</div>
@@ -1139,6 +1539,11 @@ export const AdminDashboardPage: React.FC = () => {
                             </td>
                             <td className="py-3 pr-3 text-right font-mono tabular-nums">
                               <div className="text-slate-600">{formatInr(o.providerCostInr ?? 0)}</div>
+                              {o.providerCurrency && o.providerCurrency !== 'INR' && (
+                                <div className="text-[10px] text-slate-400">
+                                  {o.providerCostRaw ?? 0} {o.providerCurrency} @ ₹{o.exchangeRateToInr ?? fxRates.USD}
+                                </div>
+                              )}
                               <div className={profit >= 0 ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
                                 {formatInr(profit)}
                               </div>
@@ -1149,7 +1554,15 @@ export const AdminDashboardPage: React.FC = () => {
                               </span>
                             </td>
                             <td className="py-3 text-right whitespace-nowrap space-x-1">
-                              {o.providerOrderId && luvsmmConfigured && o.status !== 'Completed' && o.status !== 'Cancelled' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenOrderHistory(o)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 text-slate-700 hover:bg-slate-100 font-semibold cursor-pointer"
+                              >
+                                <History className="h-3 w-3" />
+                                <span>History</span>
+                              </button>
+                              {o.providerOrderId && luvsmmConfigured && o.status !== 'Completed' && o.status !== 'Cancelled' && o.status !== 'Failed' && (
                                 <button
                                   type="button"
                                   onClick={() => handleSyncOrders(o.id)}
@@ -1176,14 +1589,20 @@ export const AdminDashboardPage: React.FC = () => {
                               >
                                 Edit
                               </button>
-                              {o.status !== 'Cancelled' && (
+                              {o.uid && (
                                 <button
                                   type="button"
-                                  onClick={() => handleCancelAndRefundOrder(o)}
-                                  disabled={actingOrderId === o.id}
-                                  className="px-2 py-1 rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 font-semibold cursor-pointer"
+                                  onClick={() =>
+                                    openManualAdjustmentModal({
+                                      uid: o.uid!,
+                                      orderId: o.id,
+                                      suggestedAmount: String(o.chargeInr),
+                                      reason: `Manual review adjustment for Order #${o.id}`,
+                                    })
+                                  }
+                                  className="px-2 py-1 rounded border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 font-semibold cursor-pointer"
                                 >
-                                  Refund
+                                  Adjust
                                 </button>
                               )}
                             </td>
@@ -1222,7 +1641,7 @@ export const AdminDashboardPage: React.FC = () => {
                         onChange={(e) => setEditStatus(e.target.value as OrderStatus)}
                         className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-white"
                       >
-                        {(['Pending', 'In Progress', 'Processing', 'Completed', 'Partial', 'Cancelled'] as OrderStatus[]).map((st) => (
+                        {(['Pending', 'In Progress', 'Processing', 'Completed', 'Partial', 'Cancelled', 'Failed'] as OrderStatus[]).map((st) => (
                           <option key={st} value={st}>{st}</option>
                         ))}
                       </select>
@@ -1295,62 +1714,209 @@ export const AdminDashboardPage: React.FC = () => {
 
           {/* TAB 3: CUSTOMERS & WALLETS */}
           {tab === 'customers' && (
-            <div className="grid grid-cols-1 xl:grid-cols-[1.5fr_1fr] gap-6 items-start">
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900">Customer Accounts</h2>
-                    <p className="text-xs text-slate-500">Click any account to pre-fill manual credit/debit adjustment.</p>
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 xl:grid-cols-[1.5fr_1fr] gap-6 items-start">
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900">Customer Accounts</h2>
+                      <p className="text-xs text-slate-500">Click any account to pre-fill manual credit/debit adjustment.</p>
+                    </div>
+                    <div className="relative w-full sm:w-64">
+                      <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={customerQuery}
+                        onChange={(e) => setCustomerQuery(e.target.value)}
+                        placeholder="Filter by UID or email..."
+                        className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-slate-200 text-xs"
+                      />
+                    </div>
                   </div>
-                  <div className="relative w-full sm:w-64">
-                    <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={customerQuery}
-                      onChange={(e) => setCustomerQuery(e.target.value)}
-                      placeholder="Filter by UID or email..."
-                      className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-slate-200 text-xs"
-                    />
-                  </div>
+
+                  {filteredCustomers.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-8 text-center">No customer wallets found yet.</p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-slate-500 font-semibold">
+                            <th className="py-2 pr-3">Customer</th>
+                            <th className="py-2 pr-3 text-right">Balance</th>
+                            <th className="py-2 pr-3 text-right">Spent</th>
+                            <th className="py-2 pr-3 text-right">Orders</th>
+                            <th className="py-2 text-right">Updated</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {filteredCustomers.map((c) => (
+                            <tr
+                              key={c.uid}
+                              onClick={() => setAdjustUid(c.uid)}
+                              className="hover:bg-violet-50/50 cursor-pointer"
+                            >
+                              <td className="py-2.5 pr-3">
+                                <div className="font-semibold text-slate-900">{c.email || 'Email not recorded'}</div>
+                                <div className="font-mono text-[11px] text-slate-500">{c.uid}</div>
+                              </td>
+                              <td className="py-2.5 pr-3 text-right font-mono tabular-nums font-bold text-slate-900">
+                                {formatInr(c.balanceInr)}
+                              </td>
+                              <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-slate-600">
+                                {formatInr(c.spentInr)}
+                              </td>
+                              <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-slate-600">
+                                {c.totalOrders}
+                              </td>
+                              <td className="py-2.5 text-right font-mono text-[11px] text-slate-500">
+                                {formatDateTime(c.updatedAt)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
 
-                {filteredCustomers.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-8 text-center">No customer wallets found yet.</p>
+                <form onSubmit={handleAdjustWallet} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">Manual Wallet Adjustment</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      No auto-refunds exist. Every adjustment requires an idempotency key, reason, and explicit confirmation, logged in <span className="font-mono">manual_adjustments</span>.
+                    </p>
+                  </div>
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-semibold text-slate-700">Customer Firebase UID</span>
+                    <input
+                      type="text"
+                      required
+                      value={adjustUid}
+                      onChange={(e) => setAdjustUid(e.target.value)}
+                      placeholder="Select row or paste UID"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono text-xs"
+                    />
+                  </label>
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <label className="block space-y-1">
+                      <span className="font-semibold text-slate-700">Order ID (opt.)</span>
+                      <input
+                        type="number"
+                        value={adjustOrderId}
+                        onChange={(e) => setAdjustOrderId(e.target.value)}
+                        placeholder="e.g. 104"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono text-xs"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="font-semibold text-slate-700">Ticket ID (opt.)</span>
+                      <input
+                        type="number"
+                        value={adjustTicketId}
+                        onChange={(e) => setAdjustTicketId(e.target.value)}
+                        placeholder="e.g. 12"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono text-xs"
+                      />
+                    </label>
+                  </div>
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-semibold text-slate-700">Adjustment Amount (INR)</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      required
+                      value={adjustAmount}
+                      onChange={(e) => setAdjustAmount(e.target.value)}
+                      placeholder="e.g. 250 or -100"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono text-xs"
+                    />
+                  </label>
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-semibold text-slate-700">Audit Reason</span>
+                    <textarea
+                      rows={2}
+                      required
+                      value={adjustReason}
+                      onChange={(e) => setAdjustReason(e.target.value)}
+                      placeholder="Manual UPI reconciliation / verified support resolution..."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs"
+                    />
+                  </label>
+                  <label className="block space-y-1 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-700">Idempotency Key (prevents duplicates)</span>
+                      <button
+                        type="button"
+                        onClick={() => setAdjustIdempotencyKey(generateIdempotencyKey('cust'))}
+                        className="text-[11px] font-semibold text-violet-700 hover:underline cursor-pointer"
+                      >
+                        Regenerate
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      value={adjustIdempotencyKey}
+                      onChange={(e) => setAdjustIdempotencyKey(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-200 font-mono text-[11px]"
+                    />
+                  </label>
+                  <label className="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-[11px] text-amber-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={adjustConfirmed}
+                      onChange={(e) => setAdjustConfirmed(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>I confirm this manual wallet credit/debit is authorized and verified against the support ticket or payment reference.</span>
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={adjustingWallet || !adjustConfirmed}
+                    className="w-full py-2.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    {adjustingWallet ? 'Applying Adjustment...' : 'Apply Confirmed Manual Adjustment'}
+                  </button>
+                </form>
+              </div>
+
+              {/* Manual Adjustments Audit Table */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                <h2 className="text-base font-bold text-slate-900">Manual Adjustments Audit History (Append-Only)</h2>
+                {manualAdjustments.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-6 text-center">No manual wallet adjustments recorded yet.</p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 text-slate-500 font-semibold">
-                          <th className="py-2 pr-3">Customer</th>
-                          <th className="py-2 pr-3 text-right">Balance</th>
-                          <th className="py-2 pr-3 text-right">Spent</th>
-                          <th className="py-2 pr-3 text-right">Orders</th>
-                          <th className="py-2 text-right">Updated</th>
+                          <th className="py-2 pr-3">Ref / Idempotency</th>
+                          <th className="py-2 pr-3">Customer UID</th>
+                          <th className="py-2 pr-3">Linked</th>
+                          <th className="py-2 pr-3 text-right">Amount</th>
+                          <th className="py-2 pr-3">Reason</th>
+                          <th className="py-2 pr-3">Operator</th>
+                          <th className="py-2 text-right">Time</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {filteredCustomers.map((c) => (
-                          <tr
-                            key={c.uid}
-                            onClick={() => setAdjustUid(c.uid)}
-                            className="hover:bg-violet-50/50 cursor-pointer"
-                          >
-                            <td className="py-2.5 pr-3">
-                              <div className="font-semibold text-slate-900">{c.email || 'Email not recorded'}</div>
-                              <div className="font-mono text-[11px] text-slate-500">{c.uid}</div>
+                        {manualAdjustments.map((adj) => (
+                          <tr key={adj.adjustmentId}>
+                            <td className="py-2 pr-3 font-mono text-[11px]">
+                              <div className="font-bold text-slate-900">{adj.adjustmentId}</div>
+                              <div className="text-slate-400 truncate max-w-[140px]" title={adj.idempotencyKey}>{adj.idempotencyKey}</div>
                             </td>
-                            <td className="py-2.5 pr-3 text-right font-mono tabular-nums font-bold text-slate-900">
-                              {formatInr(c.balanceInr)}
+                            <td className="py-2 pr-3 font-mono text-[11px] text-slate-600">{adj.uid}</td>
+                            <td className="py-2 pr-3 font-mono text-[11px] text-slate-500">
+                              {adj.orderId ? `Ord #${adj.orderId}` : '—'}
+                              {adj.ticketId ? ` · Tkt #${adj.ticketId}` : ''}
                             </td>
-                            <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-slate-600">
-                              {formatInr(c.spentInr)}
+                            <td className={`py-2 pr-3 text-right font-mono font-bold tabular-nums ${adj.deltaInr >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                              {adj.deltaInr >= 0 ? '+' : '-'}{formatInr(Math.abs(adj.deltaInr))}
                             </td>
-                            <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-slate-600">
-                              {c.totalOrders}
-                            </td>
-                            <td className="py-2.5 text-right font-mono text-[11px] text-slate-500">
-                              {formatDateTime(c.updatedAt)}
-                            </td>
+                            <td className="py-2 pr-3 text-slate-700 max-w-xs truncate" title={adj.reason}>{adj.reason}</td>
+                            <td className="py-2 pr-3 font-mono text-[11px] text-slate-600">{adj.actorEmail}</td>
+                            <td className="py-2 text-right font-mono text-[11px] text-slate-500">{formatDateTime(adj.createdAt)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -1358,56 +1924,6 @@ export const AdminDashboardPage: React.FC = () => {
                   </div>
                 )}
               </div>
-
-              <form onSubmit={handleAdjustWallet} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">Manual Wallet Adjustment</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Every server-side credit or debit is recorded inside Neon <span className="font-mono">admin_audit_logs</span>.
-                  </p>
-                </div>
-                <label className="block space-y-1 text-xs">
-                  <span className="font-semibold text-slate-700">Customer Firebase UID</span>
-                  <input
-                    type="text"
-                    required
-                    value={adjustUid}
-                    onChange={(e) => setAdjustUid(e.target.value)}
-                    placeholder="Select row or paste UID"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono text-xs"
-                  />
-                </label>
-                <label className="block space-y-1 text-xs">
-                  <span className="font-semibold text-slate-700">Adjustment Amount (INR)</span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    required
-                    value={adjustAmount}
-                    onChange={(e) => setAdjustAmount(e.target.value)}
-                    placeholder="e.g. 250 or -100"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono text-xs"
-                  />
-                </label>
-                <label className="block space-y-1 text-xs">
-                  <span className="font-semibold text-slate-700">Audit Reason</span>
-                  <textarea
-                    rows={3}
-                    required
-                    value={adjustReason}
-                    onChange={(e) => setAdjustReason(e.target.value)}
-                    placeholder="Manual UPI reconciliation / promotional credit / correction..."
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs"
-                  />
-                </label>
-                <button
-                  type="submit"
-                  disabled={adjustingWallet}
-                  className="w-full py-2.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
-                >
-                  {adjustingWallet ? 'Applying Adjustment...' : 'Apply Atomic Adjustment'}
-                </button>
-              </form>
             </div>
           )}
 
@@ -1582,19 +2098,93 @@ export const AdminDashboardPage: React.FC = () => {
                     {selectedTicket && (
                       <div className="border border-slate-200 rounded-lg p-4 flex flex-col justify-between gap-4">
                         <div className="space-y-3">
-                          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                          <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-2">
                             <div>
                               <h3 className="text-sm font-bold text-slate-900">{selectedTicket.subject}</h3>
                               <p className="text-xs text-slate-500">
                                 {selectedTicket.category}
                                 {selectedTicket.orderId ? ` · Order #${selectedTicket.orderId}` : ''}
+                                {selectedTicket.uid ? ` · UID: ${selectedTicket.uid}` : ''}
                               </p>
                             </div>
-                            <span className="text-xs font-semibold px-2 py-0.5 rounded border border-slate-200">
-                              {selectedTicket.status}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-semibold px-2 py-0.5 rounded border border-slate-200">
+                                {selectedTicket.status}
+                              </span>
+                              {selectedTicket.uid && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const parsedOrd = selectedTicket.orderId
+                                      ? Number(selectedTicket.orderId.replace(/[^0-9]/g, ''))
+                                      : NaN;
+                                    openManualAdjustmentModal({
+                                      uid: selectedTicket.uid!,
+                                      orderId: Number.isSafeInteger(parsedOrd) && parsedOrd > 0 ? parsedOrd : undefined,
+                                      ticketId: selectedTicket.id,
+                                      reason: `Ticket #${selectedTicket.id} resolution`,
+                                    });
+                                  }}
+                                  className="px-2.5 py-1 rounded border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-semibold hover:bg-amber-100 cursor-pointer"
+                                >
+                                  Manual Adjust
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+
+                          {/* Linked Customer Wallet & Order Context */}
+                          {loadingTicketDetails ? (
+                            <div className="text-[11px] text-slate-500 inline-flex items-center gap-1.5">
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              <span>Loading customer wallet &amp; linked order…</span>
+                            </div>
+                          ) : ticketDetails ? (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+                              <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 space-y-1">
+                                <div className="font-bold text-slate-800">Customer Wallet Summary</div>
+                                <div className="flex justify-between">
+                                  <span className="text-slate-500">Balance</span>
+                                  <span className="font-mono font-bold text-slate-900">{formatInr(ticketDetails.wallet.balanceInr)}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span className="text-slate-500">Deposited / Spent</span>
+                                  <span className="font-mono text-slate-700">
+                                    {formatInr(ticketDetails.wallet.totalDepositedInr)} / {formatInr(ticketDetails.wallet.spentInr)}
+                                  </span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span className="text-slate-500">Total Orders</span>
+                                  <span className="font-mono text-slate-700">{ticketDetails.wallet.totalOrders}</span>
+                                </div>
+                              </div>
+                              {ticketDetails.linkedOrder ? (
+                                <div className="rounded-lg bg-violet-50/50 border border-violet-200 p-2.5 space-y-1">
+                                  <div className="font-bold text-slate-800 flex justify-between">
+                                    <span>Order #{ticketDetails.linkedOrder.id}</span>
+                                    <span className="text-violet-700">{ticketDetails.linkedOrder.status}</span>
+                                  </div>
+                                  <div className="truncate text-slate-700">{ticketDetails.linkedOrder.serviceName}</div>
+                                  <div className="flex justify-between font-mono text-slate-600">
+                                    <span>Qty {ticketDetails.linkedOrder.quantity} / Rem {ticketDetails.linkedOrder.remains}</span>
+                                    <span>{formatInr(ticketDetails.linkedOrder.chargeInr)}</span>
+                                  </div>
+                                  {ticketDetails.linkedOrder.providerOrderId && (
+                                    <div className="font-mono text-slate-500">
+                                      Prov #{ticketDetails.linkedOrder.providerOrderId} · {ticketDetails.linkedOrder.dispatchStatus}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 text-slate-500 flex items-center justify-center">
+                                  No linked order found for this ticket.
+                                </div>
+                              )}
+                            </div>
+                          ) : null}
+
+                          {/* Conversation Messages */}
+                          <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
                             {selectedTicket.messages.map((m, i) => (
                               <div
                                 key={`${selectedTicket.id}-${i}`}
@@ -1614,25 +2204,29 @@ export const AdminDashboardPage: React.FC = () => {
                           </div>
                         </div>
 
+                        {/* Public Reply Form */}
                         <form onSubmit={handleAdminReplyTicket} className="space-y-2.5 pt-2 border-t border-slate-100">
                           <textarea
-                            rows={3}
+                            rows={2}
                             required
                             value={ticketReplyText}
                             onChange={(e) => setTicketReplyText(e.target.value)}
-                            placeholder="Write official staff reply..."
+                            placeholder="Write official staff reply (visible to customer)..."
                             className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs"
                           />
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <select
                               value={ticketReplyStatus}
                               onChange={(e) => setTicketReplyStatus(e.target.value as SupportTicket['status'])}
                               aria-label="Ticket status"
                               className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white"
                             >
-                              <option value="Answered">Set Answered</option>
-                              <option value="Open">Keep Open</option>
-                              <option value="Closed">Set Closed</option>
+                              <option value="Open">Open</option>
+                              <option value="Under Review">Under Review</option>
+                              <option value="Awaiting Customer">Awaiting Customer</option>
+                              <option value="Answered">Answered</option>
+                              <option value="Resolved">Resolved</option>
+                              <option value="Closed">Closed</option>
                             </select>
                             <button
                               type="submit"
@@ -1644,6 +2238,45 @@ export const AdminDashboardPage: React.FC = () => {
                             </button>
                           </div>
                         </form>
+
+                        {/* Admin-Only Internal Notes */}
+                        <div className="pt-3 border-t border-amber-200 bg-amber-50/50 rounded-lg p-3 space-y-2">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-bold text-amber-900">Internal Investigation Notes</span>
+                            <span className="font-semibold text-amber-700">Internal — hidden from customer</span>
+                          </div>
+                          {(selectedTicket.internalNotes ?? []).length > 0 ? (
+                            <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                              {(selectedTicket.internalNotes ?? []).map((n, i) => (
+                                <div key={i} className="rounded bg-white border border-amber-200 px-2.5 py-1.5 text-[11px]">
+                                  <div className="flex justify-between font-mono text-[10px] text-amber-800 mb-0.5">
+                                    <span>{n.actorEmail}</span>
+                                    <span>{formatDateTime(n.time)}</span>
+                                  </div>
+                                  <div className="text-slate-800 whitespace-pre-wrap">{n.text}</div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-[11px] text-amber-800/80">No internal notes recorded yet.</p>
+                          )}
+                          <form onSubmit={handleAddInternalNote} className="flex gap-2">
+                            <input
+                              type="text"
+                              value={ticketInternalNote}
+                              onChange={(e) => setTicketInternalNote(e.target.value)}
+                              placeholder="Add private staff note..."
+                              className="flex-1 px-2.5 py-1.5 rounded border border-amber-200 bg-white text-xs"
+                            />
+                            <button
+                              type="submit"
+                              disabled={savingInternalNote}
+                              className="px-3 py-1.5 rounded bg-amber-800 text-white text-xs font-semibold hover:bg-amber-900 cursor-pointer shrink-0"
+                            >
+                              {savingInternalNote ? 'Saving...' : 'Add Note'}
+                            </button>
+                          </form>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1832,7 +2465,7 @@ export const AdminDashboardPage: React.FC = () => {
                       </label>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                       <label className="space-y-1">
                         <span className="font-semibold text-slate-700">Public Service Name</span>
                         <input
@@ -1853,11 +2486,34 @@ export const AdminDashboardPage: React.FC = () => {
                           className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
                         />
                       </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-1">
+                          <span className="font-semibold text-slate-700">Provider Name</span>
+                          <input
+                            type="text"
+                            value={catProviderName}
+                            onChange={(e) => setCatProviderName(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="font-semibold text-slate-700">Prov. Currency</span>
+                          <select
+                            value={catProviderCurrency}
+                            onChange={(e) => setCatProviderCurrency(e.target.value as ProviderCurrency)}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
+                          >
+                            <option value="USD">USD (₹{fxRates.USD})</option>
+                            <option value="EUR">EUR (₹{fxRates.EUR})</option>
+                            <option value="INR">INR (₹1)</option>
+                          </select>
+                        </label>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                       <label className="space-y-1">
-                        <span className="font-semibold text-slate-700">Provider ₹ / 1k</span>
+                        <span className="font-semibold text-slate-700">Wholesale ₹ / 1k</span>
                         <input
                           type="number"
                           step="0.01"
@@ -2186,6 +2842,141 @@ export const AdminDashboardPage: React.FC = () => {
           )}
         </main>
       </div>
+
+      {/* Order Status History Modal */}
+      {historyOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-2xl bg-white border border-slate-200 shadow-2xl p-5 space-y-4 text-xs">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <div className="font-mono font-bold text-violet-700">Order #{historyOrder.id}</div>
+                <h3 className="text-sm font-extrabold text-slate-900 mt-0.5">{historyOrder.serviceName}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryOrder(null)}
+                aria-label="Close order history modal"
+                className="text-slate-500 hover:text-slate-900 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            {loadingHistory ? (
+              <div className="py-6 text-center text-slate-500">Loading history…</div>
+            ) : historyItems.length === 0 ? (
+              <div className="py-6 text-center text-slate-500">No history events logged yet.</div>
+            ) : (
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
+                {historyItems.map((h) => (
+                  <div key={h.id} className="p-3 space-y-0.5">
+                    <div className="flex justify-between gap-2">
+                      <span className="font-bold text-slate-900">
+                        {h.previousStatus ? `${h.previousStatus} → ${h.nextStatus}` : h.nextStatus}
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-500">{formatDateTime(h.createdAt)}</span>
+                    </div>
+                    <div className="font-mono text-[10px] text-violet-700">{h.source}</div>
+                    {h.note && <div className="text-slate-600">{h.note}</div>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Manual Wallet Adjustment Modal */}
+      {adjModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSubmitAdjModal}
+            className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl p-6 space-y-3.5 text-xs"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">Manual Wallet Adjustment</h3>
+                <p className="text-slate-500 font-mono text-[11px] mt-0.5">
+                  UID: {adjModal.uid}
+                  {adjModal.orderId ? ` · Order #${adjModal.orderId}` : ''}
+                  {adjModal.ticketId ? ` · Ticket #${adjModal.ticketId}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdjModal(null)}
+                aria-label="Close adjustment modal"
+                className="text-slate-500 hover:text-slate-900 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <label className="block space-y-1">
+              <span className="font-semibold text-slate-700">Amount (INR, negative to debit)</span>
+              <input
+                type="number"
+                step="0.01"
+                required
+                value={adjModal.amount}
+                onChange={(e) => setAdjModal((prev) => (prev ? { ...prev, amount: e.target.value } : null))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-semibold text-slate-700">Audit Reason (required)</span>
+              <textarea
+                rows={2}
+                required
+                value={adjModal.reason}
+                onChange={(e) => setAdjModal((prev) => (prev ? { ...prev, reason: e.target.value } : null))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-semibold text-slate-700">Idempotency Key</span>
+              <input
+                type="text"
+                required
+                value={adjModal.idempotencyKey}
+                onChange={(e) => setAdjModal((prev) => (prev ? { ...prev, idempotencyKey: e.target.value } : null))}
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 font-mono text-[11px]"
+              />
+            </label>
+            <label className="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-[11px] text-amber-900 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={adjModal.confirmed}
+                onChange={(e) => setAdjModal((prev) => (prev ? { ...prev, confirmed: e.target.checked } : null))}
+                className="mt-0.5"
+              />
+              <span>I confirm this manual adjustment is verified and authorized. Automatic refunds are disabled.</span>
+            </label>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setAdjModal(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={adjModal.submitting || !adjModal.confirmed}
+                className="px-4 py-2 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+              >
+                {adjModal.submitting ? 'Applying...' : 'Confirm & Apply'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };
