@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  calculateMinimumOrderCost,
   calculateOrderCharge,
   calculateOrderProgress,
   calculateResellerEconomics,
@@ -98,6 +99,35 @@ test('calculateOrderCharge handles single and drip-feed runs accurately', () => 
   assert.equal(calculateOrderCharge(50, 0), 0);
 });
 
+test('calculateMinimumOrderCost matches exact formula across all 5 active Instagram services', async () => {
+  const { getActiveCatalogServices } = await import('../data/services');
+  const active = getActiveCatalogServices();
+  assert.deepEqual(
+    active.map((s) => s.id).sort((a, b) => a - b),
+    [385, 2067, 2068, 2541, 2726, 4036]
+  );
+
+  const expected: Record<number, { rate: number; min: number; minCost: number }> = {
+    385: { rate: 600, min: 10, minCost: 6 },
+    2067: { rate: 400, min: 50, minCost: 20 },
+    2068: { rate: 40, min: 100, minCost: 4 },
+    2541: { rate: 700, min: 20, minCost: 14 },
+    2726: { rate: 1000, min: 10, minCost: 10 },
+    4036: { rate: 800, min: 5, minCost: 4 },
+  };
+
+  for (const svc of active) {
+    const exp = expected[svc.id];
+    assert.ok(exp, `Unexpected active service #${svc.id}`);
+    assert.equal(svc.ratePer1kInr, exp.rate);
+    assert.equal(svc.min, exp.min);
+    assert.equal(calculateMinimumOrderCost(svc.ratePer1kInr, svc.min), exp.minCost);
+  }
+  assert.equal(calculateMinimumOrderCost(400, 100), 40);
+  assert.equal(calculateMinimumOrderCost(0, 100), 0);
+  assert.equal(calculateMinimumOrderCost(400, 0), 0);
+});
+
 test('convertCurrency and formatCurrency support INR, USD, EUR, PKR', () => {
   assert.equal(convertCurrency(100, 'INR'), 100);
   assert.ok(convertCurrency(100, 'USD') > 1 && convertCurrency(100, 'USD') < 2);
@@ -140,9 +170,11 @@ test('validateNewOrder enforces link, min/max quantity, drip-feed runs, and bala
   assert.equal(atHandle.valid, true);
 
   const lowMinService = { ...svc, min: 3, max: 500 };
-  assert.equal(validateNewOrder(lowMinService, 'https://instagram.com/luvsmm', 5, 500).valid, false);
-  assert.equal(validateNewOrder(lowMinService, 'https://instagram.com/luvsmm', 9, 500).valid, false);
-  assert.equal(validateNewOrder(lowMinService, 'https://instagram.com/luvsmm', 10, 500).valid, true);
+  assert.equal(validateNewOrder(lowMinService, 'https://instagram.com/luvsmm', 4, 500).valid, false);
+  assert.equal(validateNewOrder(lowMinService, 'https://instagram.com/luvsmm', 5, 500).valid, true);
+  const minTenService = { ...svc, min: 10, max: 500 };
+  assert.equal(validateNewOrder(minTenService, 'https://instagram.com/luvsmm', 9, 500).valid, false);
+  assert.equal(validateNewOrder(minTenService, 'https://instagram.com/luvsmm', 10, 500).valid, true);
   assert.equal(validateNewOrder(svc, 'https://instagram.com/luvsmm', 0, 500).valid, false);
   assert.equal(validateNewOrder(svc, 'https://instagram.com/luvsmm', 10.5, 500).valid, false);
 });
@@ -307,6 +339,8 @@ test('inrToPaiseExact enforces integer paise and rejects malformed or >2 decimal
   assert.equal(inrToPaiseExact(''), null);
   assert.equal(inrToPaiseExact(0), null);
   assert.equal(inrToPaiseExact(-10), null);
+  assert.equal(inrToPaiseExact('5.0000'), 500);
+  assert.equal(inrToPaiseExact('5.0200'), 502);
   assert.equal(inrToPaiseExact(10.123), null);
   assert.equal(inrToPaiseExact('10.123'), null);
   assert.equal(inrToPaiseExact('abc'), null);
@@ -396,6 +430,27 @@ test('evaluateFamGatewayStatusPayload strictly verifies exact paise, order_id, f
   assert.equal(paidWithTxnIdNoUtr.isPaid, true);
   assert.equal(paidWithTxnIdNoUtr.transactionId, 'FMP123456');
   assert.equal(paidWithTxnIdNoUtr.paymentRef, 'FMP123456');
+
+  // PHP/MySQL trailing zero string + base amount match when dynamic paise differs + payment_time + server fallback ref
+  const paidWithMysqlFormatAndBaseMatch = evaluateFamGatewayStatusPayload(
+    {
+      status: 'success',
+      data: {
+        order_id: 'FG_5RS',
+        amount: '5.0000',
+        payment_time: '2026-12-26 11:05:10',
+      },
+    },
+    {
+      expectedPayablePaise: 502,
+      expectedBaseAmountPaise: 500,
+      expectedOrderId: 'FG_5RS',
+      allowOrderRefFallback: true,
+    }
+  );
+  assert.equal(paidWithMysqlFormatAndBaseMatch.isPaid, true);
+  assert.equal(paidWithMysqlFormatAndBaseMatch.paidAmountPaise, 500);
+  assert.equal(paidWithMysqlFormatAndBaseMatch.paymentRef, 'FG_ORD_FG_5RS');
 });
 
 test('generateApiKey produces unique cryptographically formatted keys', () => {

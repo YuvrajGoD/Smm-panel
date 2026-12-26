@@ -73,6 +73,16 @@ export function calculateOrderCharge(ratePer1kInr: number, quantity: number, run
   return Math.round(total * 10000) / 10000;
 }
 
+export function calculateMinimumOrderCost(ratePer1kInr: number, minQuantity: number): number {
+  if (!Number.isFinite(ratePer1kInr) || ratePer1kInr <= 0) {
+    return 0;
+  }
+  if (!Number.isFinite(minQuantity) || minQuantity <= 0) {
+    return 0;
+  }
+  return calculateOrderCharge(ratePer1kInr, minQuantity, 1);
+}
+
 export function orderChargeInrToPaise(chargeInr: number): number {
   if (!Number.isFinite(chargeInr) || chargeInr <= 0) return 0;
   return Math.max(1, Math.round(chargeInr * 100));
@@ -261,7 +271,7 @@ export interface ValidationResult {
   chargeInr?: number;
 }
 
-export const MIN_ORDER_FLOOR = 10;
+export const MIN_ORDER_FLOOR = 5;
 
 export function getEffectiveMinQuantity(service: Pick<SmmService, 'min'> | undefined): number {
   const raw = Number(service?.min ?? MIN_ORDER_FLOOR);

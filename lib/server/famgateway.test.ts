@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import test from 'node:test';
+import { handleAdmin } from './adminHandlers.ts';
 import {
   handleCheckQrStatus,
   handleFamGatewayWebhook,
@@ -15,6 +16,10 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from './security.ts';
+import {
+  evaluateFamGatewayStatusPayload,
+  parseFamGatewayOrderResponse,
+} from '../../src/utils/paymentLogic.ts';
 
 const TEST_API_KEY = 'fg_test_only_not_a_real_secret_000111222';
 
@@ -390,5 +395,363 @@ test('handleWalletSummary enforces server-side rate limiting on API key rotation
   const res3 = makeMockRes();
   await handleWalletSummary(makeRotateReq(key3), res3.res, { store, verifyUser: verifyAlice });
   assert.equal(res3.statusCode, 429);
+});
+
+test('FamGateway parsing accepts numeric order_id/utr, alternate wrappers/aliases, and rejects invalid/mismatched payloads', () => {
+  const created = parseFamGatewayOrderResponse(
+    {
+      order: {
+        order_id: 987654321,
+        amount: 5.03,
+        upi_intent: 'upi://pay?pa=merchant@fam&pn=PulseSMM&am=5.03&cu=INR',
+      },
+    },
+    5
+  );
+  assert.ok(created);
+  assert.equal(created.orderId, '987654321');
+  assert.equal(created.payableAmountInr, 5.03);
+  assert.equal(created.payableAmountPaise, 503);
+
+  const paidWithAliases = evaluateFamGatewayStatusPayload(
+    {
+      result: {
+        status: 'txn_success',
+        order_id: 987654321,
+        amount_paid: 5.03,
+        currency: 'INR',
+        bank_utr: 512345678912,
+      },
+    },
+    { expectedOrderId: '987654321', expectedPayablePaise: 503 }
+  );
+  assert.equal(paidWithAliases.isPaid, true);
+  assert.equal(paidWithAliases.paymentRef, '512345678912');
+  assert.equal(paidWithAliases.paidAmountPaise, 503);
+
+  const paidReceived = evaluateFamGatewayStatusPayload(
+    {
+      data: {
+        status: 'received',
+        order_id: 'FG_ALT_1',
+        total_amount: '5.00',
+        reference_id: 'UPIREF998877',
+      },
+    },
+    { expectedOrderId: 'FG_ALT_1', expectedPayablePaise: 500 }
+  );
+  assert.equal(paidReceived.isPaid, true);
+  assert.equal(paidReceived.paymentRef, 'UPIREF998877');
+
+  const paidCredited = evaluateFamGatewayStatusPayload(
+    {
+      status: 'credited',
+      order_id: 'FG_ALT_2',
+      order_amount: 5,
+      upi_ref: '612345678900',
+    },
+    { expectedOrderId: 'FG_ALT_2', expectedPayablePaise: 500 }
+  );
+  assert.equal(paidCredited.isPaid, true);
+
+  // Strict security gates must still reject mismatches / missing ref / non-INR
+  const mismatchAmt = evaluateFamGatewayStatusPayload(
+    { status: 'success', order_id: 987654321, amount_paid: 4.99, currency: 'INR', bank_utr: 512345678912 },
+    { expectedOrderId: '987654321', expectedPayablePaise: 503 }
+  );
+  assert.equal(mismatchAmt.isPaid, false);
+  assert.equal(mismatchAmt.amountMismatch, true);
+
+  const mismatchOrder = evaluateFamGatewayStatusPayload(
+    { status: 'success', order_id: 111111, amount_paid: 5.03, currency: 'INR', bank_utr: 512345678912 },
+    { expectedOrderId: '987654321', expectedPayablePaise: 503 }
+  );
+  assert.equal(mismatchOrder.isPaid, false);
+  assert.equal(mismatchOrder.orderIdMismatch, true);
+
+  const mismatchCurrency = evaluateFamGatewayStatusPayload(
+    { status: 'success', order_id: 987654321, amount_paid: 5.03, currency: 'USD', bank_utr: 512345678912 },
+    { expectedOrderId: '987654321', expectedPayablePaise: 503 }
+  );
+  assert.equal(mismatchCurrency.isPaid, false);
+  assert.equal(mismatchCurrency.currencyMismatch, true);
+
+  const missingRef = evaluateFamGatewayStatusPayload(
+    { status: 'paid', order_id: 987654321, amount_paid: 5.03, currency: 'INR' },
+    { expectedOrderId: '987654321', expectedPayablePaise: 503 }
+  );
+  assert.equal(missingRef.isPaid, false);
+  assert.equal(missingRef.missingTxnRef, true);
+});
+
+test('handleCheckQrStatus verifies late payments after expiry and webhook accepts numeric order_id', async () => {
+  clearRateLimitsForTests();
+  const prevKey = process.env.FAMGATEWAY_API_KEY;
+  process.env.FAMGATEWAY_API_KEY = TEST_API_KEY;
+  try {
+    const store = new EphemeralSerializedStore();
+    // Session expired 10 minutes ago (e.g., customer paid ₹5 late)
+    await store.saveSession(
+      makeSession({
+        sessionId: 'QRLATE5INR01',
+        uid: 'user_late',
+        email: 'late@example.com',
+        externalOrderId: '900050001',
+        amountInr: 5,
+        amountPaise: 500,
+        payableAmountInr: 5.02,
+        payableAmountPaise: 502,
+        totalCreditInr: 5,
+        totalCreditPaise: 500,
+        status: 'expired',
+        expiresAt: Date.now() - 600_000,
+      })
+    );
+
+    const statusRes = makeMockRes();
+    await handleCheckQrStatus(makeMockReq({ method: 'GET' }), statusRes.res, 'QRLATE5INR01', {
+      store,
+      verifyUser: async () => ({ uid: 'user_late', email: 'late@example.com' }),
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            order: {
+              status: 'success',
+              order_id: 900050001,
+              amount_paid: 5.02,
+              currency: 'INR',
+              bank_utr: 500112233445,
+            },
+          }),
+          { status: 200 }
+        ),
+    });
+
+    assert.equal(statusRes.statusCode, 200);
+    assert.equal(statusRes.jsonBody.status, 'paid');
+    assert.equal(statusRes.jsonBody.amountInr, 5);
+    assert.equal((await store.getWalletSummary('user_late')).balancePaise, 500);
+
+    // Webhook with numeric order_id inside wrapper
+    await store.saveSession(
+      makeSession({
+        sessionId: 'QRNUMHOOK01',
+        uid: 'user_hook',
+        email: 'hook@example.com',
+        externalOrderId: '900050002',
+        amountInr: 5,
+        amountPaise: 500,
+        payableAmountInr: 5,
+        payableAmountPaise: 500,
+        totalCreditInr: 5,
+        totalCreditPaise: 500,
+      })
+    );
+    const rawWebhook = Buffer.from(
+      JSON.stringify({
+        data: {
+          order_id: 900050002,
+          status: 'paid',
+          payable_amount: 5,
+          currency: 'INR',
+          utr: 500998877665,
+        },
+      }),
+      'utf8'
+    );
+    const webhookRes = makeMockRes();
+    await handleFamGatewayWebhook(
+      makeMockReq({
+        method: 'POST',
+        headers: { 'x-famgateway-signature': signRawBody(rawWebhook) },
+        rawBody: rawWebhook,
+      }),
+      webhookRes.res,
+      {
+        store,
+        fetchImpl: async () => new Response(rawWebhook.toString('utf8'), { status: 200 }),
+      }
+    );
+    assert.equal(webhookRes.statusCode, 200);
+    assert.equal(webhookRes.jsonBody.status, 'paid');
+    assert.equal((await store.getWalletSummary('user_hook')).balancePaise, 500);
+  } finally {
+    if (prevKey === undefined) delete process.env.FAMGATEWAY_API_KEY;
+    else process.env.FAMGATEWAY_API_KEY = prevKey;
+  }
+});
+
+test('listAllCustomersForAdmin includes session-only customers and admin payments recheck reconciles expired ₹5 session once', async () => {
+  clearRateLimitsForTests();
+  const prevKey = process.env.FAMGATEWAY_API_KEY;
+  process.env.FAMGATEWAY_API_KEY = TEST_API_KEY;
+  try {
+    const store = new EphemeralSerializedStore();
+    await store.saveSession(
+      makeSession({
+        sessionId: 'QRADMIN5RS01',
+        uid: 'user_only_session',
+        email: 'onlysession@example.com',
+        externalOrderId: 'FG_5RS_ADMIN_1',
+        amountInr: 5,
+        amountPaise: 500,
+        payableAmountInr: 5.01,
+        payableAmountPaise: 501,
+        totalCreditInr: 5,
+        totalCreditPaise: 500,
+        status: 'expired',
+        expiresAt: Date.now() - 900_000,
+      })
+    );
+    await store.saveSession(
+      makeSession({
+        sessionId: 'QRADMINPEND1',
+        uid: 'user_still_pending',
+        email: 'stillpending@example.com',
+        externalOrderId: 'FG_5RS_ADMIN_2',
+        amountInr: 5,
+        amountPaise: 500,
+        payableAmountInr: 5.02,
+        payableAmountPaise: 502,
+        totalCreditInr: 5,
+        totalCreditPaise: 500,
+        status: 'pending',
+        expiresAt: Date.now() + 120_000,
+      })
+    );
+
+    // Session-only customer must appear in admin customer directory
+    const customers = await store.listAllCustomersForAdmin(50);
+    assert.equal(customers.some((c) => c.uid === 'user_only_session' && c.email === 'onlysession@example.com'), true);
+
+    const payments = await store.listAllPaymentsForAdmin(50);
+    assert.equal(payments.sessions.find((s) => s.sessionId === 'QRADMIN5RS01')?.payableAmountInr, 5.01);
+
+    const verifyOwner = async () => ({
+      uid: 'owner_uid',
+      email: 'yuvrajfack@gmail.com',
+      emailVerified: true,
+    });
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('order_id=FG_5RS_ADMIN_1')) {
+        return new Response(
+          JSON.stringify({
+            status: 'success',
+            order_id: 'FG_5RS_ADMIN_1',
+            is_paid: true,
+            payable_amount: 5.01,
+            currency: 'INR',
+            utr: '555111222333',
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ status: 'pending', is_paid: false, is_pending: true }), { status: 200 });
+    };
+
+    // Recheck specific expired session -> credits ₹5 once
+    const recheckRes = makeMockRes();
+    await handleAdmin(
+      makeMockReq({
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:3000',
+          host: 'localhost:3000',
+        },
+        rawBody: Buffer.from(JSON.stringify({ action: 'recheck_session', sessionId: 'QRADMIN5RS01' }), 'utf8'),
+      }),
+      recheckRes.res,
+      'payments',
+      { store, verifyUser: verifyOwner, fetchImpl: mockFetch }
+    );
+    assert.equal(recheckRes.statusCode, 200);
+    assert.equal((recheckRes.jsonBody.result as { outcome?: string }).outcome, 'credited');
+    assert.equal((await store.getWalletSummary('user_only_session')).balancePaise, 500);
+
+    // Recheck all unpaid -> sees only QRADMINPEND1 and reports pending diagnostic without crediting
+    const batchRes = makeMockRes();
+    await handleAdmin(
+      makeMockReq({
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:3000',
+          host: 'localhost:3000',
+        },
+        rawBody: Buffer.from(JSON.stringify({ action: 'recheck_all_unpaid' }), 'utf8'),
+      }),
+      batchRes.res,
+      'payments',
+      { store, verifyUser: verifyOwner, fetchImpl: mockFetch }
+    );
+    assert.equal(batchRes.statusCode, 200);
+    assert.equal(batchRes.jsonBody.checkedCount, 1);
+    assert.equal(batchRes.jsonBody.creditedCount, 0);
+    assert.equal((await store.getWalletSummary('user_still_pending')).balancePaise, 0);
+
+    const logs = await store.listAdminAuditLogs(10);
+    assert.equal(logs.some((l) => l.action === 'payment_session_rechecked' && l.targetId === 'QRADMIN5RS01'), true);
+    assert.equal(logs.some((l) => l.action === 'payments_batch_rechecked'), true);
+  } finally {
+    if (prevKey === undefined) delete process.env.FAMGATEWAY_API_KEY;
+    else process.env.FAMGATEWAY_API_KEY = prevKey;
+  }
+});
+
+test('handleWalletSummary auto-reconciles recent ₹5 session when FamGateway returns "5.0000" base amount and payment_time without UTR', async () => {
+  clearRateLimitsForTests();
+  const prevKey = process.env.FAMGATEWAY_API_KEY;
+  process.env.FAMGATEWAY_API_KEY = TEST_API_KEY;
+  try {
+    const store = new EphemeralSerializedStore();
+    await store.saveSession(
+      makeSession({
+        sessionId: 'QR5RSRECON1',
+        uid: 'user_recon',
+        email: 'recon@example.com',
+        externalOrderId: 'FG_RECON_5RS',
+        amountInr: 5,
+        amountPaise: 500,
+        payableAmountInr: 5.02,
+        payableAmountPaise: 502,
+        totalCreditInr: 5,
+        totalCreditPaise: 500,
+        status: 'expired',
+        createdAt: Date.now() - 10 * 60_000,
+        expiresAt: Date.now() - 5 * 60_000,
+      })
+    );
+
+    const summaryRes = makeMockRes();
+    await handleWalletSummary(makeMockReq({ method: 'GET' }), summaryRes.res, {
+      store,
+      verifyUser: async () => ({ uid: 'user_recon', email: 'recon@example.com' }),
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            status: 'success',
+            result: {
+              order_id: 'FG_RECON_5RS',
+              amount: '5.0000',
+              status: 'SUCCESS',
+              payment_time: '2026-12-26 11:05:10',
+            },
+          }),
+          { status: 200 }
+        ),
+    });
+
+    assert.equal(summaryRes.statusCode, 200);
+    assert.equal(summaryRes.jsonBody.balancePaise, 500);
+    assert.equal(summaryRes.jsonBody.balanceInr, 5);
+    assert.equal((await store.getSession('QR5RSRECON1'))?.status, 'paid');
+    assert.equal((await store.getSession('QR5RSRECON1'))?.paymentRef, 'FG_ORD_FG_RECON_5RS');
+  } finally {
+    if (prevKey === undefined) delete process.env.FAMGATEWAY_API_KEY;
+    else process.env.FAMGATEWAY_API_KEY = prevKey;
+  }
 });
 

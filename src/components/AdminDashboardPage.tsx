@@ -81,6 +81,8 @@ interface AdminOverviewData {
     netProfitInr: number;
     openTickets: number;
     newInquiries: number;
+    unpaidQrSessions?: number;
+    schemaWarning?: string;
   };
   luvsmmConfigured: boolean;
   luvsmmBalance: { balance: number; currency: string } | null;
@@ -244,8 +246,18 @@ export const AdminDashboardPage: React.FC = () => {
     submitting: boolean;
   } | null>(null);
 
-  // Payments subtab
+  // Payments subtab & reconciliation
+  const [loadError, setLoadError] = useState<string>('');
   const [paymentSubTab, setPaymentSubTab] = useState<'ledger' | 'sessions'>('ledger');
+  const [paymentQuery, setPaymentQuery] = useState('');
+  const [recheckingSessionId, setRecheckingSessionId] = useState<string | null>(null);
+  const [recheckingAllPayments, setRecheckingAllPayments] = useState(false);
+  const [lastPaymentDiag, setLastPaymentDiag] = useState<{
+    sessionId: string;
+    outcome: string;
+    gatewayStatus: string;
+    message: string;
+  } | null>(null);
 
   // Tickets & Inquiries
   const [supportSubTab, setSupportSubTab] = useState<'tickets' | 'inquiries'>('tickets');
@@ -366,6 +378,7 @@ export const AdminDashboardPage: React.FC = () => {
     async (targetTab: AdminTab) => {
       if (sessionState !== 'authorized') return;
       setLoadingTab(true);
+      setLoadError('');
       try {
         if (targetTab === 'overview') {
           const [data, expData] = await Promise.all([
@@ -394,6 +407,9 @@ export const AdminDashboardPage: React.FC = () => {
           }>('payments');
           setSessions(data.sessions);
           setLedger(data.ledger);
+          if (data.ledger.length === 0 && data.sessions.some((s) => s.status !== 'paid')) {
+            setPaymentSubTab('sessions');
+          }
         } else if (targetTab === 'tickets') {
           const [tData, iData] = await Promise.all([
             adminFetch<{ tickets: Array<SupportTicket & { uid?: string }> }>('tickets'),
@@ -424,7 +440,9 @@ export const AdminDashboardPage: React.FC = () => {
           setAuditLogs(lData.logs);
         }
       } catch (err) {
-        toast(err instanceof Error ? err.message : 'Unable to load admin data.', 'error');
+        const msg = err instanceof Error ? err.message : 'Unable to load admin data.';
+        setLoadError(msg);
+        toast(msg, 'error');
       } finally {
         setLoadingTab(false);
       }
@@ -465,6 +483,32 @@ export const AdminDashboardPage: React.FC = () => {
     if (!q) return customers;
     return customers.filter((c) => `${c.uid} ${c.email ?? ''}`.toLowerCase().includes(q));
   }, [customers, customerQuery]);
+
+  // Filtered Payments & Sessions
+  const unpaidSessionsCount = useMemo(
+    () => sessions.filter((s) => s.status !== 'paid').length,
+    [sessions]
+  );
+
+  const filteredLedger = useMemo(() => {
+    const q = paymentQuery.trim().toLowerCase();
+    if (!q) return ledger;
+    return ledger.filter((row) =>
+      `${row.transactionId} ${row.transactionReference} ${row.gatewayOrderId} ${row.sessionId} ${row.uid} ${row.verifiedAmountInr}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [ledger, paymentQuery]);
+
+  const filteredSessions = useMemo(() => {
+    const q = paymentQuery.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter((s) =>
+      `${s.sessionId} ${s.externalOrderId ?? ''} ${s.paymentRef ?? ''} ${s.email} ${s.uid} ${s.status} ${s.amountInr} ${s.payableAmountInr ?? ''}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [sessions, paymentQuery]);
 
   // Filtered Catalog
   const filteredCatalog = useMemo(() => {
@@ -787,6 +831,71 @@ export const AdminDashboardPage: React.FC = () => {
       toast(err instanceof Error ? err.message : 'Wallet adjustment failed.', 'error');
     } finally {
       setAdjustingWallet(false);
+    }
+  };
+
+  // Payment Verification & Reconciliation
+  const handleRecheckPaymentSession = async (sessionId: string) => {
+    setRecheckingSessionId(sessionId);
+    setLastPaymentDiag(null);
+    try {
+      const res = await adminFetch<{
+        result: {
+          outcome: string;
+          sessionId: string;
+          gatewayStatus: string;
+          message: string;
+        };
+        sessions: AdminPaymentSessionRow[];
+        ledger: AdminPaymentLedgerRow[];
+      }>('payments', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'recheck_session', sessionId }),
+      });
+      setSessions(res.sessions);
+      setLedger(res.ledger);
+      setLastPaymentDiag({
+        sessionId: res.result.sessionId,
+        outcome: res.result.outcome,
+        gatewayStatus: res.result.gatewayStatus,
+        message: res.result.message,
+      });
+      toast(
+        res.result.message,
+        res.result.outcome === 'credited' || res.result.outcome === 'already_paid' ? 'success' : 'error'
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Unable to verify payment with FamGateway.', 'error');
+    } finally {
+      setRecheckingSessionId(null);
+    }
+  };
+
+  const handleRecheckAllUnpaid = async () => {
+    setRecheckingAllPayments(true);
+    setLastPaymentDiag(null);
+    try {
+      const res = await adminFetch<{
+        checkedCount: number;
+        creditedCount: number;
+        sessions: AdminPaymentSessionRow[];
+        ledger: AdminPaymentLedgerRow[];
+      }>('payments', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'recheck_all_unpaid' }),
+      });
+      setSessions(res.sessions);
+      setLedger(res.ledger);
+      toast(
+        res.checkedCount === 0
+          ? 'No pending or expired FamGateway QR sessions to check.'
+          : `Checked ${res.checkedCount} unpaid session(s) — ${res.creditedCount} newly verified & credited.`,
+        res.creditedCount > 0 ? 'success' : 'info'
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Batch payment check failed.', 'error');
+    } finally {
+      setRecheckingAllPayments(false);
     }
   };
 
@@ -1268,28 +1377,98 @@ export const AdminDashboardPage: React.FC = () => {
           {ADMIN_TABS.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
+            const unpaidBadge =
+              item.id === 'payments' ? overview?.stats.unpaidQrSessions ?? unpaidSessionsCount : 0;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`inline-flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer lg:w-full text-left ${
+                className={`inline-flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer lg:w-full text-left ${
                   active
                     ? 'bg-violet-600 text-white'
                     : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
+                <span className="inline-flex items-center gap-2.5">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
+                </span>
+                {unpaidBadge > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-mono text-[11px] font-bold ${
+                      active ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-900'
+                    }`}
+                  >
+                    {unpaidBadge}
+                  </span>
+                )}
               </button>
             );
           })}
         </aside>
 
         <main className="min-w-0 space-y-6">
+          {loadError && (
+            <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-900 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold text-red-950">Failed to load admin data</div>
+                  <p className="mt-0.5 text-red-800">{loadError}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => loadTabData(tab)}
+                className="px-3 py-1.5 rounded-lg bg-red-900 text-white font-semibold hover:bg-red-950 shrink-0 cursor-pointer"
+              >
+                Retry Load
+              </button>
+            </div>
+          )}
+
           {/* TAB 1: OVERVIEW */}
           {tab === 'overview' && (
             <>
+              {overview?.stats.schemaWarning && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 flex items-start gap-2.5">
+                  <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold text-amber-950">Database Migration Notice</div>
+                    <p className="mt-0.5 leading-relaxed">{overview.stats.schemaWarning}</p>
+                  </div>
+                </div>
+              )}
+              {(overview?.stats.unpaidQrSessions ?? 0) > 0 && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-bold">
+                        {overview?.stats.unpaidQrSessions} uncredited QR payment session
+                        {overview?.stats.unpaidQrSessions === 1 ? '' : 's'} waiting
+                      </div>
+                      <p className="mt-0.5 text-amber-900 leading-relaxed">
+                        If a customer paid you on UPI and it has not credited automatically, open{' '}
+                        <strong>Payments &amp; Ledger → QR Sessions</strong> to click{' '}
+                        <strong>Verify with FamGateway</strong> or <strong>Manual Credit</strong>.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentSubTab('sessions');
+                      setTab('payments');
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-900 text-white font-semibold hover:bg-amber-950 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>Review QR Sessions</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
               {overview && !overview.databaseConfigured && typeof window !== 'undefined' && !window.location.hostname.endsWith('.vercel.app') && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                   <div className="space-y-1">
@@ -1330,6 +1509,7 @@ export const AdminDashboardPage: React.FC = () => {
                   },
                   { label: 'Pending Orders', value: String(overview?.stats.pendingOrders ?? 0), sub: 'Queue requiring action' },
                   { label: 'Failed Orders', value: String(overview?.stats.failedOrders ?? 0), sub: 'Support review (no auto-refund)' },
+                  { label: 'Unpaid / Pending QR', value: String(overview?.stats.unpaidQrSessions ?? 0), sub: 'Check Payments → QR Sessions' },
                   { label: 'Open Tickets', value: String(overview?.stats.openTickets ?? 0), sub: 'Active support threads' },
                   { label: 'New Inquiries', value: String(overview?.stats.newInquiries ?? 0), sub: 'Public Contact Us leads' },
                 ].map((kpi) => (
@@ -2050,10 +2230,21 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-base font-bold text-slate-900">FamGateway Payments & Ledger</h2>
-                  <p className="text-xs text-slate-500">Immutable Neon wallet credits paired with UPI QR sessions.</p>
+                  <h2 className="text-base font-bold text-slate-900">FamGateway Payments &amp; Ledger</h2>
+                  <p className="text-xs text-slate-500">
+                    Immutable wallet credits and all UPI QR sessions (pending, expired, or paid).
+                  </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleRecheckAllUnpaid}
+                    disabled={recheckingAllPayments || unpaidSessionsCount === 0}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-semibold hover:bg-violet-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${recheckingAllPayments ? 'animate-spin' : ''}`} />
+                    <span>{recheckingAllPayments ? 'Checking FamGateway…' : 'Verify All Unpaid'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => setPaymentSubTab('ledger')}
@@ -2074,14 +2265,82 @@ export const AdminDashboardPage: React.FC = () => {
                         : 'border border-slate-200 text-slate-600 hover:bg-slate-50'
                     }`}
                   >
-                    QR Sessions ({sessions.length})
+                    QR Sessions ({sessions.length}
+                    {unpaidSessionsCount > 0 ? ` · ${unpaidSessionsCount} unpaid` : ''})
                   </button>
                 </div>
               </div>
 
+              {unpaidSessionsCount > 0 && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-bold">
+                        {unpaidSessionsCount} uncredited QR session{unpaidSessionsCount === 1 ? '' : 's'} found.
+                      </span>{' '}
+                      <span className="text-amber-900">
+                        If a customer says they paid and money arrived in your bank, click{' '}
+                        <strong>Verify with FamGateway</strong> first. If FamGateway still shows pending/expired, verify the UTR in your bank app and click <strong>Manual Credit</strong>.
+                      </span>
+                    </div>
+                  </div>
+                  {paymentSubTab !== 'sessions' && (
+                    <button
+                      type="button"
+                      onClick={() => setPaymentSubTab('sessions')}
+                      className="px-3 py-1.5 rounded-lg bg-amber-900 text-white font-semibold hover:bg-amber-950 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      View QR Sessions
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {lastPaymentDiag && (
+                <div
+                  className={`rounded-xl border px-4 py-3 text-xs flex items-start justify-between gap-3 ${
+                    lastPaymentDiag.outcome === 'credited' || lastPaymentDiag.outcome === 'already_paid'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : 'border-slate-200 bg-slate-50 text-slate-800'
+                  }`}
+                >
+                  <div>
+                    <div className="font-bold">
+                      Session <span className="font-mono">{lastPaymentDiag.sessionId}</span> · Gateway status:{' '}
+                      <span className="font-mono">{lastPaymentDiag.gatewayStatus}</span>
+                    </div>
+                    <p className="mt-0.5 leading-relaxed">{lastPaymentDiag.message}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLastPaymentDiag(null)}
+                    aria-label="Dismiss payment check result"
+                    className="text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
+              <div className="relative max-w-md">
+                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={paymentQuery}
+                  onChange={(e) => setPaymentQuery(e.target.value)}
+                  placeholder="Search email, UID, order ID, session ID, UTR, amount..."
+                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-violet-600"
+                />
+              </div>
+
               {paymentSubTab === 'ledger' ? (
-                ledger.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-8 text-center">No verified FamGateway credits recorded yet.</p>
+                filteredLedger.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-8 text-center">
+                    {ledger.length === 0
+                      ? 'No verified FamGateway credits recorded yet. Check QR Sessions above for pending or expired payments.'
+                      : 'No verified ledger entries match your search.'}
+                  </p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-xs">
@@ -2097,7 +2356,7 @@ export const AdminDashboardPage: React.FC = () => {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {ledger.map((row) => (
+                        {filteredLedger.map((row) => (
                           <tr key={row.transactionId}>
                             <td className="py-2.5 pr-3 font-mono">
                               <div className="font-semibold text-slate-900">{row.transactionReference}</div>
@@ -2115,8 +2374,12 @@ export const AdminDashboardPage: React.FC = () => {
                     </table>
                   </div>
                 )
-              ) : sessions.length === 0 ? (
-                <p className="text-xs text-slate-500 py-8 text-center">No UPI QR sessions created yet.</p>
+              ) : filteredSessions.length === 0 ? (
+                <p className="text-xs text-slate-500 py-8 text-center">
+                  {sessions.length === 0
+                    ? 'No UPI QR sessions created yet.'
+                    : 'No QR sessions match your search.'}
+                </p>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
@@ -2124,27 +2387,78 @@ export const AdminDashboardPage: React.FC = () => {
                       <tr className="border-b border-slate-200 text-slate-500 font-semibold">
                         <th className="py-2 pr-3">Session / Order ID</th>
                         <th className="py-2 pr-3">User Email / UID</th>
-                        <th className="py-2 pr-3">Mode</th>
                         <th className="py-2 pr-3 text-right">Amount</th>
+                        <th className="py-2 pr-3 text-right">Payable</th>
                         <th className="py-2 pr-3">Status</th>
-                        <th className="py-2 text-right">Created</th>
+                        <th className="py-2 pr-3 text-right">Created</th>
+                        <th className="py-2 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {sessions.map((s) => (
-                        <tr key={s.sessionId}>
+                      {filteredSessions.map((s) => (
+                        <tr key={s.sessionId} className={s.status !== 'paid' ? 'bg-amber-50/30' : ''}>
                           <td className="py-2.5 pr-3 font-mono">
                             <div className="font-semibold text-slate-900">{s.externalOrderId || s.sessionId}</div>
-                            <div className="text-[11px] text-slate-500">{s.paymentRef || '—'}</div>
+                            <div className="text-[11px] text-slate-500">{s.paymentRef || s.sessionId}</div>
                           </td>
                           <td className="py-2.5 pr-3">
                             <div className="font-medium text-slate-900">{s.email}</div>
                             <div className="font-mono text-[11px] text-slate-500">{s.uid}</div>
                           </td>
-                          <td className="py-2.5 pr-3 font-mono text-[11px] text-slate-700">{s.mode}</td>
-                          <td className="py-2.5 pr-3 text-right font-mono tabular-nums font-semibold">{formatInr(s.amountInr)}</td>
-                          <td className="py-2.5 pr-3 font-semibold text-slate-800">{s.status}</td>
-                          <td className="py-2.5 text-right font-mono text-[11px] text-slate-500">{formatDateTime(s.createdAt)}</td>
+                          <td className="py-2.5 pr-3 text-right font-mono tabular-nums font-semibold">
+                            {formatInr(s.amountInr)}
+                          </td>
+                          <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-slate-600">
+                            {formatInr(s.payableAmountInr ?? s.amountInr)}
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded border text-[11px] font-semibold capitalize ${
+                                s.status === 'paid'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : s.status === 'expired'
+                                    ? 'bg-red-50 text-red-700 border-red-200'
+                                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                              }`}
+                            >
+                              {s.status}
+                            </span>
+                          </td>
+                          <td className="py-2.5 pr-3 text-right font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                            {formatDateTime(s.createdAt)}
+                          </td>
+                          <td className="py-2.5 text-right whitespace-nowrap">
+                            {s.status === 'paid' ? (
+                              <span className="text-[11px] font-semibold text-emerald-700">Credited</span>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={recheckingSessionId === s.sessionId || recheckingAllPayments}
+                                  onClick={() => handleRecheckPaymentSession(s.sessionId)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-violet-200 bg-violet-50 text-violet-700 text-[11px] font-semibold hover:bg-violet-100 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <RefreshCw
+                                    className={`h-3 w-3 ${recheckingSessionId === s.sessionId ? 'animate-spin' : ''}`}
+                                  />
+                                  <span>Verify</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openManualAdjustmentModal({
+                                      uid: s.uid,
+                                      suggestedAmount: String(s.totalCreditInr || s.amountInr),
+                                      reason: `Manual UPI reconciliation for ${s.externalOrderId || s.sessionId} (${s.email})`,
+                                    })
+                                  }
+                                  className="px-2.5 py-1 rounded border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-semibold hover:bg-amber-100 cursor-pointer"
+                                >
+                                  Manual Credit
+                                </button>
+                              </div>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>

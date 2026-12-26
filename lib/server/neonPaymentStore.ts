@@ -566,6 +566,22 @@ export class NeonPaymentStore implements PaymentStore {
     return res.rows[0] ? mapSessionRow(res.rows[0]) : null;
   }
 
+  async listRecentUnpaidSessionsForUid(uid: string, limit = 5): Promise<QrSessionRecord[]> {
+    const safeLimit = Math.max(1, Math.min(20, Math.floor(limit)));
+    const res = await this.pool.query(
+      `SELECT
+        session_id, uid, email, mode, external_order_id,
+        payable_amount_paise, amount_paise, bonus_rate, bonus_paise, total_credit_paise,
+        currency, status, payment_ref, credited_at, created_at, expires_at
+      FROM payment_sessions
+      WHERE uid = $1 AND status <> 'paid'
+      ORDER BY created_at DESC
+      LIMIT $2`,
+      [uid, safeLimit]
+    );
+    return res.rows.map(mapSessionRow);
+  }
+
   async markSessionExpired(sessionId: string): Promise<void> {
     await this.pool.query(
       `UPDATE payment_sessions
@@ -612,7 +628,10 @@ export class NeonPaymentStore implements PaymentStore {
         inTx = false;
         return { outcome: 'mismatch', reason: 'order_id_mismatch' };
       }
-      if (session.payableAmountPaise !== input.verifiedAmountPaise) {
+      const matchesAmount =
+        input.verifiedAmountPaise === session.payableAmountPaise ||
+        input.verifiedAmountPaise === session.amountPaise;
+      if (!matchesAmount) {
         await client.query('ROLLBACK');
         inTx = false;
         return { outcome: 'mismatch', reason: 'amount_mismatch' };
@@ -707,7 +726,7 @@ export class NeonPaymentStore implements PaymentStore {
           session.sessionId,
           input.gatewayOrderId,
           cleanRef,
-          session.payableAmountPaise,
+          input.verifiedAmountPaise,
           input.verifiedAmountPaise,
           session.bonusPaise,
           session.totalCreditPaise,
@@ -1891,7 +1910,21 @@ export class NeonPaymentStore implements PaymentStore {
   }
 
   async getAdminOverviewStats(): Promise<AdminOverviewStats> {
-    const [acctRes, depRes, ordRes, adjRes, expRes, tktRes, inqRes] = await Promise.all([
+    let schemaMissing = false;
+    const safeOptQuery = async (text: string, fallbackRows: Record<string, unknown>[]) => {
+      try {
+        return await this.pool.query(text);
+      } catch (err) {
+        const code = (err as { code?: string } | null)?.code;
+        if (code === '42P01' || code === '42703') {
+          schemaMissing = true;
+          return { rows: fallbackRows, rowCount: fallbackRows.length };
+        }
+        throw err;
+      }
+    };
+
+    const [acctRes, depRes, ordRes, adjRes, expRes, tktRes, inqRes, sessRes] = await Promise.all([
       this.pool.query(
         `SELECT COUNT(*)::int AS total_users,
                 COALESCE(SUM(balance_paise), 0)::bigint AS liability_paise,
@@ -1912,23 +1945,33 @@ export class NeonPaymentStore implements PaymentStore {
            COALESCE(SUM(provider_cost_paise), 0)::bigint AS cost_paise
          FROM smm_orders`
       ),
-      this.pool.query(
+      safeOptQuery(
         `SELECT
            COALESCE(SUM(CASE WHEN delta_paise > 0 THEN delta_paise ELSE 0 END), 0)::bigint AS credits_paise,
            COALESCE(SUM(CASE WHEN delta_paise < 0 THEN ABS(delta_paise) ELSE 0 END), 0)::bigint AS debits_paise
-         FROM manual_adjustments`
+         FROM manual_adjustments`,
+        [{ credits_paise: '0', debits_paise: '0' }]
       ),
-      this.pool.query(
+      safeOptQuery(
         `SELECT
            COALESCE(SUM(CASE WHEN category = 'gateway_fee' THEN amount_paise ELSE 0 END), 0)::bigint AS gateway_fees_paise,
            COALESCE(SUM(CASE WHEN category = 'provider_topup' THEN amount_paise ELSE 0 END), 0)::bigint AS provider_topups_paise,
            COALESCE(SUM(CASE WHEN category NOT IN ('gateway_fee', 'provider_topup') THEN amount_paise ELSE 0 END), 0)::bigint AS other_expenses_paise
-         FROM business_expenses`
+         FROM business_expenses`,
+        [{ gateway_fees_paise: '0', provider_topups_paise: '0', other_expenses_paise: '0' }]
       ),
-      this.pool.query(
-        `SELECT COUNT(*)::int AS open_tickets FROM support_tickets WHERE status IN ('Open', 'Under Review')`
+      safeOptQuery(
+        `SELECT COUNT(*)::int AS open_tickets FROM support_tickets WHERE status IN ('Open', 'Under Review')`,
+        [{ open_tickets: 0 }]
       ),
-      this.pool.query(`SELECT COUNT(*)::int AS new_inquiries FROM contact_inquiries WHERE status = 'New'`),
+      safeOptQuery(
+        `SELECT COUNT(*)::int AS new_inquiries FROM contact_inquiries WHERE status = 'New'`,
+        [{ new_inquiries: 0 }]
+      ),
+      safeOptQuery(
+        `SELECT COUNT(*)::int AS unpaid_qr_sessions FROM payment_sessions WHERE status <> 'paid'`,
+        [{ unpaid_qr_sessions: 0 }]
+      ),
     ]);
 
     const a = acctRes.rows[0] ?? {};
@@ -1938,6 +1981,7 @@ export class NeonPaymentStore implements PaymentStore {
     const exp = expRes.rows[0] ?? {};
     const t = tktRes.rows[0] ?? {};
     const iq = inqRes.rows[0] ?? {};
+    const sx = sessRes.rows[0] ?? {};
 
     const revenuePaise = parseBigIntPaise(o.revenue_paise);
     const costPaise = parseBigIntPaise(o.cost_paise);
@@ -1973,6 +2017,13 @@ export class NeonPaymentStore implements PaymentStore {
       netProfitInr: netProfitPaise / 100,
       openTickets: Number(t.open_tickets ?? 0),
       newInquiries: Number(iq.new_inquiries ?? 0),
+      unpaidQrSessions: Number(sx.unpaid_qr_sessions ?? 0),
+      ...(schemaMissing
+        ? {
+            schemaWarning:
+              'Some new Neon tables or columns are missing. Run the latest db/neon/schema.sql migration in Neon SQL Editor to enable full expenses & adjustments.',
+          }
+        : {}),
     };
   }
 
@@ -2063,32 +2114,60 @@ export class NeonPaymentStore implements PaymentStore {
 
   async listAllCustomersForAdmin(limit = 200): Promise<AdminCustomerSummary[]> {
     const safeLimit = Math.max(1, Math.min(300, Math.floor(limit)));
-    const res = await this.pool.query(
-      `SELECT
-         wa.uid,
-         wa.balance_paise,
-         wa.spent_paise,
-         wa.total_orders,
-         wa.created_at,
-         wa.updated_at,
-         COALESCE(
-           wa.email,
+    let res;
+    try {
+      res = await this.pool.query(
+        `SELECT
+           wa.uid,
+           wa.balance_paise,
+           wa.spent_paise,
+           wa.total_orders,
+           wa.created_at,
+           wa.updated_at,
+           COALESCE(
+             wa.email,
+             (
+               SELECT ps.email FROM payment_sessions ps
+               WHERE ps.uid = wa.uid AND ps.email IS NOT NULL
+               ORDER BY ps.created_at DESC
+               LIMIT 1
+             )
+           ) AS email,
+           (
+             SELECT COUNT(*)::int FROM wallet_ledger wl WHERE wl.uid = wa.uid
+           ) AS ledger_count
+         FROM wallet_accounts wa
+         ORDER BY wa.updated_at DESC
+         LIMIT $1`,
+        [safeLimit]
+      );
+    } catch (err) {
+      if ((err as { code?: string } | null)?.code !== '42703') throw err;
+      res = await this.pool.query(
+        `SELECT
+           wa.uid,
+           wa.balance_paise,
+           wa.spent_paise,
+           wa.total_orders,
+           wa.created_at,
+           wa.updated_at,
            (
              SELECT ps.email FROM payment_sessions ps
              WHERE ps.uid = wa.uid AND ps.email IS NOT NULL
              ORDER BY ps.created_at DESC
              LIMIT 1
-           )
-         ) AS email,
-         (
-           SELECT COUNT(*)::int FROM wallet_ledger wl WHERE wl.uid = wa.uid
-         ) AS ledger_count
-       FROM wallet_accounts wa
-       ORDER BY wa.updated_at DESC
-       LIMIT $1`,
-      [safeLimit]
-    );
-    return res.rows.map((r) => ({
+           ) AS email,
+           (
+             SELECT COUNT(*)::int FROM wallet_ledger wl WHERE wl.uid = wa.uid
+           ) AS ledger_count
+         FROM wallet_accounts wa
+         ORDER BY wa.updated_at DESC
+         LIMIT $1`,
+        [safeLimit]
+      );
+    }
+    const seen = new Set<string>(res.rows.map((r) => String(r.uid)));
+    const mapped: AdminCustomerSummary[] = res.rows.map((r) => ({
       uid: String(r.uid),
       email: typeof r.email === 'string' ? r.email : null,
       balanceInr: parseBigIntPaise(r.balance_paise) / 100,
@@ -2098,6 +2177,35 @@ export class NeonPaymentStore implements PaymentStore {
       createdAt: toIsoString(r.created_at),
       updatedAt: toIsoString(r.updated_at),
     }));
+
+    if (mapped.length < safeLimit) {
+      const sessOnlyRes = await this.pool.query(
+        `SELECT session_id, uid, email, mode, external_order_id, payable_amount_paise, amount_paise, bonus_paise, total_credit_paise, status, payment_ref, created_at, credited_at
+         FROM payment_sessions
+         ORDER BY created_at DESC
+         LIMIT $1`,
+        [safeLimit]
+      );
+      for (const s of sessOnlyRes.rows) {
+        const uid = String(s.uid);
+        if (seen.has(uid)) continue;
+        seen.add(uid);
+        const createdIso = toIsoString(s.created_at);
+        mapped.push({
+          uid,
+          email: typeof s.email === 'string' ? s.email : null,
+          balanceInr: 0,
+          spentInr: 0,
+          totalOrders: 0,
+          ledgerCount: 0,
+          createdAt: createdIso,
+          updatedAt: createdIso,
+        });
+        if (mapped.length >= safeLimit) break;
+      }
+    }
+
+    return mapped;
   }
 
   async applyManualAdjustmentAtomic(input: {
@@ -2338,7 +2446,7 @@ export class NeonPaymentStore implements PaymentStore {
     const safeLimit = Math.max(1, Math.min(300, Math.floor(limit)));
     const [sessRes, ledRes] = await Promise.all([
       this.pool.query(
-        `SELECT session_id, uid, email, mode, external_order_id, amount_paise, bonus_paise, total_credit_paise, status, payment_ref, created_at, credited_at
+        `SELECT session_id, uid, email, mode, external_order_id, payable_amount_paise, amount_paise, bonus_paise, total_credit_paise, status, payment_ref, created_at, credited_at
          FROM payment_sessions
          ORDER BY created_at DESC
          LIMIT $1`,
@@ -2360,6 +2468,8 @@ export class NeonPaymentStore implements PaymentStore {
         email: String(s.email),
         mode: s.mode === 'direct_upi' ? 'direct_upi' : 'famgateway',
         externalOrderId: typeof s.external_order_id === 'string' ? s.external_order_id : null,
+        payableAmountInr:
+          s.payable_amount_paise != null ? parseBigIntPaise(s.payable_amount_paise) / 100 : parseBigIntPaise(s.amount_paise) / 100,
         amountInr: parseBigIntPaise(s.amount_paise) / 100,
         bonusInr: parseBigIntPaise(s.bonus_paise) / 100,
         totalCreditInr: parseBigIntPaise(s.total_credit_paise) / 100,

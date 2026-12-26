@@ -29,6 +29,7 @@ import { AddFundsPanel } from './AddFundsPanel';
 import { AnimatedInteger, InstagramLogo, MoneyAmount, PlatformMark } from './BrandIcons';
 import type { CurrencyCode, OrderStatus, OrderStatusHistoryItem, SmmOrder, SupportTicket } from '../types/smm';
 import {
+  calculateMinimumOrderCost,
   calculateOrderCharge,
   calculateOrderProgress,
   CURRENCY_RATES,
@@ -42,6 +43,63 @@ import { safeHttpsUrl } from '../utils/paymentLogic';
 
 type DashTab = 'new' | 'mass' | 'orders' | 'funds' | 'tickets' | 'child' | 'account';
 const VALID_TABS = new Set<DashTab>(['new', 'mass', 'orders', 'funds', 'tickets', 'child', 'account']);
+const TAB_ORDER: Record<DashTab, number> = {
+  new: 0,
+  funds: 1,
+  orders: 2,
+  mass: 3,
+  tickets: 4,
+  child: 5,
+  account: 6,
+};
+
+const SIGNED_OUT_TAB_META: Record<
+  DashTab,
+  { badge: string; title: string; subtitle: string; icon: React.ComponentType<{ className?: string }> }
+> = {
+  new: {
+    badge: 'New Order',
+    title: 'Place an Instagram Order',
+    subtitle: 'Sign in with Google to launch views, likes, comments, or reposts with live ₹ pricing.',
+    icon: PlusCircle,
+  },
+  funds: {
+    badge: 'Add Funds',
+    title: 'Add Funds via UPI QR',
+    subtitle: 'Sign in with Google to deposit ₹ safely with 0% gateway fee and instant wallet credits.',
+    icon: Wallet,
+  },
+  orders: {
+    badge: 'Orders History',
+    title: 'Track Your Live Orders',
+    subtitle: 'Sign in with Google to view delivery progress, refill warranty, and complete order history.',
+    icon: ListOrdered,
+  },
+  mass: {
+    badge: 'Mass Order',
+    title: 'Submit Bulk Orders',
+    subtitle: 'Sign in with Google to queue multiple Instagram orders in one fast batch.',
+    icon: Layers,
+  },
+  tickets: {
+    badge: 'Support',
+    title: '24/7 Support Desk',
+    subtitle: 'Sign in with Google to open a ticket or get help with any order or deposit.',
+    icon: MessageSquare,
+  },
+  child: {
+    badge: 'Child Panel',
+    title: 'Launch Your Reseller Panel',
+    subtitle: 'Sign in with Google to deploy your own white-label SMM storefront.',
+    icon: Globe,
+  },
+  account: {
+    badge: 'API & Account',
+    title: 'Manage API & Account',
+    subtitle: 'Sign in with Google to access your REST API v2 key and wallet settings.',
+    icon: KeyRound,
+  },
+};
 
 const DASHBOARD_COOLDOWN_KEYS = [
   'api_key_regenerate',
@@ -102,20 +160,33 @@ export const DashboardPage: React.FC = () => {
   const rawTabParam = searchParams.get('tab') as DashTab | null;
   const initialTab: DashTab = rawTabParam && VALID_TABS.has(rawTabParam) ? rawTabParam : 'new';
   const [tab, setTab] = useState<DashTab>(initialTab);
+  const prevTabRef = useRef<DashTab>(initialTab);
+  const tabAnimRef = useRef<string>('anim-panel-enter');
   const [signOutModalOpen, setSignOutModalOpen] = useState(false);
   const panelSectionRef = useRef<HTMLElement | null>(null);
 
+  if (prevTabRef.current !== tab) {
+    tabAnimRef.current =
+      TAB_ORDER[tab] > TAB_ORDER[prevTabRef.current] ? 'anim-view-forward' : 'anim-view-back';
+    prevTabRef.current = tab;
+  }
+
   const scrollToPanel = () => {
+    if (typeof window === 'undefined' || window.innerWidth < 1024) return;
     window.requestAnimationFrame(() => {
-      panelSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      panelSectionRef.current?.scrollIntoView({ behavior: 'auto', block: 'start' });
     });
   };
 
   const selectTab = (nextTab: DashTab, options?: { scroll?: boolean }) => {
     setTab(nextTab);
     navigate(`/dashboard?tab=${nextTab}`, { scrollToTop: false });
-    if (options?.scroll || nextTab === 'funds' || (typeof window !== 'undefined' && window.innerWidth < 1024)) {
-      window.setTimeout(scrollToPanel, 60);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      if (window.scrollY > 120) {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    } else if (options?.scroll || nextTab === 'funds') {
+      scrollToPanel();
     }
   };
 
@@ -235,9 +306,6 @@ export const DashboardPage: React.FC = () => {
     const t = searchParams.get('tab') as DashTab | null;
     if (t && VALID_TABS.has(t)) {
       setTab(t);
-      if (t === 'funds' && user) {
-        window.setTimeout(scrollToPanel, 120);
-      }
     }
     const sid = Number(searchParams.get('service'));
     if (sid && catalogServices.some((s) => s.id === sid)) {
@@ -248,7 +316,7 @@ export const DashboardPage: React.FC = () => {
       setOrderQty(nextMin);
       setOrderQtyRaw(String(nextMin));
     }
-  }, [searchParams, catalogServices, serviceId, user]);
+  }, [searchParams, catalogServices, serviceId]);
 
   useEffect(() => {
     if (!detailOrder) return;
@@ -314,38 +382,29 @@ export const DashboardPage: React.FC = () => {
       }
     };
 
-    return (
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-16">
-        <div className="anim-rise-in rounded-3xl overflow-hidden shadow-2xl shadow-slate-950/15 border border-slate-200/80 grid grid-cols-1 md:grid-cols-12">
-          <div className="md:col-span-5 surface-dark-hero p-6 sm:p-8 text-white flex flex-col justify-between gap-6 text-center md:text-left">
-            <div className="space-y-4 flex flex-col items-center md:items-start">
-              <div className="inline-flex p-2.5 rounded-2xl bg-white/10 border border-white/15">
-                <InstagramLogo size={38} title="Instagram" className="rounded-xl" />
-              </div>
-              <h2 className="text-2xl font-extrabold leading-tight">
-                Your Instagram Growth Command Center
-              </h2>
-              <p className="text-xs text-slate-300 leading-relaxed max-w-xs md:max-w-none">
-                Manage wallet funds in <span className="rupee-symbol">₹</span>, launch orders across {catalogServices.length} active Instagram services, and track delivery in real time.
-              </p>
-            </div>
-            <div className="space-y-2 text-xs text-slate-200 text-left">
-              {catalogServices.slice(0, 3).map((s) => (
-                <div key={s.id} className="surface-glass-dark rounded-xl px-3 py-2 flex items-center justify-between gap-2">
-                  <span className="truncate font-semibold">{s.name}</span>
-                  <span className="font-mono text-[10px] text-violet-200 shrink-0">#{s.id}</span>
-                </div>
-              ))}
-            </div>
-          </div>
+    const tabMeta = SIGNED_OUT_TAB_META[tab];
+    const TabIcon = tabMeta.icon;
 
-          <div className="md:col-span-7 bg-white p-8 sm:p-10 flex flex-col justify-center space-y-5 text-center md:text-left">
-            <div className="space-y-2">
+    return (
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-4 pb-24 lg:py-16">
+        <div
+          key={`signed-out-${tab}`}
+          className={`${tabAnimRef.current} rounded-3xl overflow-hidden shadow-lg shadow-slate-950/10 border border-slate-200/80 grid grid-cols-1 md:grid-cols-12`}
+        >
+          {/* Sign-In Card FIRST on mobile so CTA is always visible above the fold */}
+          <div className="order-1 md:order-2 md:col-span-7 bg-white p-6 sm:p-10 flex flex-col justify-center space-y-4 sm:space-y-5 text-center md:text-left">
+            <div className="inline-flex items-center justify-center md:justify-start gap-2 text-xs font-bold text-violet-700">
+              <span className="h-8 w-8 rounded-xl bg-violet-100 text-violet-700 inline-flex items-center justify-center">
+                <TabIcon className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <span>{tabMeta.badge}</span>
+            </div>
+            <div className="space-y-1.5">
               <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
-                Sign in to your dashboard
+                {tabMeta.title}
               </h1>
-              <p className="text-sm text-slate-600">
-                Continue with Google to unlock live <span className="rupee-symbol">₹</span> pricing, your permanent wallet balance, and order history.
+              <p className="text-sm text-slate-600 leading-relaxed">
+                {tabMeta.subtitle}
               </p>
             </div>
             {googleError && (
@@ -353,7 +412,7 @@ export const DashboardPage: React.FC = () => {
                 {googleError}
               </div>
             )}
-            <div className="max-w-xs mx-auto md:mx-0 w-full space-y-3 pt-1">
+            <div className="max-w-xs mx-auto md:mx-0 w-full space-y-2.5 pt-1">
               <GoogleSignInButton
                 label="Continue with Google"
                 loading={authLoading}
@@ -367,6 +426,38 @@ export const DashboardPage: React.FC = () => {
               >
                 Create Account
               </button>
+            </div>
+          </div>
+
+          <div className="order-2 md:order-1 md:col-span-5 surface-dark-hero p-5 sm:p-8 text-white flex flex-col justify-between gap-4 sm:gap-6 text-center md:text-left">
+            <div className="space-y-2.5 sm:space-y-4 flex flex-col items-center md:items-start">
+              <div className="inline-flex p-2 rounded-2xl bg-white/10 border border-white/15">
+                <InstagramLogo size={34} title="Instagram" className="rounded-xl" />
+              </div>
+              <h2 className="text-lg sm:text-2xl font-extrabold leading-tight">
+                Live Instagram Rates
+              </h2>
+              <p className="text-xs text-slate-300 leading-relaxed max-w-xs md:max-w-none">
+                {catalogServices.length} active Instagram services with transparent <span className="rupee-symbol">₹</span> pricing and instant UPI QR deposits.
+              </p>
+            </div>
+            <div className="space-y-2 text-xs text-slate-200 text-left">
+              {catalogServices.slice(0, 3).map((s) => {
+                const sMinCost = calculateMinimumOrderCost(s.ratePer1kInr, s.min);
+                return (
+                <div key={s.id} className="surface-glass-dark rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold">{s.name}</div>
+                    <div className="text-[10px] text-violet-200 tabular-nums">
+                      #{s.id} · Min {s.min.toLocaleString()} · Min {formatCurrency(sMinCost, currency)}
+                    </div>
+                  </div>
+                  <span className="font-mono text-[11px] font-bold text-white shrink-0 tabular-nums">
+                    {formatCurrency(s.ratePer1kInr, currency)}/1k
+                  </span>
+                </div>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -642,6 +733,9 @@ export const DashboardPage: React.FC = () => {
   const completionRate = orders.length > 0 ? Math.round((completedOrdersCount / orders.length) * 100) : null;
   const activeTicket = tickets.find((t) => t.id === activeTicketId) ?? tickets[0];
   const effectiveMinQty = getEffectiveMinQuantity(selectedService);
+  const minOrderCost = selectedService
+    ? calculateMinimumOrderCost(selectedService.ratePer1kInr, selectedService.min)
+    : 0;
   const parsedQtyValidInt = Number.isFinite(orderQty) && Number.isInteger(orderQty) && orderQty > 0;
   const qtyBelowMin = Boolean(selectedService && (!parsedQtyValidInt || orderQty < effectiveMinQty));
   const qtyAboveMax = Boolean(selectedService && parsedQtyValidInt && orderQty > selectedService.max);
@@ -666,9 +760,80 @@ export const DashboardPage: React.FC = () => {
     : [];
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-      {/* Dark Obsidian Command Hero & KPI Bar (Wallet Balance kept, Total Deposited removed) */}
-      <div className="anim-rise-in surface-dark-hero rounded-3xl p-5 sm:p-7 text-white shadow-xl shadow-slate-950/15 space-y-6">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 pb-24 lg:py-8 space-y-4 lg:space-y-6">
+      {/* Compact Mobile Wallet Header (replaces tall hero on phones so content sits immediately above the fold) */}
+      <div className="lg:hidden surface-dark-hero rounded-2xl p-4 text-white shadow-md space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {safeHttpsUrl(user.photoURL) ? (
+              <img
+                src={safeHttpsUrl(user.photoURL) || undefined}
+                alt={user.username}
+                referrerPolicy="no-referrer"
+                className="h-9 w-9 rounded-xl object-cover border border-white/20 shrink-0"
+              />
+            ) : (
+              <InstagramLogo size={32} title="Instagram" className="rounded-lg shrink-0" />
+            )}
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-violet-200 leading-none">Balance</div>
+              <div className="mt-0.5 flex items-center gap-1.5">
+                {walletLoading && !serverWallet ? (
+                  <span className="text-base font-extrabold text-white">Loading…</span>
+                ) : (
+                  <MoneyAmount
+                    amountInr={user.balanceInr}
+                    currency={currency}
+                    startFromZero
+                    durationMs={620}
+                    className="text-xl leading-none font-extrabold text-white"
+                    symbolClassName="text-violet-200"
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => selectTab('funds')}
+              className="anim-press inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white text-xs font-bold shadow-sm cursor-pointer whitespace-nowrap"
+            >
+              <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>+ Funds</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSignOutModalOpen(true)}
+              className="anim-press h-9 w-9 rounded-xl surface-glass-dark text-slate-200 hover:text-red-300 inline-flex items-center justify-center cursor-pointer"
+              aria-label="Sign out"
+              title="Sign out"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+        <div className="flex items-center justify-between text-[11px] text-violet-100/90 pt-2 border-t border-white/10 tabular-nums">
+          <span className="truncate font-semibold">{user.username}</span>
+          <span className="flex items-center gap-2.5 shrink-0">
+            <span>{user.totalOrders} orders</span>
+            <span aria-hidden="true">·</span>
+            <select
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+              aria-label="Mobile dashboard display currency"
+              className="text-[11px] font-bold text-white bg-transparent focus:outline-none cursor-pointer [&>option]:text-slate-900"
+            >
+              {(Object.keys(CURRENCY_RATES) as CurrencyCode[]).map((c) => (
+                <option key={c} value={c}>{CURRENCY_RATES[c].label}</option>
+              ))}
+            </select>
+          </span>
+        </div>
+      </div>
+
+      {/* Desktop Dark Obsidian Command Hero & KPI Bar */}
+      <div className="hidden lg:block anim-rise-in surface-dark-hero rounded-3xl p-7 text-white shadow-xl shadow-slate-950/15 space-y-6">
         <div className="flex flex-col md:flex-row items-center justify-between gap-5 text-center md:text-left">
           <div className="flex flex-col md:flex-row items-center gap-3.5 md:gap-4 min-w-0">
             {safeHttpsUrl(user.photoURL) ? (
@@ -815,18 +980,18 @@ export const DashboardPage: React.FC = () => {
       )}
 
       {/* Main Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Sidebar Navigation */}
-        <aside className="lg:col-span-3 surface-elevated rounded-3xl border border-slate-200/80 p-2.5 sm:p-3 grid grid-cols-2 gap-1.5 lg:block lg:space-y-1">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 items-start">
+        {/* Compact Horizontal Scrollable Tab Strip (Mobile) + Full Sidebar (Desktop) */}
+        <aside className="lg:col-span-3 surface-elevated rounded-2xl lg:rounded-3xl border border-slate-200/80 p-1.5 lg:p-3 flex lg:block gap-1.5 lg:space-y-1 overflow-x-auto no-scrollbar">
           {(
             [
-              { id: 'new', label: 'New Order', icon: PlusCircle },
-              { id: 'mass', label: 'Mass Order', icon: Layers },
-              { id: 'orders', label: 'Orders History', icon: ListOrdered },
-              { id: 'funds', label: 'Add Funds', icon: Wallet },
-              { id: 'tickets', label: 'Support Tickets', icon: MessageSquare },
-              { id: 'child', label: 'Child Panel', icon: Globe },
-              { id: 'account', label: 'API & Account', icon: KeyRound },
+              { id: 'new', label: 'New Order', shortLabel: 'Order', icon: PlusCircle },
+              { id: 'funds', label: 'Add Funds', shortLabel: 'Funds', icon: Wallet },
+              { id: 'orders', label: 'Orders History', shortLabel: 'Orders', icon: ListOrdered },
+              { id: 'mass', label: 'Mass Order', shortLabel: 'Mass', icon: Layers },
+              { id: 'tickets', label: 'Support Tickets', shortLabel: 'Support', icon: MessageSquare },
+              { id: 'child', label: 'Child Panel', shortLabel: 'Panel', icon: Globe },
+              { id: 'account', label: 'API & Account', shortLabel: 'API', icon: KeyRound },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -836,17 +1001,16 @@ export const DashboardPage: React.FC = () => {
                 key={item.id}
                 type="button"
                 onClick={() => selectTab(item.id, { scroll: true })}
-                className={`anim-press w-full px-3 sm:px-4 py-2.5 sm:py-3 rounded-2xl flex items-center justify-center lg:justify-between gap-2 text-xs sm:text-sm font-bold cursor-pointer ${
-                  item.id === 'account' ? 'col-span-2 lg:col-span-1' : ''
-                } ${
+                className={`anim-press shrink-0 lg:w-full px-3.5 lg:px-4 py-2 lg:py-3 rounded-xl lg:rounded-2xl flex items-center justify-center lg:justify-between gap-1.5 lg:gap-2 text-xs lg:text-sm font-bold cursor-pointer whitespace-nowrap ${
                   active
-                    ? 'bg-slate-900 text-white shadow-md shadow-slate-900/15'
-                    : 'text-slate-700 hover:bg-violet-50 hover:text-violet-700 bg-slate-50/70 lg:bg-transparent'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-violet-50 hover:text-violet-700 bg-slate-50/80 lg:bg-transparent'
                 }`}
               >
-                <span className="inline-flex items-center gap-2 sm:gap-3 truncate">
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
+                <span className="inline-flex items-center gap-1.5 lg:gap-3">
+                  <Icon className="h-3.5 w-3.5 lg:h-4 lg:w-4 shrink-0" />
+                  <span className="lg:hidden">{item.shortLabel}</span>
+                  <span className="hidden lg:inline">{item.label}</span>
                 </span>
                 {item.id === 'orders' && orders.length > 0 && (
                   <span className={`hidden lg:inline text-[11px] font-mono tabular-nums ${active ? 'text-violet-200' : 'text-slate-400'}`}>
@@ -862,9 +1026,9 @@ export const DashboardPage: React.FC = () => {
         <section
           ref={panelSectionRef}
           id="dashboard-panel"
-          className="lg:col-span-9 scroll-mt-20 surface-elevated rounded-3xl border border-slate-200/80 p-4 sm:p-7"
+          className="lg:col-span-9 scroll-mt-20 surface-elevated rounded-2xl lg:rounded-3xl border border-slate-200/80 p-4 sm:p-7"
         >
-          <div key={tab} className="anim-panel-enter">
+          <div key={tab} className={tabAnimRef.current}>
           {/* NEW ORDER */}
           {tab === 'new' && (
             !selectedService ? (
@@ -916,7 +1080,7 @@ export const DashboardPage: React.FC = () => {
                           <span>#{selectedService.id}</span>
                           <span aria-hidden="true" className="text-slate-300">·</span>
                           <span className="font-sans font-semibold text-slate-500 tabular-nums">
-                            Min {selectedService.min.toLocaleString()} · {selectedService.avgTime}
+                            Min {selectedService.min.toLocaleString()} · Min {formatCurrency(minOrderCost, currency)}
                           </span>
                         </div>
                         <div className="text-sm font-extrabold text-slate-900 truncate mt-0.5">
@@ -977,6 +1141,7 @@ export const DashboardPage: React.FC = () => {
                         {catalogServices.map((s) => {
                           const active = s.id === selectedService.id;
                           const sMin = getEffectiveMinQuantity(s);
+                          const sMinCost = calculateMinimumOrderCost(s.ratePer1kInr, s.min);
                           return (
                             <button
                               key={s.id}
@@ -1004,18 +1169,27 @@ export const DashboardPage: React.FC = () => {
                                     </span>
                                   )}
                                 </span>
-                                <MoneyAmount
-                                  amountInr={s.ratePer1kInr}
-                                  currency={currency}
-                                  countUp={false}
-                                  className="text-sm font-extrabold text-slate-900"
-                                />
+                                <span className="text-right">
+                                  <MoneyAmount
+                                    amountInr={s.ratePer1kInr}
+                                    currency={currency}
+                                    countUp={false}
+                                    className="text-sm font-extrabold text-slate-900"
+                                  />
+                                  <span className="text-[10px] font-semibold text-slate-500 ml-1">/ 1,000</span>
+                                </span>
                               </div>
                               <div className="text-xs sm:text-sm font-bold text-slate-900 leading-snug">
                                 {s.name}
                               </div>
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 tabular-nums bg-white/80 rounded-lg px-2.5 py-1.5 border border-slate-200/60">
+                                <span>Min Order: <strong className="text-slate-900">{s.min.toLocaleString()}</strong></span>
+                                <span className="font-bold text-violet-700">
+                                  Min Amt: <strong className="money-font">{formatCurrency(sMinCost, currency)}</strong>
+                                </span>
+                              </div>
                               <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
-                                <span>Min {sMin.toLocaleString()} · {s.avgTime}</span>
+                                <span>Avg Time: {s.avgTime}</span>
                                 <span className="font-semibold text-violet-700">
                                   {active ? 'Selected' : 'Tap to select'}
                                 </span>
@@ -1026,6 +1200,44 @@ export const DashboardPage: React.FC = () => {
                       </div>
                     </>
                   )}
+                </div>
+
+                {/* Highly Visible Minimum Order Cost Summary */}
+                <div className="grid grid-cols-3 gap-2 sm:gap-3 rounded-2xl bg-violet-50/90 border border-violet-200/90 p-3 sm:p-3.5 text-center sm:text-left">
+                  <div>
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                      Price / 1,000
+                    </div>
+                    <div className="mt-0.5">
+                      <MoneyAmount
+                        amountInr={selectedService.ratePer1kInr}
+                        currency={currency}
+                        countUp={false}
+                        className="text-xs sm:text-base font-extrabold text-slate-900"
+                      />
+                    </div>
+                  </div>
+                  <div className="border-x border-violet-200/70 px-2">
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                      Minimum Order
+                    </div>
+                    <div className="text-xs sm:text-base font-extrabold text-slate-900 money-font tabular-nums mt-0.5">
+                      {selectedService.min.toLocaleString()}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-violet-700">
+                      Min Required
+                    </div>
+                    <div className="mt-0.5">
+                      <MoneyAmount
+                        amountInr={minOrderCost}
+                        currency={currency}
+                        countUp={false}
+                        className="text-xs sm:text-base font-extrabold text-violet-800"
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 <div>
@@ -1125,7 +1337,7 @@ export const DashboardPage: React.FC = () => {
                       <span className="inline-flex items-center gap-2 font-semibold">
                         <AlertCircle className="h-4 w-4 text-red-600 shrink-0" aria-hidden="true" />
                         <span>
-                          Minimum order required: <strong className="money-font">{effectiveMinQty.toLocaleString()}</strong>. You cannot order under {effectiveMinQty.toLocaleString()}.
+                          Minimum order required: <strong className="money-font">{effectiveMinQty.toLocaleString()}</strong> (Minimum amount: <strong className="money-font">{formatCurrency(minOrderCost, currency)}</strong>). You cannot order under {effectiveMinQty.toLocaleString()}.
                         </span>
                       </span>
                       <button
@@ -1273,11 +1485,27 @@ export const DashboardPage: React.FC = () => {
                   <span className="font-mono font-bold text-slate-900">#{selectedService.id}</span>
                 </div>
                 <div className="flex justify-between py-1.5 border-b border-slate-200/70">
-                  <span className="text-slate-500">Rate / 1,000</span>
+                  <span className="text-slate-500">Price / 1,000</span>
                   <MoneyAmount
                     amountInr={selectedService.ratePer1kInr}
                     currency={currency}
+                    countUp={false}
                     className="font-extrabold text-violet-700 text-sm"
+                  />
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-slate-200/70">
+                  <span className="text-slate-500">Minimum Order</span>
+                  <span className="font-mono font-bold text-slate-900 tabular-nums">
+                    {selectedService.min.toLocaleString()}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center py-2 px-2.5 -mx-1 rounded-lg bg-violet-50 border border-violet-200/80">
+                  <span className="font-bold text-violet-800">Min Amount Required</span>
+                  <MoneyAmount
+                    amountInr={minOrderCost}
+                    currency={currency}
+                    countUp={false}
+                    className="font-extrabold text-violet-800 text-sm"
                   />
                 </div>
                 <div className="flex justify-between py-1.5 border-b border-slate-200/70">

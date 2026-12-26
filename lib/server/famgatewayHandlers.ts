@@ -50,6 +50,7 @@ export async function verifyFamGatewayOrderServerSide(params: {
   apiKey: string;
   orderId: string;
   expectedPayablePaise: number;
+  expectedBaseAmountPaise?: number;
   fetchImpl?: typeof fetch;
 }): Promise<ServerVerifyOutcome> {
   const fetchFn = params.fetchImpl ?? fetch;
@@ -78,12 +79,258 @@ export async function verifyFamGatewayOrderServerSide(params: {
 
     const result = evaluateFamGatewayStatusPayload(rawJson, {
       expectedPayablePaise: params.expectedPayablePaise,
+      expectedBaseAmountPaise: params.expectedBaseAmountPaise,
       expectedOrderId: params.orderId,
+      allowOrderRefFallback: true,
     });
     return { ok: true, result };
   } catch {
     return { ok: false, transientError: true, httpStatus: 502 };
   }
+}
+
+export interface ReconcileSessionResult {
+  outcome:
+    | 'credited'
+    | 'already_paid'
+    | 'duplicate'
+    | 'pending'
+    | 'expired'
+    | 'mismatch'
+    | 'missing_utr'
+    | 'gateway_error'
+    | 'not_configured';
+  sessionId: string;
+  externalOrderId: string | null;
+  gatewayStatus: string;
+  expectedAmountInr: number;
+  paidAmountInr: number | null;
+  paymentRef: string | null;
+  balanceInr?: number;
+  message: string;
+}
+
+/**
+ * Performs an independent server-to-server FamGateway status check for a stored session
+ * (including sessions previously marked `expired`, so late bank/IMAP confirmations still credit).
+ * Credits atomically only when FamGateway confirms paid + exact INR amount + order ID + ref.
+ */
+export async function reconcileFamGatewaySession(params: {
+  session: QrSessionRecord;
+  store: PaymentStore;
+  source: 'poll' | 'webhook';
+  fetchImpl?: typeof fetch;
+}): Promise<ReconcileSessionResult> {
+  const { session, store, source } = params;
+  const expectedAmountInr = session.payableAmountPaise / 100;
+
+  if (session.status === 'paid') {
+    const wallet = await store.getWalletSummary(session.uid);
+    return {
+      outcome: 'already_paid',
+      sessionId: session.sessionId,
+      externalOrderId: session.externalOrderId ?? null,
+      gatewayStatus: 'paid',
+      expectedAmountInr,
+      paidAmountInr: expectedAmountInr,
+      paymentRef: session.paymentRef ?? null,
+      balanceInr: wallet.balanceInr,
+      message: 'Session was already verified and credited to the customer wallet.',
+    };
+  }
+
+  if (session.mode !== 'famgateway' || !session.externalOrderId) {
+    return {
+      outcome: 'not_configured',
+      sessionId: session.sessionId,
+      externalOrderId: session.externalOrderId ?? null,
+      gatewayStatus: 'no_gateway_order',
+      expectedAmountInr,
+      paidAmountInr: null,
+      paymentRef: null,
+      message: 'This session does not have a FamGateway order ID attached.',
+    };
+  }
+
+  const fg = getFamGatewayConfig();
+  if (!fg) {
+    return {
+      outcome: 'not_configured',
+      sessionId: session.sessionId,
+      externalOrderId: session.externalOrderId,
+      gatewayStatus: 'missing_api_key',
+      expectedAmountInr,
+      paidAmountInr: null,
+      paymentRef: null,
+      message: 'FAMGATEWAY_API_KEY is not configured on this server.',
+    };
+  }
+
+  const verifyOutcome = await verifyFamGatewayOrderServerSide({
+    baseUrl: fg.baseUrl,
+    apiKey: fg.apiKey,
+    orderId: session.externalOrderId,
+    expectedPayablePaise: session.payableAmountPaise,
+    expectedBaseAmountPaise: session.amountPaise,
+    fetchImpl: params.fetchImpl,
+  });
+
+  if (!verifyOutcome.ok || !verifyOutcome.result) {
+    const status = verifyOutcome.httpStatus ?? 502;
+    auditLog('gateway_verify_error', { provider: 'famgateway', httpStatus: status, source });
+    return {
+      outcome: 'gateway_error',
+      sessionId: session.sessionId,
+      externalOrderId: session.externalOrderId,
+      gatewayStatus: verifyOutcome.transientError ? 'gateway_unavailable' : `http_${status}`,
+      expectedAmountInr,
+      paidAmountInr: null,
+      paymentRef: null,
+      message:
+        status === 401 || status === 403
+          ? 'FamGateway rejected the API key. Double-check FAMGATEWAY_API_KEY in server settings.'
+          : status === 429
+            ? 'FamGateway rate limit reached — please retry in a moment.'
+            : `FamGateway could not be reached right now (HTTP ${status}).`,
+    };
+  }
+
+  const result = verifyOutcome.result;
+  if (result.currencyMismatch) {
+    auditLog('currency_mismatch_blocked', { provider: 'famgateway', source });
+    return {
+      outcome: 'mismatch',
+      sessionId: session.sessionId,
+      externalOrderId: session.externalOrderId,
+      gatewayStatus: 'currency_mismatch',
+      expectedAmountInr,
+      paidAmountInr: result.paidAmountInr,
+      paymentRef: result.paymentRef,
+      message: `Currency mismatch: expected INR, received ${result.currency ?? 'unknown'}.`,
+    };
+  }
+  if (result.orderIdMismatch) {
+    auditLog('order_id_mismatch_blocked', { provider: 'famgateway', source });
+    return {
+      outcome: 'mismatch',
+      sessionId: session.sessionId,
+      externalOrderId: session.externalOrderId,
+      gatewayStatus: 'order_id_mismatch',
+      expectedAmountInr,
+      paidAmountInr: result.paidAmountInr,
+      paymentRef: result.paymentRef,
+      message: 'FamGateway returned a different order ID than expected.',
+    };
+  }
+  if (result.amountMismatch || (result.amountMissing && !result.isPending && !result.isExpired && !result.isFailed)) {
+    auditLog('amount_mismatch_blocked', {
+      provider: 'famgateway',
+      source,
+      amountMissing: result.amountMissing,
+    });
+    return {
+      outcome: 'mismatch',
+      sessionId: session.sessionId,
+      externalOrderId: session.externalOrderId,
+      gatewayStatus: result.amountMissing ? 'amount_missing' : 'amount_mismatch',
+      expectedAmountInr,
+      paidAmountInr: result.paidAmountInr,
+      paymentRef: result.paymentRef,
+      message: result.amountMissing
+        ? 'FamGateway did not include a valid paid amount in its response.'
+        : `Amount mismatch: expected ₹${expectedAmountInr.toFixed(2)}, FamGateway returned ₹${(result.paidAmountInr ?? 0).toFixed(2)}.`,
+    };
+  }
+  if (result.isExpired || result.isFailed) {
+    await store.markSessionExpired(session.sessionId);
+    return {
+      outcome: 'expired',
+      sessionId: session.sessionId,
+      externalOrderId: session.externalOrderId,
+      gatewayStatus: result.rawStatus,
+      expectedAmountInr,
+      paidAmountInr: result.paidAmountInr,
+      paymentRef: result.paymentRef,
+      message: `FamGateway reports this order as ${result.rawStatus}. If the customer actually paid, use Manual Credit after verifying in your bank/FamGateway dashboard.`,
+    };
+  }
+  if (result.missingTxnRef) {
+    auditLog('missing_txn_ref_blocked', { provider: 'famgateway', source });
+    return {
+      outcome: 'missing_utr',
+      sessionId: session.sessionId,
+      externalOrderId: session.externalOrderId,
+      gatewayStatus: 'awaiting_utr',
+      expectedAmountInr,
+      paidAmountInr: result.paidAmountInr,
+      paymentRef: null,
+      message: 'FamGateway marked the order paid but did not return a UTR/transaction ID yet.',
+    };
+  }
+  if (result.isPaid && result.paymentRef && result.paidAmountPaise !== null) {
+    const credit = await store.applyServerVerifiedCreditAtomic({
+      sessionId: session.sessionId,
+      gatewayOrderId: session.externalOrderId,
+      transactionReference: result.paymentRef,
+      verifiedAmountPaise: result.paidAmountPaise,
+      currency: 'INR',
+      source,
+    });
+    if (credit.outcome === 'credited') {
+      auditLog('qr_paid', {
+        provider: 'famgateway',
+        amountPaise: session.payableAmountPaise,
+        currency: 'INR',
+        source,
+      });
+      return {
+        outcome: 'credited',
+        sessionId: session.sessionId,
+        externalOrderId: session.externalOrderId,
+        gatewayStatus: 'paid',
+        expectedAmountInr,
+        paidAmountInr: result.paidAmountInr,
+        paymentRef: result.paymentRef,
+        balanceInr: (credit.balancePaise ?? 0) / 100,
+        message: `Verified with FamGateway (Ref: ${result.paymentRef}) and credited ₹${session.totalCreditInr.toFixed(2)} to wallet.`,
+      };
+    }
+    if (credit.outcome === 'duplicate') {
+      return {
+        outcome: 'duplicate',
+        sessionId: session.sessionId,
+        externalOrderId: session.externalOrderId,
+        gatewayStatus: 'paid',
+        expectedAmountInr,
+        paidAmountInr: result.paidAmountInr,
+        paymentRef: result.paymentRef,
+        balanceInr: credit.balancePaise !== undefined ? credit.balancePaise / 100 : undefined,
+        message: 'Payment reference was already processed (duplicate blocked safely).',
+      };
+    }
+    auditLog('credit_rejected', { provider: 'famgateway', source, reason: credit.reason });
+    return {
+      outcome: 'mismatch',
+      sessionId: session.sessionId,
+      externalOrderId: session.externalOrderId,
+      gatewayStatus: credit.reason || 'verification_rejected',
+      expectedAmountInr,
+      paidAmountInr: result.paidAmountInr,
+      paymentRef: result.paymentRef,
+      message: `Credit rejected during ledger check (${credit.reason || 'mismatch'}).`,
+    };
+  }
+
+  return {
+    outcome: 'pending',
+    sessionId: session.sessionId,
+    externalOrderId: session.externalOrderId,
+    gatewayStatus: result.rawStatus,
+    expectedAmountInr,
+    paidAmountInr: result.paidAmountInr,
+    paymentRef: result.paymentRef,
+    message: `Still ${result.rawStatus} on FamGateway. If you already received the money, check the FamGateway dashboard or use Manual Credit.`,
+  };
 }
 
 export function handleHealth(req: ApiRequest, res: ApiResponse): void {
@@ -327,11 +574,6 @@ export async function handleCheckQrStatus(
   }
 
   const remainingSeconds = Math.max(0, Math.floor((session.expiresAt - Date.now()) / 1000));
-  if (remainingSeconds <= 0) {
-    await store.markSessionExpired(sessionId);
-    sendJson(res, 200, { status: 'expired', remainingSeconds: 0 });
-    return;
-  }
 
   if (session.mode === 'famgateway' && session.externalOrderId) {
     const fg = getFamGatewayConfig();
@@ -345,6 +587,7 @@ export async function handleCheckQrStatus(
       apiKey: fg.apiKey,
       orderId: session.externalOrderId,
       expectedPayablePaise: session.payableAmountPaise,
+      expectedBaseAmountPaise: session.amountPaise,
       fetchImpl: deps?.fetchImpl,
     });
 
@@ -465,11 +708,29 @@ export async function handleCheckQrStatus(
       return;
     }
 
+    if (remainingSeconds <= 0) {
+      await store.markSessionExpired(session.sessionId);
+      sendJson(res, 200, {
+        status: 'expired',
+        remainingSeconds: 0,
+        gatewayStatus: result.rawStatus,
+        gatewayMessage:
+          'QR timer expired and FamGateway has not confirmed payment yet. If you already paid, wait a moment and tap Re-check or open a Support Ticket with your UTR.',
+      });
+      return;
+    }
+
     sendJson(res, 200, {
       status: 'pending',
       remainingSeconds,
       gatewayStatus: result.rawStatus,
     });
+    return;
+  }
+
+  if (remainingSeconds <= 0) {
+    await store.markSessionExpired(sessionId);
+    sendJson(res, 200, { status: 'expired', remainingSeconds: 0 });
     return;
   }
 
@@ -530,8 +791,18 @@ export async function handleFamGatewayWebhook(
   const data =
     body.data && typeof body.data === 'object' && !Array.isArray(body.data)
       ? (body.data as Record<string, unknown>)
-      : body;
-  const externalOrderId = typeof data.order_id === 'string' ? data.order_id.trim() : '';
+      : body.order && typeof body.order === 'object' && !Array.isArray(body.order)
+        ? (body.order as Record<string, unknown>)
+        : body.result && typeof body.result === 'object' && !Array.isArray(body.result)
+          ? (body.result as Record<string, unknown>)
+          : body;
+  const rawOrderId = data.order_id ?? body.order_id;
+  const externalOrderId =
+    typeof rawOrderId === 'string'
+      ? rawOrderId.trim()
+      : typeof rawOrderId === 'number' && Number.isSafeInteger(rawOrderId) && rawOrderId > 0
+        ? String(rawOrderId)
+        : '';
   if (!externalOrderId || externalOrderId.length > 128) {
     sendJson(res, 400, { error: 'Missing order_id in webhook payload.' });
     return;
@@ -566,6 +837,7 @@ export async function handleFamGatewayWebhook(
   // First screen the signed webhook payload itself for obvious tampering/mismatch
   const webhookCheck = evaluateFamGatewayStatusPayload(body, {
     expectedPayablePaise: session.payableAmountPaise,
+    expectedBaseAmountPaise: session.amountPaise,
     expectedOrderId: session.externalOrderId,
   });
 
@@ -606,6 +878,7 @@ export async function handleFamGatewayWebhook(
     apiKey: fg.apiKey,
     orderId: externalOrderId,
     expectedPayablePaise: session.payableAmountPaise,
+    expectedBaseAmountPaise: session.amountPaise,
     fetchImpl: deps?.fetchImpl,
   });
 
@@ -698,7 +971,7 @@ export async function handleFamGatewayWebhook(
 export async function handleWalletSummary(
   req: ApiRequest,
   res: ApiResponse,
-  deps?: { store?: PaymentStore; verifyUser?: typeof verifyFirebaseBearerToken }
+  deps?: { store?: PaymentStore; verifyUser?: typeof verifyFirebaseBearerToken; fetchImpl?: typeof fetch }
 ): Promise<void> {
   if (req.method !== 'GET' && req.method !== 'POST') {
     sendJson(res, 405, { error: 'Method not allowed.' });
@@ -757,6 +1030,33 @@ export async function handleWalletSummary(
       sendJson(res, 503, { error: 'Wallet database temporarily unavailable.' });
     }
     return;
+  }
+
+  // Best-effort auto-reconciliation of up to 2 recent unpaid FamGateway sessions (<= 6h old)
+  // so payments confirmed after the user closed the QR screen still appear automatically.
+  const fg = getFamGatewayConfig();
+  if (fg) {
+    try {
+      const sixHoursAgo = Date.now() - 6 * 60 * 60 * 1000;
+      const recentUnpaid = await store.listRecentUnpaidSessionsForUid(user.uid, 3);
+      const candidates = recentUnpaid
+        .filter((s) => s.mode === 'famgateway' && Boolean(s.externalOrderId) && s.createdAt >= sixHoursAgo)
+        .slice(0, 2);
+      for (const s of candidates) {
+        try {
+          await reconcileFamGatewaySession({
+            session: s,
+            store,
+            source: 'poll',
+            fetchImpl: deps?.fetchImpl,
+          });
+        } catch {
+          // Best-effort reconciliation; never block wallet summary on transient gateway error
+        }
+      }
+    } catch {
+      // Best-effort lookup; proceed cleanly to return wallet summary
+    }
   }
 
   try {

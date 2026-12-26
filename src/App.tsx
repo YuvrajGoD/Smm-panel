@@ -28,8 +28,37 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PLATFORM_PAGES } from './data/siteContent';
 
+function getNavIndex(pathname: string, tab: string | null): number {
+  if (pathname === '/' || pathname === '') return 0;
+  if (pathname === '/services') return 1;
+  if (pathname === '/dashboard') {
+    if (tab === 'funds') return 3;
+    if (tab === 'orders') return 4;
+    return 2;
+  }
+  return 5;
+}
+
 const PageRouter: React.FC = () => {
-  const { pathname } = usePanel();
+  const { pathname, searchParams } = usePanel();
+  const currentTab = pathname === '/dashboard' ? searchParams.get('tab') || 'new' : null;
+  const navIndex = getNavIndex(pathname, currentTab);
+  const prevPathRef = React.useRef<string>(pathname || '/');
+  const prevIndexRef = React.useRef<number>(navIndex);
+  const animClassRef = React.useRef<string>('anim-page-enter');
+
+  if (prevPathRef.current !== (pathname || '/')) {
+    animClassRef.current =
+      navIndex > prevIndexRef.current
+        ? 'anim-view-forward'
+        : navIndex < prevIndexRef.current
+          ? 'anim-view-back'
+          : 'anim-page-enter';
+    prevPathRef.current = pathname || '/';
+    prevIndexRef.current = navIndex;
+  } else if (pathname === '/dashboard') {
+    prevIndexRef.current = navIndex;
+  }
 
   const renderPage = () => {
     if (pathname === '/' || pathname === '') return <HomePage />;
@@ -64,7 +93,7 @@ const PageRouter: React.FC = () => {
   };
 
   return (
-    <div key={pathname || '/'} className="anim-page-enter">
+    <div key={pathname || '/'} className={animClassRef.current}>
       {renderPage()}
     </div>
   );

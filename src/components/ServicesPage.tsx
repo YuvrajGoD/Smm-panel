@@ -18,6 +18,7 @@ import { usePanel } from '../context/PanelContext';
 import type { CurrencyCode, PlatformKey, SmmService } from '../types/smm';
 import {
   CURRENCY_RATES,
+  calculateMinimumOrderCost,
   filterAndSortServices,
   groupServicesByCategory,
   type ServiceSortKey,
@@ -55,9 +56,9 @@ export const ServicesPage: React.FC = () => {
         search,
         refillOnly,
         cancelOnly,
-        sort: user ? sort : sort === 'price_asc' || sort === 'price_desc' ? 'default' : sort,
+        sort,
       }),
-    [catalogServices, platform, category, search, refillOnly, cancelOnly, sort, user]
+    [catalogServices, platform, category, search, refillOnly, cancelOnly, sort]
   );
 
   const grouped = useMemo(() => groupServicesByCategory(filtered), [filtered]);
@@ -95,29 +96,27 @@ export const ServicesPage: React.FC = () => {
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-6">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 pb-24 lg:py-10 space-y-4 lg:space-y-6">
       {/* Dark Obsidian Hero Banner */}
-      <div className="anim-rise-in surface-dark-hero rounded-3xl p-6 sm:p-8 text-white shadow-xl shadow-slate-950/15 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-        <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-4">
-          <div className="p-2 rounded-2xl bg-white/10 border border-white/15 shadow-lg shrink-0">
-            <InstagramLogo size={44} title="Instagram" className="rounded-xl" />
+      <div className="anim-rise-in surface-dark-hero rounded-2xl lg:rounded-3xl p-4 sm:p-6 lg:p-8 text-white shadow-lg shadow-slate-950/12 flex flex-col lg:flex-row lg:items-center justify-between gap-4 lg:gap-6">
+        <div className="flex flex-row items-center text-left gap-3.5 sm:gap-4">
+          <div className="p-1.5 sm:p-2 rounded-xl sm:rounded-2xl bg-white/10 border border-white/15 shrink-0">
+            <InstagramLogo size={36} title="Instagram" className="rounded-lg sm:rounded-xl sm:w-[44px] sm:h-[44px]" />
           </div>
-          <div>
-            <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white">
-              Instagram Services Catalog
+          <div className="min-w-0">
+            <h1 className="text-xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-white">
+              Instagram Services
             </h1>
-            <p className="text-sm text-slate-300 mt-1.5 max-w-xl mx-auto sm:mx-0">
-              {user
-                ? 'Browse live ₹ rates and launch any Instagram service directly into your order workspace.'
-                : 'Explore verified Instagram service categories. Sign in to unlock exact ₹ rates and place orders.'}
+            <p className="text-xs sm:text-sm text-slate-300 mt-0.5 sm:mt-1.5 max-w-xl">
+              Live <span className="rupee-symbol">₹</span> rates per 1,000, min order, and min amount required.
             </p>
           </div>
         </div>
 
-        <div className={`grid gap-3 shrink-0 w-full lg:w-auto ${user ? 'grid-cols-3' : 'grid-cols-2'}`}>
+        <div className={`grid gap-2.5 sm:gap-3 shrink-0 w-full lg:w-auto ${user ? 'grid-cols-3' : 'grid-cols-2'}`}>
           {user && (
-            <div className="surface-glass-dark rounded-2xl px-3 sm:px-4 py-3 text-center lg:text-left">
-              <label htmlFor="services-currency" className="block text-[11px] font-semibold text-violet-200">
+            <div className="surface-glass-dark rounded-xl sm:rounded-2xl px-3 sm:px-4 py-2 sm:py-3 text-center lg:text-left">
+              <label htmlFor="services-currency" className="block text-[10px] sm:text-[11px] font-semibold text-violet-200">
                 Currency
               </label>
               <select
@@ -134,14 +133,14 @@ export const ServicesPage: React.FC = () => {
               </select>
             </div>
           )}
-          <div className="surface-glass-dark rounded-2xl px-3 sm:px-4 py-3 text-center lg:text-left">
-            <div className="text-[11px] font-semibold text-violet-200">Services</div>
+          <div className="surface-glass-dark rounded-xl sm:rounded-2xl px-3 sm:px-4 py-2 sm:py-3 text-center lg:text-left">
+            <div className="text-[10px] sm:text-[11px] font-semibold text-violet-200">Services</div>
             <div className="text-sm sm:text-base font-extrabold text-white money-font tabular-nums mt-0.5">
               {catalogServices.length} Active
             </div>
           </div>
-          <div className="surface-glass-dark rounded-2xl px-3 sm:px-4 py-3 text-center lg:text-left">
-            <div className="text-[11px] font-semibold text-violet-200">Categories</div>
+          <div className="surface-glass-dark rounded-xl sm:rounded-2xl px-3 sm:px-4 py-2 sm:py-3 text-center lg:text-left">
+            <div className="text-[10px] sm:text-[11px] font-semibold text-violet-200">Categories</div>
             <div className="text-sm sm:text-base font-extrabold text-white money-font tabular-nums mt-0.5">
               {new Set(catalogServices.map((s) => s.category)).size} Active
             </div>
@@ -150,11 +149,11 @@ export const ServicesPage: React.FC = () => {
       </div>
 
       {/* Filters Panel */}
-      <div className="anim-rise-in anim-stagger-1 surface-elevated rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-semibold text-slate-600">
-          <div className="inline-flex items-center gap-2">
+      <div className="surface-elevated rounded-2xl border border-slate-200/80 p-3 sm:p-5 space-y-3 sm:space-y-4">
+        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-600">
+          <div className="inline-flex items-center gap-2 min-w-0">
             <InstagramLogo size={18} title="Instagram" />
-            <span className="font-bold text-slate-800">Active Instagram Services</span>
+            <span className="font-bold text-slate-800 truncate">Active Catalog</span>
           </div>
           <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
             <button
@@ -205,25 +204,40 @@ export const ServicesPage: React.FC = () => {
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-5 relative">
-            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by ID or service name..."
-              aria-label="Search services"
-              className="w-full pl-9 pr-3 py-2.5 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
-            />
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 sm:gap-3">
+          <div className="md:col-span-5 flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search ID or service..."
+                aria-label="Search services"
+                className="w-full min-h-[42px] pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowFilters((v) => !v)}
+              aria-expanded={showFilters}
+              className={`md:hidden min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border text-xs font-bold cursor-pointer shrink-0 ${
+                showFilters || refillOnly || cancelOnly || category !== 'All Categories' || sort !== 'default'
+                  ? 'border-violet-300 bg-violet-50 text-violet-700'
+                  : 'border-slate-200 text-slate-700 bg-white'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>Filter</span>
+            </button>
           </div>
 
-          <div className="md:col-span-3">
+          <div className={`md:col-span-3 ${showFilters ? 'block' : 'hidden md:block'}`}>
             <select
               value={category}
               onChange={(e) => setCategory(e.target.value)}
               aria-label="Filter by category"
-              className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
+              className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
             >
               {availableCategories.map((c) => (
                 <option key={c} value={c}>{c.replace(/\s*\|\s*PROVIDER/gi, '')}</option>
@@ -231,22 +245,22 @@ export const ServicesPage: React.FC = () => {
             </select>
           </div>
 
-          <div className="md:col-span-2">
+          <div className={`md:col-span-2 ${showFilters ? 'block' : 'hidden md:block'}`}>
             <select
               value={sort}
               onChange={(e) => setSort(e.target.value as ServiceSortKey)}
               aria-label="Sort services"
-              className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
+              className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
             >
               <option value="default">Default Order</option>
-              {user && <option value="price_asc">Price: Low to High</option>}
-              {user && <option value="price_desc">Price: High to Low</option>}
+              <option value="price_asc">Price: Low to High</option>
+              <option value="price_desc">Price: High to Low</option>
               <option value="min_asc">Lowest Minimum</option>
               <option value="max_desc">Highest Maximum</option>
             </select>
           </div>
 
-          <div className="md:col-span-2 flex items-center gap-2">
+          <div className="hidden md:flex md:col-span-2 items-center gap-2">
             <button
               type="button"
               onClick={() => setShowFilters((v) => !v)}
@@ -294,12 +308,19 @@ export const ServicesPage: React.FC = () => {
           </div>
         )}
 
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs text-slate-500 text-center sm:text-left">
+        <div className={`${showFilters ? 'flex' : 'hidden sm:flex'} flex-col sm:flex-row items-center justify-between gap-2.5 sm:gap-3 pt-2 border-t border-slate-100 text-xs text-slate-500 text-center sm:text-left`}>
           <span>
             Showing <strong className="text-slate-900 tabular-nums">{filtered.length}</strong> services across{' '}
             <strong className="text-slate-900 tabular-nums">{grouped.length}</strong> categories
           </span>
           <div className="flex items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={resetAll}
+              className="sm:hidden px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
+            >
+              Reset
+            </button>
             <button
               type="button"
               onClick={() => setAllCollapsed(false)}
@@ -362,7 +383,9 @@ export const ServicesPage: React.FC = () => {
 
                 {!isCollapsed && viewMode === 'cards' && (
                   <div className="p-5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 bg-slate-50/70">
-                    {group.items.map((svc) => (
+                    {group.items.map((svc) => {
+                      const minOrderCost = calculateMinimumOrderCost(svc.ratePer1kInr, svc.min);
+                      return (
                       <article
                         key={svc.id}
                         className="anim-card-lift rounded-2xl border border-slate-200/90 bg-white p-5 flex flex-col justify-between gap-4 hover:border-violet-300"
@@ -401,6 +424,23 @@ export const ServicesPage: React.FC = () => {
                             </div>
                           </div>
 
+                          <div className="rounded-xl bg-violet-50/90 border border-violet-200/80 px-3 py-2.5 flex items-center justify-between gap-2">
+                            <div>
+                              <div className="text-[10px] font-bold uppercase tracking-wide text-violet-700">
+                                Minimum Amount Required
+                              </div>
+                              <div className="text-[11px] text-slate-600 tabular-nums">
+                                For min {svc.min.toLocaleString()} units
+                              </div>
+                            </div>
+                            <MoneyAmount
+                              amountInr={minOrderCost}
+                              currency={currency}
+                              countUp={false}
+                              className="text-base font-extrabold text-violet-800"
+                            />
+                          </div>
+
                           <div className="flex items-center justify-between text-xs text-slate-500">
                             <span className="inline-flex items-center gap-1">
                               <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
@@ -418,21 +458,13 @@ export const ServicesPage: React.FC = () => {
 
                         <div className="pt-3.5 border-t border-slate-100 flex items-center justify-between gap-3">
                           <div>
-                            {user ? (
-                              <div>
-                                <div className="text-[10px] font-semibold text-slate-500">Rate / 1,000</div>
-                                <MoneyAmount
-                                  amountInr={svc.ratePer1kInr}
-                                  currency={currency}
-                                  className="text-lg font-extrabold text-violet-700"
-                                />
-                              </div>
-                            ) : (
-                              <span className="text-xs font-bold text-slate-500 inline-flex items-center gap-1">
-                                <Lock className="h-3 w-3" aria-hidden="true" />
-                                <span>Sign in for <span className="rupee-symbol">₹</span> rate</span>
-                              </span>
-                            )}
+                            <div className="text-[10px] font-semibold text-slate-500">Price / 1,000</div>
+                            <MoneyAmount
+                              amountInr={svc.ratePer1kInr}
+                              currency={currency}
+                              countUp={false}
+                              className="text-lg font-extrabold text-violet-700"
+                            />
                           </div>
                           <button
                             type="button"
@@ -443,12 +475,13 @@ export const ServicesPage: React.FC = () => {
                                 : 'bg-violet-600 text-white hover:bg-violet-700'
                             }`}
                           >
-                            <span>{user ? 'Order Now' : 'Sign In'}</span>
+                            <span>{user ? 'Order Now' : 'Sign In to Order'}</span>
                             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
                         </div>
                       </article>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -459,14 +492,17 @@ export const ServicesPage: React.FC = () => {
                         <tr className="text-[11px] font-bold text-slate-500 border-b border-slate-100 bg-slate-50/70">
                           <th className="py-3 px-5 w-24">ID</th>
                           <th className="py-3 px-5">Service Name</th>
-                          {user && <th className="py-3 px-5 w-32 text-right">Rate / 1k</th>}
+                          <th className="py-3 px-5 w-32 text-right">Price / 1,000</th>
                           <th className="py-3 px-5 w-36 text-right">Min / Max</th>
-                          <th className="py-3 px-5 w-36">Avg Time</th>
+                          <th className="py-3 px-5 w-36 text-right">Min Amount</th>
+                          <th className="py-3 px-5 w-32">Avg Time</th>
                           <th className="py-3 px-5 w-36 text-right">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {group.items.map((svc) => (
+                        {group.items.map((svc) => {
+                          const minOrderCost = calculateMinimumOrderCost(svc.ratePer1kInr, svc.min);
+                          return (
                           <tr key={svc.id} className="hover:bg-violet-50/40 transition-colors">
                             <td className="py-3.5 px-5 font-mono text-xs font-bold text-violet-700 tabular-nums">
                               <button
@@ -495,17 +531,24 @@ export const ServicesPage: React.FC = () => {
                                 </button>
                               </div>
                             </td>
-                            {user && (
-                              <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                                <MoneyAmount
-                                  amountInr={svc.ratePer1kInr}
-                                  currency={currency}
-                                  className="text-base font-extrabold text-violet-700"
-                                />
-                              </td>
-                            )}
+                            <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                              <MoneyAmount
+                                amountInr={svc.ratePer1kInr}
+                                currency={currency}
+                                countUp={false}
+                                className="text-sm font-extrabold text-violet-700"
+                              />
+                            </td>
                             <td className="py-3.5 px-5 text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
                               {svc.min.toLocaleString()} / {svc.max.toLocaleString()}
+                            </td>
+                            <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                              <MoneyAmount
+                                amountInr={minOrderCost}
+                                currency={currency}
+                                countUp={false}
+                                className="text-sm font-extrabold text-slate-900"
+                              />
                             </td>
                             <td className="py-3.5 px-5 text-xs text-slate-600 whitespace-nowrap">
                               {svc.avgTime}
@@ -521,11 +564,12 @@ export const ServicesPage: React.FC = () => {
                                 }`}
                               >
                                 {!user && <Lock className="h-3 w-3" />}
-                                <span>{user ? 'Order' : 'Login to View'}</span>
+                                <span>{user ? 'Order' : 'Sign In'}</span>
                               </button>
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -568,23 +612,37 @@ export const ServicesPage: React.FC = () => {
             </div>
             <div className="p-6 space-y-5">
               <p className="text-sm text-slate-600 leading-relaxed">{activeService.description}</p>
+              <div className="rounded-2xl bg-violet-50 border border-violet-200 px-4 py-3 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-violet-700">
+                    Minimum Amount Required
+                  </div>
+                  <div className="text-xs text-slate-600 tabular-nums mt-0.5">
+                    ({activeService.min.toLocaleString()} ÷ 1,000) × {CURRENCY_RATES[currency].symbol}
+                    {(activeService.ratePer1kInr * CURRENCY_RATES[currency].rate).toLocaleString(currency === 'INR' ? 'en-IN' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+                <MoneyAmount
+                  amountInr={calculateMinimumOrderCost(activeService.ratePer1kInr, activeService.min)}
+                  currency={currency}
+                  countUp={false}
+                  className="text-xl font-extrabold text-violet-800"
+                />
+              </div>
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div className="rounded-xl bg-slate-50 p-3">
-                  <div className="text-slate-500">Rate / 1,000</div>
+                  <div className="text-slate-500">Price / 1,000</div>
                   <div className="mt-0.5">
-                    {user ? (
-                      <MoneyAmount
-                        amountInr={activeService.ratePer1kInr}
-                        currency={currency}
-                        className="text-base font-extrabold text-violet-700"
-                      />
-                    ) : (
-                      <span className="font-bold text-slate-700 text-sm">Sign in to view</span>
-                    )}
+                    <MoneyAmount
+                      amountInr={activeService.ratePer1kInr}
+                      currency={currency}
+                      countUp={false}
+                      className="text-base font-extrabold text-violet-700"
+                    />
                   </div>
                 </div>
                 <div className="rounded-xl bg-slate-50 p-3">
-                  <div className="text-slate-500">Min / Max</div>
+                  <div className="text-slate-500">Min / Max Order</div>
                   <div className="font-mono font-bold text-slate-900 text-sm mt-0.5 tabular-nums">
                     {activeService.min.toLocaleString()} / {activeService.max.toLocaleString()}
                   </div>

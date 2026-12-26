@@ -166,12 +166,24 @@ export const AddFundsPanel: React.FC = () => {
   // Countdown timer for active QR scanner session
   useEffect(() => {
     if (!qrSession || qrSession.status !== 'pending') return;
+    let expiryChecked = false;
 
     const tick = () => {
       const secs = Math.max(0, Math.floor((qrSession.expiresAt - Date.now()) / 1000));
       setRemainingSeconds(secs);
-      if (secs <= 0) {
-        setQrSession((prev) => (prev && prev.status === 'pending' ? { ...prev, status: 'expired' } : prev));
+      if (secs <= 0 && !expiryChecked) {
+        expiryChecked = true;
+        // Await final server-side verification before falling back to expired state in UI
+        void (async () => {
+          const outcome = await checkQrPaymentStatus(qrSession.sessionId, false);
+          if (outcome !== 'paid') {
+            setQrSession((prev) =>
+              prev && prev.sessionId === qrSession.sessionId && prev.status === 'pending'
+                ? { ...prev, status: 'expired' }
+                : prev
+            );
+          }
+        })();
       }
     };
 
@@ -180,19 +192,22 @@ export const AddFundsPanel: React.FC = () => {
     return () => window.clearInterval(id);
   }, [qrSession?.sessionId, qrSession?.expiresAt, qrSession?.status]);
 
-  const checkQrPaymentStatus = async (sessionId: string, manualTrigger = false) => {
+  const checkQrPaymentStatus = async (
+    sessionId: string,
+    manualTrigger = false
+  ): Promise<'paid' | 'pending' | 'expired' | 'error'> => {
     const fbUser = auth.currentUser;
     if (!fbUser) {
       if (manualTrigger) {
         setPollNote('Please sign in with Google to verify your payment status.');
       }
-      return;
+      return 'error';
     }
     if (manualTrigger) {
       const check = consume('qr_verify_manual');
       if (!check.allowed) {
         setPollNote(check.message || 'Please wait before checking payment status again.');
-        return;
+        return 'error';
       }
       setCheckingNow(true);
       setPollNote('');
@@ -209,7 +224,7 @@ export const AddFundsPanel: React.FC = () => {
           if (manualTrigger) {
             setPollNote(`Too many status checks. Please wait ${retryAfter}s and try again.`);
           }
-          return;
+          return 'error';
         }
         if (res.status === 404 || res.status === 403) {
           // Stale or mismatched local QR session (for instance after a server reset without DB)
@@ -220,13 +235,13 @@ export const AddFundsPanel: React.FC = () => {
             const errData = (await res.json().catch(() => ({}))) as { error?: string };
             setPollNote(errData.error || 'This QR session expired or is no longer active.');
           }
-          return;
+          return 'expired';
         }
         if (manualTrigger) {
           const errData = (await res.json().catch(() => ({}))) as { error?: string };
           setPollNote(errData.error || `Unable to check payment status (HTTP ${res.status}).`);
         }
-        return;
+        return 'error';
       }
       const data = (await res.json()) as {
         status?: 'pending' | 'paid' | 'expired';
@@ -253,11 +268,13 @@ export const AddFundsPanel: React.FC = () => {
           creditedRefs.current.add(paymentRef);
           toast(`Payment verified! Credited ₹${(data.totalCreditInr ?? 0).toFixed(2)} to your wallet.`);
         }
+        return 'paid';
       } else if (data.status === 'expired') {
         setPollNote('');
         setQrSession((prev) =>
           prev && prev.sessionId === sessionId ? { ...prev, status: 'expired' } : prev
         );
+        return 'expired';
       } else {
         if (data.gatewayMessage) {
           setPollNote(data.gatewayMessage);
@@ -270,11 +287,13 @@ export const AddFundsPanel: React.FC = () => {
             `Still pending on FamGateway${statusLabel}. UPI confirmation can take a few seconds — we'll keep checking automatically.`
           );
         }
+        return 'pending';
       }
     } catch {
       if (manualTrigger) {
         setPollNote('Network error while checking status. Please try again.');
       }
+      return 'error';
     } finally {
       if (manualTrigger) {
         setCheckingNow(false);
@@ -282,7 +301,22 @@ export const AddFundsPanel: React.FC = () => {
     }
   };
 
-  // Auto-poll server status immediately on mount and every 3.5s while QR is pending
+  // Automatically re-verify a recently expired QR session once on mount/UID change in case
+  // payment settled slightly after the customer closed or timed out the screen.
+  const autoCheckedExpiredRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!user?.uid || !qrSession || qrSession.mode !== 'famgateway' || qrSession.status !== 'expired') {
+      return;
+    }
+    const within24Hours = Date.now() - qrSession.expiresAt < 24 * 60 * 60 * 1000;
+    if (!within24Hours || autoCheckedExpiredRef.current === qrSession.sessionId) {
+      return;
+    }
+    autoCheckedExpiredRef.current = qrSession.sessionId;
+    void checkQrPaymentStatus(qrSession.sessionId, false);
+  }, [user?.uid, qrSession?.sessionId, qrSession?.status, qrSession?.expiresAt, qrSession?.mode]);
+
+  // Auto-poll server status immediately on mount, on tab resume, and every 3.5s while QR is pending
   useEffect(() => {
     if (pollRef.current) {
       window.clearInterval(pollRef.current);
@@ -302,8 +336,16 @@ export const AddFundsPanel: React.FC = () => {
       void checkQrPaymentStatus(sessionId, false);
     }, 3500);
 
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkQrPaymentStatus(sessionId, false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
       window.clearTimeout(initialTimer);
+      document.removeEventListener('visibilitychange', handleVisibility);
       if (pollRef.current) {
         window.clearInterval(pollRef.current);
         pollRef.current = null;
@@ -752,6 +794,29 @@ export const AddFundsPanel: React.FC = () => {
                         {checkingNow
                           ? 'Checking FamGateway…'
                           : formatCooldownLabel("I've Paid — Verify Now", qrVerifyCooldown)}
+                      </span>
+                    </button>
+                    {pollNote && (
+                      <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2 text-[11px] font-medium text-amber-900">
+                        {pollNote}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {qrSession.status === 'expired' && (
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      disabled={checkingNow || qrVerifyCooldown > 0}
+                      onClick={() => void checkQrPaymentStatus(qrSession.sessionId, true)}
+                      className="anim-press w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer tabular-nums"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${checkingNow ? 'animate-spin' : ''}`} aria-hidden="true" />
+                      <span>
+                        {checkingNow
+                          ? 'Re-checking FamGateway…'
+                          : formatCooldownLabel('Already Paid? Re-check Payment', qrVerifyCooldown)}
                       </span>
                     </button>
                     {pollNote && (

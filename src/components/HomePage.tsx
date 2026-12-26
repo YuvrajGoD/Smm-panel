@@ -15,7 +15,9 @@ import {
 } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
 import { PAYMENT_GATEWAYS, TESTIMONIALS } from '../data/siteContent';
+import { calculateMinimumOrderCost, formatCurrency } from '../utils/panelLogic';
 import { InstagramLogo, MoneyAmount } from './BrandIcons';
+import { ScrollReveal } from './ScrollReveal';
 
 const INSTAGRAM_CATEGORIES = [
   {
@@ -100,7 +102,7 @@ const INSTAGRAM_REVIEWS = TESTIMONIALS.filter(
 export const HomePage: React.FC = () => {
   const { navigate, user, currency, catalogServices, setLoginModalOpen } = usePanel();
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
-  const instagramServices = catalogServices.filter((s) => s.platform === 'Instagram').slice(0, 5);
+  const instagramServices = catalogServices.filter((s) => s.platform === 'Instagram').slice(0, 6);
 
   const openServiceOrder = (serviceId?: number) => {
     if (user) {
@@ -113,9 +115,9 @@ export const HomePage: React.FC = () => {
   return (
     <div>
       {/* 1. Hero Split */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 pb-12 lg:pt-16 lg:pb-20">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-          <div className="lg:col-span-6 space-y-4 sm:space-y-6 flex flex-col items-center text-center lg:items-start lg:text-left">
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 pb-10 lg:pt-16 lg:pb-20">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-12 items-center">
+          <div className="lg:col-span-6 space-y-3.5 sm:space-y-6 flex flex-col items-center text-center lg:items-start lg:text-left">
             <div className="anim-rise-in inline-flex items-center justify-center lg:justify-start gap-2.5 text-xs font-bold text-slate-800">
               <InstagramLogo size={22} title="Instagram" />
               <span>
@@ -256,7 +258,9 @@ export const HomePage: React.FC = () => {
               </div>
 
               <div className="p-4 sm:p-5 space-y-2.5 bg-slate-50/50">
-                {instagramServices.map((svc, idx) => (
+                {instagramServices.map((svc, idx) => {
+                  const minCost = calculateMinimumOrderCost(svc.ratePer1kInr, svc.min);
+                  return (
                   <button
                     key={svc.id}
                     type="button"
@@ -270,26 +274,22 @@ export const HomePage: React.FC = () => {
                           {svc.name}
                         </div>
                         <div className="text-[11px] text-slate-500 font-mono tabular-nums truncate">
-                          #{svc.id} · Min {svc.min.toLocaleString()} · {svc.avgTime}
+                          #{svc.id} · Min {svc.min.toLocaleString()} · Min {formatCurrency(minCost, currency)}
                         </div>
                       </div>
                     </div>
                     <div className="shrink-0 text-right">
-                      {user ? (
-                        <MoneyAmount
-                          amountInr={svc.ratePer1kInr}
-                          currency={currency}
-                          className="text-sm font-extrabold text-violet-700"
-                        />
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-xs font-bold text-violet-700">
-                          <span>Order</span>
-                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                        </span>
-                      )}
+                      <MoneyAmount
+                        amountInr={svc.ratePer1kInr}
+                        currency={currency}
+                        countUp={false}
+                        className="text-sm font-extrabold text-violet-700"
+                      />
+                      <div className="text-[10px] font-semibold text-slate-500">/ 1,000</div>
                     </div>
                   </button>
-                ))}
+                  );
+                })}
               </div>
 
               <div className="px-4 sm:px-5 py-3.5 bg-white border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-center sm:text-left">
@@ -310,6 +310,7 @@ export const HomePage: React.FC = () => {
       {/* Active Instagram Catalog Preview */}
       {instagramServices.length > 0 && (
         <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-14">
+          <ScrollReveal>
           <div className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-8 space-y-6">
             <div className="flex flex-col sm:flex-row items-center sm:items-center justify-between gap-4 text-center sm:text-left">
               <div className="flex flex-col sm:flex-row items-center gap-3.5">
@@ -335,13 +336,15 @@ export const HomePage: React.FC = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
-              {instagramServices.map((svc, idx) => (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {instagramServices.map((svc, idx) => {
+                const minCost = calculateMinimumOrderCost(svc.ratePer1kInr, svc.min);
+                return (
                 <button
                   key={svc.id}
                   type="button"
                   onClick={() => openServiceOrder(svc.id)}
-                  className={`anim-rise-in anim-stagger-${Math.min(6, idx + 1)} anim-card-lift text-center sm:text-left rounded-2xl border border-slate-200 bg-slate-50/70 hover:bg-white hover:border-violet-300 p-4 flex flex-col justify-between gap-4 cursor-pointer`}
+                  className={`anim-rise-in anim-stagger-${Math.min(6, idx + 1)} anim-card-lift text-center sm:text-left rounded-2xl border border-slate-200 bg-slate-50/70 hover:bg-white hover:border-violet-300 p-4 flex flex-col justify-between gap-3 cursor-pointer`}
                 >
                   <div className="space-y-2">
                     <div className="flex items-center justify-center sm:justify-between gap-2">
@@ -354,28 +357,40 @@ export const HomePage: React.FC = () => {
                     <div className="text-[11px] text-slate-500 tabular-nums">
                       Min {svc.min.toLocaleString()} · Max {svc.max.toLocaleString()}
                     </div>
+                    <div className="rounded-lg bg-violet-50 border border-violet-200/70 px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-1">
+                      <span className="font-semibold text-violet-700">Min Amt</span>
+                      <MoneyAmount
+                        amountInr={minCost}
+                        currency={currency}
+                        countUp={false}
+                        className="font-extrabold text-violet-800"
+                      />
+                    </div>
                   </div>
                   <div className="pt-2.5 border-t border-slate-200/70 flex items-center justify-center sm:justify-between gap-2">
-                    {user ? (
+                    <div>
                       <MoneyAmount
                         amountInr={svc.ratePer1kInr}
                         currency={currency}
-                        className="text-base font-extrabold text-violet-700"
+                        countUp={false}
+                        className="text-sm font-extrabold text-slate-900"
                       />
-                    ) : (
-                      <span className="text-xs font-bold text-slate-700">Sign in for ₹ rate</span>
-                    )}
+                      <span className="text-[10px] font-semibold text-slate-500 ml-1">/ 1,000</span>
+                    </div>
                     <ArrowRight className="h-3.5 w-3.5 text-violet-600 shrink-0" aria-hidden="true" />
                   </div>
                 </button>
-              ))}
+                );
+              })}
             </div>
           </div>
+          </ScrollReveal>
         </section>
       )}
 
       {/* Instagram Growth Categories */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 py-12">
+        <ScrollReveal>
         <div className="text-center max-w-2xl mx-auto mb-10">
           <div className="inline-flex items-center justify-center gap-2 text-xs font-bold text-violet-700 mb-2">
             <InstagramLogo size={16} title="Instagram" />
@@ -418,11 +433,12 @@ export const HomePage: React.FC = () => {
             );
           })}
         </div>
+        </ScrollReveal>
       </section>
 
       {/* Why PulseSMM for Instagram */}
       <section className="border-y border-slate-200 bg-slate-50/70 py-14 sm:py-16">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 space-y-10">
+        <ScrollReveal className="max-w-7xl mx-auto px-4 sm:px-6 space-y-10">
           <div className="text-center max-w-2xl mx-auto">
             <div className="text-xs font-bold text-violet-700 mb-2">Built for Mobile &amp; Desktop</div>
             <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
@@ -477,11 +493,12 @@ export const HomePage: React.FC = () => {
               ))}
             </div>
           )}
-        </div>
+        </ScrollReveal>
       </section>
 
       {/* Payment Gateways Strip */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 py-12">
+        <ScrollReveal>
         <div className="text-center text-xs font-bold text-slate-500 mb-6">
           Supported Payment Gateways Inside Your Dashboard
         </div>
@@ -500,10 +517,12 @@ export const HomePage: React.FC = () => {
             </div>
           ))}
         </div>
+        </ScrollReveal>
       </section>
 
       {/* FAQ Hub */}
       <section className="max-w-3xl mx-auto px-4 sm:px-6 py-12 space-y-6">
+        <ScrollReveal className="space-y-6">
         <div className="text-center">
           <div className="text-xs font-bold text-violet-700 mb-2">Support Hub</div>
           <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
@@ -535,11 +554,13 @@ export const HomePage: React.FC = () => {
             </div>
           ))}
         </div>
+        </ScrollReveal>
       </section>
 
       {/* Closing CTA */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-20 pt-6">
-        <div className="rounded-3xl bg-gradient-to-r from-violet-700 via-purple-700 to-indigo-700 text-white p-7 sm:p-12 text-center space-y-5">
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-24 lg:pb-20 pt-6">
+        <ScrollReveal>
+        <div className="surface-dark-hero rounded-3xl text-white p-7 sm:p-12 text-center space-y-5 shadow-2xl shadow-violet-950/20">
           <div className="inline-flex p-2 rounded-2xl bg-white/10 border border-white/20">
             <InstagramLogo size={36} title="Instagram" className="rounded-xl" />
           </div>
@@ -578,6 +599,7 @@ export const HomePage: React.FC = () => {
             )}
           </div>
         </div>
+        </ScrollReveal>
       </section>
     </div>
   );

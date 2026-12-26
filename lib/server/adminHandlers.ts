@@ -8,6 +8,7 @@ import type {
   ServiceKind,
   SupportTicket,
 } from '../../src/types/smm.ts';
+import { reconcileFamGatewaySession } from './famgatewayHandlers.ts';
 import {
   fetchLuvSmmBalance,
   fetchLuvSmmOrderStatus,
@@ -559,9 +560,88 @@ export async function handleAdmin(
       return;
     }
 
-    if (route === 'payments' && req.method === 'GET') {
-      const payments = await store.listAllPaymentsForAdmin(150);
-      sendJson(res, 200, payments);
+    if (route === 'payments') {
+      if (req.method === 'GET') {
+        const payments = await store.listAllPaymentsForAdmin(150);
+        sendJson(res, 200, payments);
+        return;
+      }
+
+      const body = await readJsonBody(req);
+      const action = typeof body?.action === 'string' ? body.action.trim() : '';
+
+      if (action === 'recheck_session') {
+        const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+        if (!/^[a-zA-Z0-9_-]{6,64}$/.test(sessionId)) {
+          sendJson(res, 400, { error: 'Invalid sessionId.' });
+          return;
+        }
+        const session = await store.getSession(sessionId);
+        if (!session) {
+          sendJson(res, 404, { error: 'QR session not found.' });
+          return;
+        }
+        const result = await reconcileFamGatewaySession({
+          session,
+          store,
+          source: 'poll',
+          fetchImpl: deps?.fetchImpl,
+        });
+        await store.logAdminAction({
+          actorEmail: auth.admin.email,
+          action: 'payment_session_rechecked',
+          targetType: 'payment_session',
+          targetId: sessionId,
+          details: {
+            outcome: result.outcome,
+            gatewayStatus: result.gatewayStatus,
+            expectedAmountInr: result.expectedAmountInr,
+            paidAmountInr: result.paidAmountInr,
+          },
+        });
+        const refreshed = await store.listAllPaymentsForAdmin(150);
+        sendJson(res, 200, { result, sessions: refreshed.sessions, ledger: refreshed.ledger });
+        return;
+      }
+
+      if (action === 'recheck_all_unpaid') {
+        const current = await store.listAllPaymentsForAdmin(150);
+        const candidates = current.sessions
+          .filter((s) => s.status !== 'paid' && s.mode === 'famgateway' && Boolean(s.externalOrderId))
+          .slice(0, 20);
+        const results = [];
+        let creditedCount = 0;
+        for (const row of candidates) {
+          const session = await store.getSession(row.sessionId);
+          if (!session || session.status === 'paid') continue;
+          const result = await reconcileFamGatewaySession({
+            session,
+            store,
+            source: 'poll',
+            fetchImpl: deps?.fetchImpl,
+          });
+          if (result.outcome === 'credited') creditedCount += 1;
+          results.push(result);
+        }
+        await store.logAdminAction({
+          actorEmail: auth.admin.email,
+          action: 'payments_batch_rechecked',
+          targetType: 'payment_session',
+          targetId: 'batch',
+          details: { checkedCount: results.length, creditedCount },
+        });
+        const refreshed = await store.listAllPaymentsForAdmin(150);
+        sendJson(res, 200, {
+          checkedCount: results.length,
+          creditedCount,
+          results,
+          sessions: refreshed.sessions,
+          ledger: refreshed.ledger,
+        });
+        return;
+      }
+
+      sendJson(res, 400, { error: 'Unsupported admin payment action.' });
       return;
     }
 

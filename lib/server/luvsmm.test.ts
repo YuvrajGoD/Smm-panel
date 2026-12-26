@@ -179,7 +179,7 @@ test('[MOCKED PROVIDER] Order dispatch records provider_order_id internally, str
   const creatorVerify = async () => ({ uid: 'user_creator', email: 'creator@example.com' });
   const luvsmmCfg = { apiKey: 'luvsmm_unit_key', apiUrl: 'https://luvsmm.com/api/v2' };
 
-  // 1) Successful dispatch for Instagram Organic Views #2068 (qty 1,000 => ₹15.00 customer charge)
+  // 1) Successful dispatch for Instagram Organic Views #2068 (qty 1,000 => ₹40.00 customer charge)
   const okFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
     const body = new URLSearchParams(String(init?.body ?? ''));
     if (body.get('action') === 'add') {
@@ -222,7 +222,7 @@ test('[MOCKED PROVIDER] Order dispatch records provider_order_id internally, str
   assert.equal('dispatchStatus' in customerOrder, false);
   assert.equal('providerCostInr' in customerOrder, false);
   assert.equal('profitInr' in customerOrder, false);
-  assert.equal(createRes.jsonBody.balancePaise, 200000 - 1500);
+  assert.equal(createRes.jsonBody.balancePaise, 200000 - 4000);
 
   // Admin view DOES see providerOrderId
   const adminOrder = await store.getOrderByIdForAdmin(createdOrderId);
@@ -237,7 +237,7 @@ test('[MOCKED PROVIDER] Order dispatch records provider_order_id internally, str
     { store, verifyUser: creatorVerify, fetchImpl: okFetch, luvsmmConfig: luvsmmCfg }
   );
   assert.equal(syncRes.statusCode, 200);
-  assert.equal(syncRes.jsonBody.balanceInr, 1985);
+  assert.equal(syncRes.jsonBody.balanceInr, 1960);
   const notifsAfterSync = await store.listNotifications('user_creator');
   assert.ok(notifsAfterSync.some((n) => n.kind === 'order_partial'));
   const updatedAdminOrder = await store.getOrderByIdForAdmin(createdOrderId);
@@ -264,8 +264,8 @@ test('[MOCKED PROVIDER] Order dispatch records provider_order_id internally, str
   );
   assert.equal(failRes.statusCode, 200);
   assert.equal(failRes.jsonBody.dispatchFailed, true);
-  // Balance IS debited (no auto-refund): 1985 - 15 = 1970 INR (197000 paise)
-  assert.equal(failRes.jsonBody.balancePaise, 197000);
+  // Balance IS debited (no auto-refund): 1960 - 40 = 1920 INR (192000 paise)
+  assert.equal(failRes.jsonBody.balancePaise, 192000);
   const failedOrder = failRes.jsonBody.order as Record<string, unknown>;
   assert.equal(failedOrder.status, 'Failed');
   // Customer sees sanitized message (does NOT leak upstream provider name or API key term)
@@ -381,7 +381,7 @@ test('[MOCKED POOL] Server-gated Admin RBAC enforces 401/403, owner-only staff m
     await handleCatalog(makeReq({ method: 'GET' }), pubCatRes.res, { store });
     assert.equal(pubCatRes.statusCode, 200);
     const activeIds = (pubCatRes.jsonBody.services as { id: number }[]).map((s) => s.id).sort((a, b) => a - b);
-    assert.deepEqual(activeIds, [385, 2067, 2068, 2541, 2726]);
+    assert.deepEqual(activeIds, [385, 2067, 2068, 2541, 2726, 4036]);
 
     // Public Contact Us saves lead into Neon (HTTP 201)
     const contactRes = makeRes();

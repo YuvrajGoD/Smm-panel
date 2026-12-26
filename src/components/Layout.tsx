@@ -45,14 +45,14 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
 
   return (
     <div className="min-h-screen flex flex-col bg-luv-grid text-slate-900">
-      {/* Top Bar */}
-      <div className="bg-gradient-to-r from-violet-700 via-purple-600 to-indigo-600 text-white text-xs sm:text-[13px] font-medium py-2 px-4 text-center">
+      {/* Top Bar (hidden on small mobile so sticky chrome stays compact) */}
+      <div className="hidden sm:block bg-gradient-to-r from-violet-700 via-purple-600 to-indigo-600 text-white text-xs sm:text-[13px] font-medium py-2 px-4 text-center">
         Automated social media campaign management with real-time order tracking and 24/7 support.
       </div>
 
       {/* Single-Row Clean Sticky Header */}
-      <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-md border-b border-slate-200/70 shadow-[0_1px_12px_-6px_rgba(15,23,42,0.08)]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
+      <header className="sticky top-0 z-40 bg-white/96 lg:bg-white/85 lg:backdrop-blur-md border-b border-slate-200/80 shadow-[0_1px_10px_-6px_rgba(15,23,42,0.08)]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 lg:h-16 flex items-center justify-between gap-4 sm:gap-6">
           {/* Brand Wordmark */}
           <a
             href="/"
@@ -352,85 +352,128 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
       </footer>
 
       {/* Native Mobile Bottom App Navigation */}
-      <nav
-        aria-label="Mobile quick navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/92 backdrop-blur-lg border-t border-slate-200/90 shadow-[0_-8px_24px_-16px_rgba(15,23,42,0.18)] px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
-      >
-        <div className="grid grid-cols-5 items-end max-w-md mx-auto">
-          {[
-            { label: 'Home', href: '/', icon: Home, active: pathname === '/' },
-            { label: 'Services', href: '/services', icon: LayoutGrid, active: pathname === '/services' },
-            {
-              label: 'Order',
-              href: '/dashboard?tab=new',
-              icon: Plus,
-              active: pathname === '/dashboard' && currentTab === 'new',
-              featured: true,
-            },
-            {
-              label: 'Funds',
-              href: '/dashboard?tab=funds',
-              icon: Wallet,
-              active: pathname === '/dashboard' && currentTab === 'funds',
-            },
-            {
-              label: 'Orders',
-              href: '/dashboard?tab=orders',
-              icon: ListOrdered,
-              active: pathname === '/dashboard' && currentTab === 'orders',
-            },
-          ].map((item) => {
-            const Icon = item.icon;
-            if (item.featured) {
-              return (
-                <button
-                  key={item.href}
-                  type="button"
-                  onClick={() => {
-                    setMobileOpen(false);
-                    navigate(item.href);
-                  }}
-                  className="anim-press flex flex-col items-center justify-center gap-0.5 -mt-4 cursor-pointer"
-                  aria-label="Place new Instagram order"
-                  aria-current={item.active ? 'page' : undefined}
-                >
-                  <span className="h-12 w-12 rounded-2xl ig-gradient-bg text-white shadow-lg shadow-pink-500/30 flex items-center justify-center ring-4 ring-white">
-                    <Icon className="h-5 w-5 stroke-[2.5]" aria-hidden="true" />
-                  </span>
-                  <span className={`text-[10px] font-bold ${item.active ? 'text-violet-700' : 'text-slate-600'}`}>
-                    {item.label}
-                  </span>
-                </button>
-              );
-            }
-            return (
-              <button
-                key={item.href}
-                type="button"
-                onClick={() => {
-                  setMobileOpen(false);
-                  navigate(item.href);
-                }}
-                aria-current={item.active ? 'page' : undefined}
-                className={`anim-press flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl cursor-pointer ${
-                  item.active ? 'text-violet-700' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
+      {(() => {
+        const navItems = [
+          { label: 'Home', href: '/', icon: Home, active: pathname === '/' },
+          { label: 'Services', href: '/services', icon: LayoutGrid, active: pathname === '/services' },
+          {
+            label: 'Order',
+            href: '/dashboard?tab=new',
+            icon: Plus,
+            active: pathname === '/dashboard' && currentTab === 'new',
+            featured: true,
+          },
+          {
+            label: 'Funds',
+            href: '/dashboard?tab=funds',
+            icon: Wallet,
+            active: pathname === '/dashboard' && currentTab === 'funds',
+          },
+          {
+            label: 'Orders',
+            href: '/dashboard?tab=orders',
+            icon: ListOrdered,
+            active: pathname === '/dashboard' && currentTab === 'orders',
+          },
+        ];
+        const activeIdx = navItems.findIndex((item) => item.active);
+        return (
+          <nav
+            aria-label="Mobile quick navigation"
+            className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200/90 shadow-[0_-6px_20px_-14px_rgba(15,23,42,0.16)] pb-[env(safe-area-inset-bottom)]"
+          >
+            <div className="relative grid grid-cols-5 items-end max-w-md mx-auto h-[64px] px-1">
+              {/* Gliding active tab indicator bar */}
+              {activeIdx >= 0 && (
                 <span
-                  className={`flex items-center justify-center h-6 w-10 rounded-full transition-colors ${
-                    item.active ? 'bg-violet-100' : ''
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute top-0 left-1 right-1 h-[3px] transition-opacity duration-200 ${
+                    activeIdx === 2 ? 'opacity-0' : 'opacity-100'
                   }`}
                 >
-                  <Icon className="h-4.5 w-4.5" aria-hidden="true" />
+                  <span
+                    className="flex justify-center w-1/5 h-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
+                    style={{ transform: `translate3d(${activeIdx * 100}%, 0, 0)` }}
+                  >
+                    <span className="h-full w-7 rounded-b-full bg-gradient-to-r from-violet-600 to-fuchsia-600" />
+                  </span>
                 </span>
-                <span className={`text-[10px] font-bold leading-none ${item.active ? 'text-violet-700' : 'text-slate-500'}`}>
-                  {item.label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+              )}
+
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                if (item.featured) {
+                  return (
+                    <button
+                      key={item.href}
+                      type="button"
+                      onClick={() => {
+                        setMobileOpen(false);
+                        navigate(item.href);
+                      }}
+                      className="flex flex-col items-center justify-center gap-0.5 pb-1.5 cursor-pointer group active:scale-90 transition-transform duration-150"
+                      aria-label="Place new Instagram order"
+                      aria-current={item.active ? 'page' : undefined}
+                    >
+                      <span
+                        className={`h-11 w-11 -mt-3 rounded-2xl ig-gradient-bg text-white flex items-center justify-center ring-[3px] ring-white transition-transform duration-200 ${
+                          item.active
+                            ? 'anim-tab-pop shadow-lg shadow-pink-500/35 scale-105'
+                            : 'shadow-md shadow-pink-500/20'
+                        }`}
+                      >
+                        <Icon className="h-5 w-5 stroke-[2.5]" aria-hidden="true" />
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold leading-none transition-colors duration-200 ${
+                          item.active ? 'text-violet-700' : 'text-slate-600'
+                        }`}
+                      >
+                        {item.label}
+                      </span>
+                    </button>
+                  );
+                }
+                return (
+                  <button
+                    key={item.href}
+                    type="button"
+                    onClick={() => {
+                      setMobileOpen(false);
+                      navigate(item.href);
+                    }}
+                    aria-current={item.active ? 'page' : undefined}
+                    className={`flex flex-col items-center justify-center gap-1 h-full pt-2 pb-1.5 cursor-pointer active:scale-90 transition-transform duration-150 ${
+                      item.active ? 'text-violet-700' : 'text-slate-500'
+                    }`}
+                  >
+                    <span
+                      className={`flex items-center justify-center h-7 w-11 rounded-full transition-colors duration-200 ${
+                        item.active ? 'bg-violet-100/90' : 'bg-transparent'
+                      }`}
+                    >
+                      <Icon
+                        key={`${item.href}-${item.active ? 'on' : 'off'}`}
+                        className={`h-[18px] w-[18px] ${
+                          item.active ? 'anim-tab-pop stroke-[2.4]' : 'stroke-[1.9]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold leading-none transition-colors duration-200 ${
+                        item.active ? 'text-violet-700' : 'text-slate-500'
+                      }`}
+                    >
+                      {item.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        );
+      })()}
 
       {/* Toast Stack */}
       <div className="fixed bottom-24 lg:bottom-5 right-4 sm:right-5 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] sm:w-full pointer-events-none">

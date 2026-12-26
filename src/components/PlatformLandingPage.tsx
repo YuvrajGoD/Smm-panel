@@ -2,7 +2,7 @@ import React from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Lock } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
 import type { PlatformPageConfig } from '../types/smm';
-import { formatCurrency } from '../utils/panelLogic';
+import { calculateMinimumOrderCost, formatCurrency } from '../utils/panelLogic';
 
 const PLATFORM_SWITCH_LINKS = [
   { label: 'Instagram', href: '/instagram-smm-panel' },
@@ -134,7 +134,7 @@ export const PlatformLandingPage: React.FC<{ config: PlatformPageConfig }> = ({ 
             <p className="text-xs text-slate-500 mt-0.5">
               {user
                 ? 'Select any service below to order directly from your dashboard.'
-                : 'Sign in to view service rates and place orders.'}
+                : 'See live prices per 1,000 and the minimum amount required before signing in to order.'}
             </p>
           </div>
           <button
@@ -142,7 +142,7 @@ export const PlatformLandingPage: React.FC<{ config: PlatformPageConfig }> = ({ 
             onClick={() => navigate('/services')}
             className="text-xs font-bold text-violet-700 hover:underline cursor-pointer"
           >
-            View All Platforms
+            View All Services
           </button>
         </div>
         <div className="overflow-x-auto">
@@ -151,24 +151,28 @@ export const PlatformLandingPage: React.FC<{ config: PlatformPageConfig }> = ({ 
               <tr className="bg-slate-50 text-xs font-bold text-slate-500 border-b border-slate-200">
                 <th className="py-3 px-5">ID</th>
                 <th className="py-3 px-5">Service</th>
-                {user && <th className="py-3 px-5 text-right">Rate / 1K</th>}
+                <th className="py-3 px-5 text-right">Price / 1,000</th>
                 <th className="py-3 px-5 text-right">Min / Max</th>
+                <th className="py-3 px-5 text-right">Min Amount</th>
                 <th className="py-3 px-5">Warranty</th>
                 <th className="py-3 px-5 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {matchingServices.map((svc) => (
+              {matchingServices.map((svc) => {
+                const minCost = calculateMinimumOrderCost(svc.ratePer1kInr, svc.min);
+                return (
                 <tr key={svc.id} className="hover:bg-slate-50/70">
                   <td className="py-3.5 px-5 font-mono text-xs font-bold text-violet-700 tabular-nums">#{svc.id}</td>
                   <td className="py-3.5 px-5 font-semibold text-slate-900">{svc.name}</td>
-                  {user && (
-                    <td className="py-3.5 px-5 text-right font-mono font-bold text-violet-700 tabular-nums whitespace-nowrap">
-                      {formatCurrency(svc.ratePer1kInr, currency)}
-                    </td>
-                  )}
+                  <td className="py-3.5 px-5 text-right font-mono font-bold text-violet-700 tabular-nums whitespace-nowrap">
+                    {formatCurrency(svc.ratePer1kInr, currency)}
+                  </td>
                   <td className="py-3.5 px-5 text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
                     {svc.min.toLocaleString()} / {svc.max.toLocaleString()}
+                  </td>
+                  <td className="py-3.5 px-5 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                    {formatCurrency(minCost, currency)}
                   </td>
                   <td className="py-3.5 px-5 text-xs font-semibold text-emerald-700 whitespace-nowrap">
                     {svc.refillLabel}
@@ -184,11 +188,12 @@ export const PlatformLandingPage: React.FC<{ config: PlatformPageConfig }> = ({ 
                       }`}
                     >
                       {!user && <Lock className="h-3 w-3" />}
-                      <span>{user ? 'Order' : 'Login to View'}</span>
+                      <span>{user ? 'Order' : 'Sign In'}</span>
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
           {matchingServices.length === 0 && (

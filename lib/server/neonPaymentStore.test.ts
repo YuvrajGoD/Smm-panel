@@ -202,6 +202,17 @@ export function createMockPgPool(
       return { rows: [], rowCount: 0 };
     }
 
+    if (sql.includes('FROM payment_sessions') && sql.includes("WHERE uid = $1 AND status <> 'paid'")) {
+      const uid = String(values[0]);
+      const limit = Number(values[1] ?? 5);
+      const rows = Array.from(db.paymentSessions.values())
+        .filter((r) => r.uid === uid && r.status !== 'paid')
+        .sort((a, b) => new Date(b.created_at as Date).getTime() - new Date(a.created_at as Date).getTime())
+        .slice(0, limit)
+        .map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+
     if (sql.startsWith('UPDATE payment_sessions') && sql.includes("SET status = 'expired'")) {
       const row = db.paymentSessions.get(String(values[0]));
       if (row && row.status === 'pending') {
@@ -1215,6 +1226,11 @@ export function createMockPgPool(
       return { rows: [{ new_inquiries: cnt }], rowCount: 1 };
     }
 
+    if (sql.includes('AS unpaid_qr_sessions FROM payment_sessions')) {
+      const cnt = Array.from(db.paymentSessions.values()).filter((s) => s.status !== 'paid').length;
+      return { rows: [{ unpaid_qr_sessions: cnt }], rowCount: 1 };
+    }
+
     if (sql.includes('FROM wallet_accounts wa')) {
       const rows = Array.from(db.walletAccounts.values()).map((wa) => {
         const sess = Array.from(db.paymentSessions.values()).find((s) => s.uid === wa.uid);
@@ -1846,4 +1862,52 @@ test('Production fails closed (503) when DATABASE_URL is missing, and wallet/ses
     if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = prevDbUrl;
   }
+});
+
+test('NeonPaymentStore credits ₹5 base amount when payableAmountPaise was 502 and exposes unpaidQrSessions in admin overview', async () => {
+  const { pool } = createMockPgPool();
+  const store = new NeonPaymentStore(pool);
+
+  await store.saveSession(
+    makeSession({
+      sessionId: 'QR5RSBASE01',
+      uid: 'user_5rs',
+      email: 'five@example.com',
+      externalOrderId: 'FG_5RS_BASE',
+      amountInr: 5,
+      amountPaise: 500,
+      payableAmountInr: 5.02,
+      payableAmountPaise: 502,
+      bonusRate: 0,
+      bonusInr: 0,
+      bonusPaise: 0,
+      totalCreditInr: 5,
+      totalCreditPaise: 500,
+      status: 'pending',
+    })
+  );
+
+  const beforeOverview = await store.getAdminOverviewStats();
+  assert.equal(beforeOverview.unpaidQrSessions, 1);
+
+  const unpaid = await store.listRecentUnpaidSessionsForUid('user_5rs', 5);
+  assert.equal(unpaid.length, 1);
+  assert.equal(unpaid[0]?.sessionId, 'QR5RSBASE01');
+
+  const credit = await store.applyServerVerifiedCreditAtomic({
+    sessionId: 'QR5RSBASE01',
+    gatewayOrderId: 'FG_5RS_BASE',
+    transactionReference: 'FG_ORD_FG_5RS_BASE',
+    verifiedAmountPaise: 500,
+    currency: 'INR',
+    source: 'poll',
+  });
+  assert.equal(credit.outcome, 'credited');
+  assert.equal(credit.balancePaise, 500);
+  assert.equal(credit.ledgerEntry?.expectedAmountPaise, 500);
+  assert.equal(credit.ledgerEntry?.verifiedAmountPaise, 500);
+
+  const afterOverview = await store.getAdminOverviewStats();
+  assert.equal(afterOverview.unpaidQrSessions, 0);
+  assert.equal(afterOverview.totalDepositsInr, 5);
 });

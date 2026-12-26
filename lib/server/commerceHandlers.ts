@@ -99,7 +99,7 @@ function buildValidatedOrderItem(params: {
   }
 
   const quantity = Number(params.quantityRaw);
-  const effectiveMin = Math.max(10, Math.ceil(Number(service.min) || 10));
+  const effectiveMin = Math.max(5, Math.ceil(Number(service.min) || 5));
   if (!Number.isFinite(quantity) || !Number.isInteger(quantity) || quantity <= 0) {
     return {
       ok: false,

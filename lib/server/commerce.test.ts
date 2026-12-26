@@ -194,9 +194,9 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
   );
   assert.equal(createRes.statusCode, 200);
   const createdOrder = createRes.jsonBody.order as { id: number; chargeInr: number };
-  assert.equal(createdOrder.chargeInr, 15);
-  assert.equal(createRes.jsonBody.balancePaise, 248500);
-  assert.equal(createRes.jsonBody.spentInr, 15);
+  assert.equal(createdOrder.chargeInr, 40);
+  assert.equal(createRes.jsonBody.balancePaise, 246000);
+  assert.equal(createRes.jsonBody.spentInr, 40);
   assert.equal(createRes.jsonBody.totalOrders, 1);
 
   // Simulate page reload / serverless cold start with a fresh NeonPaymentStore pointing at same DB
@@ -218,8 +218,8 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
   );
   assert.equal(c1.statusCode, 400);
   const finalWallet = await freshStore.getWalletSummary('user_alice');
-  assert.equal(finalWallet.balancePaise, 248500);
-  assert.equal(finalWallet.spentPaise, 1500);
+  assert.equal(finalWallet.balancePaise, 246000);
+  assert.equal(finalWallet.spentPaise, 4000);
   assert.equal(finalWallet.totalDepositedPaise, 250000);
   assert.ok(finalWallet.transactions.length >= 1);
 
@@ -237,7 +237,7 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
   assert.equal('profitInr' in detOrder, false);
   assert.ok((detailsRes.jsonBody.history as unknown[]).length >= 1);
 
-  // Over-budget mass order -> 402 without modifying wallet (1,000,000 x ₹15/1k = ₹15,000 > ₹2,485)
+  // Over-budget mass order -> 402 without modifying wallet (1,000,000 x ₹40/1k = ₹40,000 > ₹2,460)
   const brokeRes = makeRes();
   await handleOrders(
     makeReq({
@@ -251,7 +251,7 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
     { store: freshStore, verifyUser: aliceVerify }
   );
   assert.equal(brokeRes.statusCode, 402);
-  assert.equal((await freshStore.getWalletSummary('user_alice')).balancePaise, 248500);
+  assert.equal((await freshStore.getWalletSummary('user_alice')).balancePaise, 246000);
 });
 
 test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlencoded workflow succeed end-to-end', async () => {
@@ -306,7 +306,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
   assert.equal(balRes.jsonBody.balance, '2500.00');
   assert.equal(balRes.jsonBody.currency, 'INR');
 
-  // API v2 add order (#2068 x 1000 = ₹15.00)
+  // API v2 add order (#2068 x 1000 = ₹40.00)
   const addRes = makeRes();
   await handleApiV2(
     makeReq({
@@ -331,7 +331,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
     { store }
   );
   assert.equal(stRes.statusCode, 200);
-  assert.equal(stRes.jsonBody.charge, '15.00');
+  assert.equal(stRes.jsonBody.charge, '40.00');
   assert.equal(stRes.jsonBody.status, 'Pending');
 
   // Tickets create + reply
@@ -365,7 +365,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
   assert.equal(tReply.statusCode, 200);
   assert.equal((tReply.jsonBody.ticket as { messages: unknown[] }).messages.length, 2);
 
-  // Child panel ₹2,100 debit -> 200 (balance left: 2500 - 12.00 = 2488.00 -> 2488.00 - 2100 = 388.00)
+  // Child panel ₹2,100 debit -> 200 (balance left: 2500 - 40.00 - 2100 = 360.00)
   const cpRes = makeRes();
   await handleChildPanels(
     makeReq({
@@ -376,7 +376,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
     { store, verifyUser: aliceVerify }
   );
   assert.equal(cpRes.statusCode, 200);
-  assert.equal(cpRes.jsonBody.balanceInr, 385);
+  assert.equal(cpRes.jsonBody.balanceInr, 360);
 
   // Duplicate domain by another funded user -> 409 domain_taken
   await store.saveSession(makeSession({ sessionId: 'QRCOM0002', uid: 'user_bob', externalOrderId: 'FG_COM_2' }));
@@ -451,7 +451,7 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
       assert.equal('providerCurrency' in s, false);
     }
 
-    // 2) Fund Alice ₹2,000 (+₹60 bonus = ₹2,060 balance) and place 1 order (₹15)
+    // 2) Fund Alice ₹2,000 (+₹60 bonus = ₹2,060 balance) and place 1 order (₹40)
     await store.saveSession(makeSession({ sessionId: 'QRFIN0001', externalOrderId: 'FG_FIN_1', amountInr: 2000, amountPaise: 200000, bonusRate: 3, bonusInr: 60, bonusPaise: 6000, totalCreditInr: 2060, totalCreditPaise: 206000, payableAmountInr: 2000, payableAmountPaise: 200000 }));
     await store.applyServerVerifiedCreditAtomic({
       sessionId: 'QRFIN0001',

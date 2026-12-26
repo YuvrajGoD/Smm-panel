@@ -218,6 +218,7 @@ export interface AdminPaymentSessionRow {
   email: string;
   mode: string;
   externalOrderId?: string | null;
+  payableAmountInr?: number;
   amountInr: number;
   bonusInr: number;
   totalCreditInr: number;

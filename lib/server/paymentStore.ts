@@ -169,6 +169,8 @@ export interface AdminOverviewStats {
   netProfitInr: number;
   openTickets: number;
   newInquiries: number;
+  unpaidQrSessions: number;
+  schemaWarning?: string;
 }
 
 export interface CatalogUpsertInput {
@@ -207,6 +209,7 @@ export interface PaymentStore {
   saveSession(record: QrSessionRecord): Promise<void>;
   getSession(sessionId: string): Promise<QrSessionRecord | null>;
   findSessionByExternalOrderId(externalOrderId: string): Promise<QrSessionRecord | null>;
+  listRecentUnpaidSessionsForUid(uid: string, limit?: number): Promise<QrSessionRecord[]>;
   markSessionExpired(sessionId: string): Promise<void>;
   applyServerVerifiedCreditAtomic(input: AtomicCreditInput): Promise<AtomicCreditResult>;
   getWalletSummary(uid: string): Promise<WalletSummary>;
@@ -519,6 +522,15 @@ export class EphemeralSerializedStore implements PaymentStore {
     return hit ? { ...hit } : null;
   }
 
+  async listRecentUnpaidSessionsForUid(uid: string, limit = 5): Promise<QrSessionRecord[]> {
+    const safeLimit = Math.max(1, Math.min(20, Math.floor(limit)));
+    return Array.from(this.sessions.values())
+      .filter((s) => s.uid === uid && s.status !== 'paid')
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, safeLimit)
+      .map((s) => ({ ...s }));
+  }
+
   async markSessionExpired(sessionId: string): Promise<void> {
     await this.withLock('global_credit_mutex', async () => {
       const existing = this.sessions.get(sessionId);
@@ -540,7 +552,10 @@ export class EphemeralSerializedStore implements PaymentStore {
       if (session.externalOrderId && session.externalOrderId !== input.gatewayOrderId) {
         return { outcome: 'mismatch', reason: 'order_id_mismatch' };
       }
-      if (session.payableAmountPaise !== input.verifiedAmountPaise) {
+      const matchesAmount =
+        input.verifiedAmountPaise === session.payableAmountPaise ||
+        input.verifiedAmountPaise === session.amountPaise;
+      if (!matchesAmount) {
         return { outcome: 'mismatch', reason: 'amount_mismatch' };
       }
       const cleanRef = input.transactionReference.trim();
@@ -570,7 +585,7 @@ export class EphemeralSerializedStore implements PaymentStore {
         sessionId: session.sessionId,
         gatewayOrderId: input.gatewayOrderId,
         transactionReference: cleanRef,
-        expectedAmountPaise: session.payableAmountPaise,
+        expectedAmountPaise: input.verifiedAmountPaise,
         verifiedAmountPaise: input.verifiedAmountPaise,
         currency: 'INR',
         bonusPaise: session.bonusPaise,
@@ -1248,6 +1263,7 @@ export class EphemeralSerializedStore implements PaymentStore {
       .flat()
       .filter((t) => t.status === 'Open' || t.status === 'Under Review').length;
     const newInquiries = this.inquiries.filter((i) => i.status === 'New').length;
+    const unpaidQrSessions = Array.from(this.sessions.values()).filter((s) => s.status !== 'paid').length;
     const uids = new Set([...this.balanceByUid.keys(), ...this.ordersByUid.keys()]);
     return {
       totalUsers: uids.size,
@@ -1270,6 +1286,7 @@ export class EphemeralSerializedStore implements PaymentStore {
       netProfitInr: netProfitPaise / 100,
       openTickets,
       newInquiries,
+      unpaidQrSessions,
     };
   }
 
@@ -1337,6 +1354,7 @@ export class EphemeralSerializedStore implements PaymentStore {
       ...this.balanceByUid.keys(),
       ...this.ordersByUid.keys(),
       ...this.ledgerByUid.keys(),
+      ...Array.from(this.sessions.values()).map((s) => s.uid),
     ]);
     const now = new Date().toISOString();
     return Array.from(uids)
@@ -1480,6 +1498,7 @@ export class EphemeralSerializedStore implements PaymentStore {
         email: s.email,
         mode: s.mode,
         externalOrderId: s.externalOrderId ?? null,
+        payableAmountInr: s.payableAmountInr,
         amountInr: s.amountInr,
         bonusInr: s.bonusInr,
         totalCreditInr: s.totalCreditInr,

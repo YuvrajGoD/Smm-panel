@@ -16,11 +16,12 @@
 @layer base {
   html {
     font-family: var(--font-sans);
-    scroll-behavior: smooth;
+    scroll-behavior: auto;
     background-color: #ffffff;
     color: #0f172a;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-text-size-adjust: 100%;
   }
 
   body {
@@ -28,6 +29,12 @@
     background-color: #f4f5fa;
     color: #0f172a;
     overflow-x: hidden;
+    overscroll-behavior-y: none;
+  }
+
+  button, a, [role="button"] {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
   }
 
   h1, h2, h3 {
@@ -49,31 +56,55 @@
 .bg-luv-grid {
   background-color: #f3f4fa;
   background-image:
-    radial-gradient(at 8% 0%, rgba(124, 58, 237, 0.11) 0px, transparent 48%),
-    radial-gradient(at 92% 4%, rgba(214, 41, 118, 0.09) 0px, transparent 46%),
-    radial-gradient(at 50% 100%, rgba(79, 70, 229, 0.07) 0px, transparent 52%),
-    linear-gradient(to right, rgba(15, 23, 42, 0.032) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(15, 23, 42, 0.032) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 100% 100%, 40px 40px, 40px 40px;
+    radial-gradient(at 8% 0%, rgba(124, 58, 237, 0.09) 0px, transparent 48%),
+    radial-gradient(at 92% 4%, rgba(214, 41, 118, 0.07) 0px, transparent 46%),
+    radial-gradient(at 50% 100%, rgba(79, 70, 229, 0.05) 0px, transparent 52%);
+}
+
+@media (min-width: 1024px) {
+  .bg-luv-grid {
+    background-image:
+      radial-gradient(at 8% 0%, rgba(124, 58, 237, 0.11) 0px, transparent 48%),
+      radial-gradient(at 92% 4%, rgba(214, 41, 118, 0.09) 0px, transparent 46%),
+      radial-gradient(at 50% 100%, rgba(79, 70, 229, 0.07) 0px, transparent 52%),
+      linear-gradient(to right, rgba(15, 23, 42, 0.032) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(15, 23, 42, 0.032) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 100% 100%, 40px 40px, 40px 40px;
+  }
+}
+
+@keyframes psm-aurora-drift {
+  0%, 100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
 }
 
 .surface-dark-hero {
   background-color: #0f0e1c;
   background-image:
-    radial-gradient(at 0% 0%, rgba(124, 58, 237, 0.42) 0px, transparent 55%),
-    radial-gradient(at 96% 10%, rgba(214, 41, 118, 0.28) 0px, transparent 48%),
-    radial-gradient(at 55% 100%, rgba(79, 70, 229, 0.24) 0px, transparent 60%);
+    radial-gradient(at 0% 0%, rgba(124, 58, 237, 0.44) 0px, transparent 55%),
+    radial-gradient(at 96% 10%, rgba(214, 41, 118, 0.30) 0px, transparent 48%),
+    radial-gradient(at 55% 100%, rgba(79, 70, 229, 0.26) 0px, transparent 60%);
+}
+
+@media (min-width: 1024px) {
+  .surface-dark-hero {
+    background-size: 150% 150%;
+    animation: psm-aurora-drift 16s ease-in-out infinite;
+  }
 }
 
 .surface-elevated {
-  background-color: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -14px rgba(15, 23, 42, 0.12);
+  background-color: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px -12px rgba(15, 23, 42, 0.1);
 }
 
 .surface-glass-dark {
-  background-color: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(8px);
+  background-color: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .tabular-nums {
@@ -114,36 +145,71 @@
   scrollbar-width: none;
 }
 
+/* Compositor-only view & tab transitions */
 @keyframes psm-page-enter {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translate3d(0, 12px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes psm-view-forward {
+  from {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes psm-view-back {
+  from {
+    opacity: 0;
+    transform: translate3d(-20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes psm-tab-pop {
+  0% {
+    transform: scale(0.84);
+  }
+  55% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
   }
 }
 
 @keyframes psm-panel-enter {
   from {
     opacity: 0;
-    transform: translateY(5px);
+    transform: translate3d(0, 10px, 0) scale(0.99);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
 @keyframes psm-rise-in {
   from {
     opacity: 0;
-    transform: translateY(14px);
+    transform: translate3d(0, 14px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -159,29 +225,29 @@
 @keyframes psm-modal-enter {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.97);
+    transform: translate3d(0, 10px, 0) scale(0.96);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
 @keyframes psm-toast-enter {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.98);
+    transform: translate3d(0, 12px, 0) scale(0.96);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
 @keyframes psm-number-pop {
   0% {
     opacity: 0.65;
-    transform: scale(0.94);
+    transform: scale(0.92);
   }
   100% {
     opacity: 1;
@@ -200,89 +266,125 @@
 
 @keyframes psm-float-subtle {
   0%, 100% {
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
   50% {
-    transform: translateY(-5px);
+    transform: translate3d(0, -8px, 0);
   }
 }
 
 @keyframes psm-key-reveal {
   from {
     opacity: 0;
-    transform: translateY(2px);
+    transform: translate3d(0, 4px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
 .anim-page-enter {
-  animation: psm-page-enter 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: psm-page-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-view-forward {
+  animation: psm-view-forward 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.anim-view-back {
+  animation: psm-view-back 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.anim-tab-pop {
+  animation: psm-tab-pop 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .anim-panel-enter {
-  animation: psm-panel-enter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: psm-panel-enter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .anim-rise-in {
-  animation: psm-rise-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: psm-rise-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .anim-stagger-1 { animation-delay: 40ms; }
-.anim-stagger-2 { animation-delay: 90ms; }
-.anim-stagger-3 { animation-delay: 140ms; }
-.anim-stagger-4 { animation-delay: 190ms; }
-.anim-stagger-5 { animation-delay: 240ms; }
-.anim-stagger-6 { animation-delay: 290ms; }
+.anim-stagger-2 { animation-delay: 80ms; }
+.anim-stagger-3 { animation-delay: 120ms; }
+.anim-stagger-4 { animation-delay: 160ms; }
+.anim-stagger-5 { animation-delay: 200ms; }
+.anim-stagger-6 { animation-delay: 240ms; }
+
+.reveal-on-scroll {
+  opacity: 0;
+  transform: translate3d(0, 16px, 0);
+  transition:
+    opacity 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.reveal-on-scroll.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
 
 .anim-backdrop-enter {
-  animation: psm-backdrop-enter 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: psm-backdrop-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .anim-modal-enter {
-  animation: psm-modal-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: psm-modal-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .anim-toast-enter {
-  animation: psm-toast-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: psm-toast-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .anim-number-pop {
   display: inline-flex;
   align-items: baseline;
-  animation: psm-number-pop 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: psm-number-pop 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .anim-progress-bar {
   transform-origin: left center;
-  animation: psm-progress-grow 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: psm-progress-grow 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .anim-float-subtle {
-  animation: psm-float-subtle 5.5s ease-in-out infinite;
+  transform: translate3d(0, 0, 0);
+}
+
+@media (min-width: 1024px) and (hover: hover) {
+  .anim-float-subtle {
+    animation: psm-float-subtle 4.2s ease-in-out infinite;
+    will-change: transform;
+  }
 }
 
 .anim-key-reveal {
-  animation: psm-key-reveal 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: psm-key-reveal 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .anim-press {
-  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), background-color 160ms ease, border-color 160ms ease, color 160ms ease, box-shadow 180ms ease, opacity 160ms ease;
+  transition: transform 130ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease;
 }
 
 .anim-press:active:not(:disabled) {
-  transform: scale(0.975);
+  transform: scale(0.95);
 }
 
 .anim-card-lift {
-  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 220ms ease, border-color 220ms ease;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;
 }
 
-.anim-card-lift:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 12px 28px -12px rgba(109, 40, 217, 0.16), 0 4px 10px -4px rgba(15, 23, 42, 0.06);
+@media (hover: hover) {
+  .anim-card-lift:hover {
+    transform: translate3d(0, -4px, 0);
+    box-shadow: 0 14px 28px -14px rgba(109, 40, 217, 0.22), 0 4px 12px -6px rgba(15, 23, 42, 0.08);
+  }
 }
 
 @keyframes psm-shimmer {
@@ -308,29 +410,29 @@
 @keyframes psm-sheet-up {
   from {
     opacity: 0;
-    transform: translateY(28px) scale(0.98);
+    transform: translate3d(0, 32px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes psm-shake {
-  0%, 100% { transform: translateX(0); }
-  20% { transform: translateX(-4px); }
-  40% { transform: translateX(4px); }
-  60% { transform: translateX(-3px); }
-  80% { transform: translateX(3px); }
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-4px, 0, 0); }
+  40% { transform: translate3d(4px, 0, 0); }
+  60% { transform: translate3d(-3px, 0, 0); }
+  80% { transform: translate3d(3px, 0, 0); }
 }
 
 @keyframes psm-money-glow {
   0% {
-    filter: brightness(1.18);
-    transform: scale(1.04);
+    opacity: 0.72;
+    transform: scale(1.05);
   }
   100% {
-    filter: brightness(1);
+    opacity: 1;
     transform: scale(1);
   }
 }
@@ -340,15 +442,17 @@
   overflow: hidden;
 }
 
-.anim-btn-shimmer::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  width: 42%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
-  transform: translateX(-140%) skewX(-18deg);
-  animation: psm-shimmer 3.8s ease-in-out infinite;
-  pointer-events: none;
+@media (min-width: 1024px) and (hover: hover) {
+  .anim-btn-shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 42%;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+    transform: translateX(-140%) skewX(-18deg);
+    animation: psm-shimmer 4.2s ease-in-out infinite;
+    pointer-events: none;
+  }
 }
 
 .anim-pulse-dot {
@@ -365,7 +469,13 @@
   inset: 0;
   border-radius: 9999px;
   background-color: #10b981;
-  animation: psm-pulse-dot 1.8s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+  opacity: 0.35;
+}
+
+@media (min-width: 1024px) {
+  .anim-pulse-dot::before {
+    animation: psm-pulse-dot 1.8s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+  }
 }
 
 .anim-pulse-dot::after {
@@ -378,15 +488,16 @@
 }
 
 .anim-sheet-up {
-  animation: psm-sheet-up 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: psm-sheet-up 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
 }
 
 .anim-shake {
-  animation: psm-shake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+  animation: psm-shake 300ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }
 
 .anim-money-glow {
   display: inline-flex;
   align-items: baseline;
-  animation: psm-money-glow 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: psm-money-glow 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
