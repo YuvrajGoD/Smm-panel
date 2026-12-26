@@ -2,29 +2,34 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import type { CurrencyCode } from '../types/smm';
 import { formatCurrencyParts } from '../utils/panelLogic';
 
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true;
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+function shouldSkipCounterAnimation(): boolean {
+  if (typeof window === 'undefined') return true;
+  if (window.innerWidth < 1024) return true;
+  return (
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
 }
 
 function useAnimatedValue(
   target: number,
   options: { durationMs?: number; startFromZero?: boolean; enabled?: boolean } = {}
 ): { value: number; pulsing: boolean } {
-  const { durationMs = 680, startFromZero = false, enabled = true } = options;
+  const { durationMs = 420, startFromZero = false, enabled = true } = options;
   const safeTarget = Number.isFinite(target) ? target : 0;
+  const skip = !enabled || shouldSkipCounterAnimation();
   const [display, setDisplay] = useState<number>(() =>
-    enabled && startFromZero && !prefersReducedMotion() && safeTarget !== 0 ? 0 : safeTarget
+    !skip && startFromZero && safeTarget !== 0 ? 0 : safeTarget
   );
   const [pulsing, setPulsing] = useState(false);
   const fromRef = useRef<number>(
-    enabled && startFromZero && !prefersReducedMotion() && safeTarget !== 0 ? 0 : safeTarget
+    !skip && startFromZero && safeTarget !== 0 ? 0 : safeTarget
   );
   const rafRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!enabled || prefersReducedMotion() || typeof window === 'undefined') {
+    if (!enabled || shouldSkipCounterAnimation() || typeof window === 'undefined') {
       fromRef.current = safeTarget;
       setDisplay(safeTarget);
       return;
@@ -38,13 +43,12 @@ function useAnimatedValue(
 
     setPulsing(true);
     if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
-    pulseTimerRef.current = window.setTimeout(() => setPulsing(false), 380);
+    pulseTimerRef.current = window.setTimeout(() => setPulsing(false), 260);
 
     const startedAt = window.performance.now();
     const tick = (now: number) => {
       const elapsed = now - startedAt;
       const progress = Math.min(1, Math.max(0, elapsed / durationMs));
-      // Smooth cubic ease-out rolling counter
       const eased = 1 - Math.pow(1 - progress, 3);
       const nextVal = startVal + (safeTarget - startVal) * eased;
       fromRef.current = nextVal;
@@ -66,7 +70,7 @@ function useAnimatedValue(
     };
   }, [safeTarget, durationMs, enabled]);
 
-  return { value: display, pulsing };
+  return { value: skip ? safeTarget : display, pulsing: skip ? false : pulsing };
 }
 
 interface InstagramLogoProps {

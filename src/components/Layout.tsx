@@ -51,13 +51,13 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
       </div>
 
       {/* Single-Row Clean Sticky Header */}
-      <header className="sticky top-0 z-40 bg-white/96 lg:bg-white/85 lg:backdrop-blur-md border-b border-slate-200/80 shadow-[0_1px_10px_-6px_rgba(15,23,42,0.08)]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 lg:h-16 flex items-center justify-between gap-4 sm:gap-6">
+      <header className="sticky top-0 z-40 bg-white lg:bg-white/85 lg:backdrop-blur-md border-b border-slate-200/80 shadow-[0_1px_6px_-4px_rgba(15,23,42,0.08)]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 lg:h-16 flex items-center justify-between gap-3 sm:gap-6">
           {/* Brand Wordmark */}
           <a
             href="/"
             onClick={(e) => handleLink(e, '/')}
-            className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-600 rounded-lg"
+            className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-600 rounded-lg min-h-[44px] inline-flex items-center"
             aria-label="PulseSMM Home"
           >
             <BrandLogo />
@@ -120,7 +120,7 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                     )}
                     <span>Dashboard</span>
                     <span className="text-xs bg-white/20 px-2 py-0.5 rounded-md">
-                      <MoneyAmount amountInr={user.balanceInr} currency={currency} className="font-bold text-white" />
+                      <MoneyAmount amountInr={user.balanceInr} currency={currency} countUp={false} className="font-bold text-white" />
                     </span>
                   </button>
                 </div>
@@ -144,20 +144,20 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
               )}
           </div>
 
-          {/* Mobile Right Controls (Balance Pill + Menu) */}
+          {/* Mobile Right Controls (Balance + Menu) */}
           <div className="lg:hidden flex items-center gap-2 shrink-0">
             {user && (
               <button
                 type="button"
                 onClick={() => navigate('/dashboard?tab=funds')}
-                className="anim-press inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-violet-600 text-white text-xs font-bold shadow-xs cursor-pointer"
+                className="anim-press inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl bg-violet-600 text-white text-xs font-bold shadow-xs cursor-pointer"
                 aria-label="Add funds to wallet"
               >
                 <Wallet className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <MoneyAmount
                   amountInr={user.balanceInr}
                   currency={currency}
-                  startFromZero
+                  countUp={false}
                   className="text-xs font-extrabold text-white"
                 />
               </button>
@@ -165,7 +165,7 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
             <button
               type="button"
               onClick={() => setMobileOpen((v) => !v)}
-              className="inline-flex items-center justify-center h-10 w-10 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex items-center justify-center h-11 w-11 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
               aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
               aria-expanded={mobileOpen}
             >
@@ -176,26 +176,34 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
 
         {/* Mobile Drawer */}
         {mobileOpen && (
-          <div className="anim-panel-enter lg:hidden border-t border-slate-200 bg-white px-4 py-4 space-y-2">
+          <div className="anim-panel-enter lg:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-1.5 max-h-[75vh] overflow-y-auto">
             {[
               ...PRIMARY_NAV,
+              ...(user ? [{ label: 'Support Tickets', href: '/dashboard?tab=tickets' }] : []),
               { label: 'How It Works', href: '/how-it-works' },
               { label: 'FAQ', href: '/indian-smm-panel-faq' },
               { label: 'Terms & SLA', href: '/terms' },
-            ].map((item) => (
-              <a
-                key={item.href}
-                href={item.href}
-                onClick={(e) => handleLink(e, item.href)}
-                className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-sm font-semibold text-slate-700 hover:bg-violet-50 hover:text-violet-700 text-center"
-              >
-                {'icon' in item && item.icon === 'instagram' && (
-                  <InstagramLogo size={16} title="" />
-                )}
-                <span>{item.label}</span>
-              </a>
-            ))}
-            <div className="pt-3 border-t border-slate-100 flex items-center gap-3">
+            ].map((item) => {
+              const active = pathname === item.href;
+              return (
+                <a
+                  key={item.href}
+                  href={item.href}
+                  onClick={(e) => handleLink(e, item.href)}
+                  className={`flex items-center justify-between gap-2 min-h-[44px] px-3.5 rounded-xl text-sm font-semibold ${
+                    active ? 'bg-violet-50 text-violet-700' : 'text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    {'icon' in item && item.icon === 'instagram' && (
+                      <InstagramLogo size={18} title="" />
+                    )}
+                    <span>{item.label}</span>
+                  </span>
+                </a>
+              );
+            })}
+            <div className="pt-2.5 mt-1 border-t border-slate-100 flex items-center gap-2.5">
               {user ? (
                 <div className="w-full flex flex-col gap-2">
                   {isAdmin && (
@@ -205,7 +213,7 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                         setMobileOpen(false);
                         navigate('/admin');
                       }}
-                      className="w-full py-2.5 rounded-lg border border-slate-200 bg-slate-900 text-white text-sm font-semibold cursor-pointer"
+                      className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-900 text-white text-sm font-semibold cursor-pointer"
                     >
                       Open Admin Console
                     </button>
@@ -216,7 +224,7 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                       setMobileOpen(false);
                       navigate('/dashboard');
                     }}
-                    className="w-full py-2.5 rounded-lg bg-violet-600 text-white text-sm font-semibold cursor-pointer"
+                    className="w-full min-h-[44px] rounded-xl bg-violet-600 text-white text-sm font-semibold cursor-pointer"
                   >
                     Open Dashboard ({formatCurrency(user.balanceInr, currency)})
                   </button>
@@ -226,7 +234,7 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                   <a
                     href="/signup"
                     onClick={(e) => handleLink(e, '/signup')}
-                    className="flex-1 text-center py-2.5 rounded-lg border border-slate-200 text-sm font-semibold text-slate-700"
+                    className="flex-1 min-h-[44px] inline-flex items-center justify-center rounded-xl border border-slate-200 text-sm font-semibold text-slate-700"
                   >
                     Register
                   </a>
@@ -236,7 +244,7 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                       setMobileOpen(false);
                       setLoginModalOpen(true);
                     }}
-                    className="flex-1 py-2.5 rounded-lg bg-violet-600 text-white text-sm font-semibold cursor-pointer"
+                    className="flex-1 min-h-[44px] rounded-xl bg-violet-600 text-white text-sm font-semibold cursor-pointer"
                   >
                     Login
                   </button>
@@ -380,19 +388,18 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
         return (
           <nav
             aria-label="Mobile quick navigation"
-            className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200/90 shadow-[0_-6px_20px_-14px_rgba(15,23,42,0.16)] pb-[env(safe-area-inset-bottom)]"
+            className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 shadow-[0_-4px_14px_-10px_rgba(15,23,42,0.14)] pb-[env(safe-area-inset-bottom)]"
           >
-            <div className="relative grid grid-cols-5 items-end max-w-md mx-auto h-[64px] px-1">
-              {/* Gliding active tab indicator bar */}
+            <div className="relative grid grid-cols-5 items-end max-w-md mx-auto h-[60px] px-1">
               {activeIdx >= 0 && (
                 <span
                   aria-hidden="true"
-                  className={`pointer-events-none absolute top-0 left-1 right-1 h-[3px] transition-opacity duration-200 ${
+                  className={`pointer-events-none absolute top-0 left-1 right-1 h-[3px] transition-opacity duration-150 ${
                     activeIdx === 2 ? 'opacity-0' : 'opacity-100'
                   }`}
                 >
                   <span
-                    className="flex justify-center w-1/5 h-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
+                    className="flex justify-center w-1/5 h-full transition-transform duration-150 ease-out"
                     style={{ transform: `translate3d(${activeIdx * 100}%, 0, 0)` }}
                   >
                     <span className="h-full w-7 rounded-b-full bg-gradient-to-r from-violet-600 to-fuchsia-600" />
@@ -411,21 +418,19 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                         setMobileOpen(false);
                         navigate(item.href);
                       }}
-                      className="flex flex-col items-center justify-center gap-0.5 pb-1.5 cursor-pointer group active:scale-90 transition-transform duration-150"
+                      className="flex flex-col items-center justify-center gap-0.5 pb-1.5 cursor-pointer active:scale-95 transition-transform duration-100"
                       aria-label="Place new Instagram order"
                       aria-current={item.active ? 'page' : undefined}
                     >
                       <span
-                        className={`h-11 w-11 -mt-3 rounded-2xl ig-gradient-bg text-white flex items-center justify-center ring-[3px] ring-white transition-transform duration-200 ${
-                          item.active
-                            ? 'anim-tab-pop shadow-lg shadow-pink-500/35 scale-105'
-                            : 'shadow-md shadow-pink-500/20'
+                        className={`h-10 w-10 -mt-2.5 rounded-2xl ig-gradient-bg text-white flex items-center justify-center ring-[3px] ring-white ${
+                          item.active ? 'shadow-md shadow-pink-500/30' : 'shadow-sm shadow-pink-500/20'
                         }`}
                       >
                         <Icon className="h-5 w-5 stroke-[2.5]" aria-hidden="true" />
                       </span>
                       <span
-                        className={`text-[10px] font-bold leading-none transition-colors duration-200 ${
+                        className={`text-[10px] font-bold leading-none ${
                           item.active ? 'text-violet-700' : 'text-slate-600'
                         }`}
                       >
@@ -443,25 +448,24 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                       navigate(item.href);
                     }}
                     aria-current={item.active ? 'page' : undefined}
-                    className={`flex flex-col items-center justify-center gap-1 h-full pt-2 pb-1.5 cursor-pointer active:scale-90 transition-transform duration-150 ${
+                    className={`flex flex-col items-center justify-center gap-0.5 h-full pt-1.5 pb-1 cursor-pointer active:scale-95 transition-transform duration-100 ${
                       item.active ? 'text-violet-700' : 'text-slate-500'
                     }`}
                   >
                     <span
-                      className={`flex items-center justify-center h-7 w-11 rounded-full transition-colors duration-200 ${
-                        item.active ? 'bg-violet-100/90' : 'bg-transparent'
+                      className={`flex items-center justify-center h-7 w-11 rounded-full transition-colors duration-150 ${
+                        item.active ? 'bg-violet-100' : 'bg-transparent'
                       }`}
                     >
                       <Icon
-                        key={`${item.href}-${item.active ? 'on' : 'off'}`}
                         className={`h-[18px] w-[18px] ${
-                          item.active ? 'anim-tab-pop stroke-[2.4]' : 'stroke-[1.9]'
+                          item.active ? 'stroke-[2.4]' : 'stroke-[1.9]'
                         }`}
                         aria-hidden="true"
                       />
                     </span>
                     <span
-                      className={`text-[10px] font-bold leading-none transition-colors duration-200 ${
+                      className={`text-[10px] font-bold leading-none ${
                         item.active ? 'text-violet-700' : 'text-slate-500'
                       }`}
                     >

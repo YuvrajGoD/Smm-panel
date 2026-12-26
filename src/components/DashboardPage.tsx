@@ -762,7 +762,7 @@ export const DashboardPage: React.FC = () => {
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 pb-24 lg:py-8 space-y-4 lg:space-y-6">
       {/* Compact Mobile Wallet Header (replaces tall hero on phones so content sits immediately above the fold) */}
-      <div className="lg:hidden surface-dark-hero rounded-2xl p-4 text-white shadow-md space-y-3">
+      <div className="lg:hidden surface-dark-hero rounded-2xl p-4 text-white shadow-sm space-y-3">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             {safeHttpsUrl(user.photoURL) ? (
@@ -784,8 +784,7 @@ export const DashboardPage: React.FC = () => {
                   <MoneyAmount
                     amountInr={user.balanceInr}
                     currency={currency}
-                    startFromZero
-                    durationMs={620}
+                    countUp={false}
                     className="text-xl leading-none font-extrabold text-white"
                     symbolClassName="text-violet-200"
                   />
@@ -797,7 +796,7 @@ export const DashboardPage: React.FC = () => {
             <button
               type="button"
               onClick={() => selectTab('funds')}
-              className="anim-press inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white text-xs font-bold shadow-sm cursor-pointer whitespace-nowrap"
+              className="anim-press min-h-[44px] inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white text-xs font-bold shadow-sm cursor-pointer whitespace-nowrap"
             >
               <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
               <span>+ Funds</span>
@@ -805,7 +804,7 @@ export const DashboardPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setSignOutModalOpen(true)}
-              className="anim-press h-9 w-9 rounded-xl surface-glass-dark text-slate-200 hover:text-red-300 inline-flex items-center justify-center cursor-pointer"
+              className="anim-press h-11 w-11 rounded-xl surface-glass-dark text-slate-200 hover:text-red-300 inline-flex items-center justify-center cursor-pointer"
               aria-label="Sign out"
               title="Sign out"
             >
@@ -822,7 +821,7 @@ export const DashboardPage: React.FC = () => {
               value={currency}
               onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
               aria-label="Mobile dashboard display currency"
-              className="text-[11px] font-bold text-white bg-transparent focus:outline-none cursor-pointer [&>option]:text-slate-900"
+              className="min-h-[32px] text-xs font-bold text-white bg-transparent focus:outline-none cursor-pointer [&>option]:text-slate-900"
             >
               {(Object.keys(CURRENCY_RATES) as CurrencyCode[]).map((c) => (
                 <option key={c} value={c}>{CURRENCY_RATES[c].label}</option>
@@ -982,7 +981,7 @@ export const DashboardPage: React.FC = () => {
       {/* Main Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 items-start">
         {/* Compact Horizontal Scrollable Tab Strip (Mobile) + Full Sidebar (Desktop) */}
-        <aside className="lg:col-span-3 surface-elevated rounded-2xl lg:rounded-3xl border border-slate-200/80 p-1.5 lg:p-3 flex lg:block gap-1.5 lg:space-y-1 overflow-x-auto no-scrollbar">
+        <aside className="lg:col-span-3 surface-elevated rounded-2xl lg:rounded-3xl border border-slate-200/80 p-1.5 lg:p-3 flex lg:block gap-1.5 lg:space-y-1 overflow-x-auto no-scrollbar snap-x">
           {(
             [
               { id: 'new', label: 'New Order', shortLabel: 'Order', icon: PlusCircle },
@@ -1001,7 +1000,7 @@ export const DashboardPage: React.FC = () => {
                 key={item.id}
                 type="button"
                 onClick={() => selectTab(item.id, { scroll: true })}
-                className={`anim-press shrink-0 lg:w-full px-3.5 lg:px-4 py-2 lg:py-3 rounded-xl lg:rounded-2xl flex items-center justify-center lg:justify-between gap-1.5 lg:gap-2 text-xs lg:text-sm font-bold cursor-pointer whitespace-nowrap ${
+                className={`anim-press snap-start shrink-0 lg:w-full min-h-[42px] px-3.5 lg:px-4 py-2 lg:py-3 rounded-xl lg:rounded-2xl flex items-center justify-center lg:justify-between gap-1.5 lg:gap-2 text-xs lg:text-sm font-bold cursor-pointer whitespace-nowrap ${
                   active
                     ? 'bg-slate-900 text-white shadow-sm'
                     : 'text-slate-600 hover:bg-violet-50 hover:text-violet-700 bg-slate-50/80 lg:bg-transparent'
@@ -1115,14 +1114,14 @@ export const DashboardPage: React.FC = () => {
                   {servicePickerOpen && (
                     <>
                       <div
-                        className="anim-backdrop-enter sm:hidden fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs"
+                        className="anim-backdrop-enter sm:hidden fixed inset-0 z-40 bg-slate-950/60"
                         aria-hidden="true"
                         onClick={() => setServicePickerOpen(false)}
                       />
                       <div
                         role="listbox"
                         aria-label="Instagram services"
-                        className="anim-sheet-up fixed inset-x-3 bottom-24 z-50 sm:anim-panel-enter sm:absolute sm:inset-x-0 sm:bottom-auto sm:top-full sm:mt-2 sm:z-30 rounded-3xl sm:rounded-2xl border border-violet-200/90 bg-white shadow-2xl shadow-slate-950/25 p-3 sm:p-2.5 space-y-2 max-h-[64vh] overflow-y-auto overscroll-contain"
+                        className="anim-sheet-up fixed inset-x-3 bottom-20 z-50 sm:anim-panel-enter sm:absolute sm:inset-x-0 sm:bottom-auto sm:top-full sm:mt-2 sm:z-30 rounded-3xl sm:rounded-2xl border border-violet-200/90 bg-white shadow-2xl shadow-slate-950/25 p-3 sm:p-2.5 space-y-2 max-h-[66vh] overflow-y-auto overscroll-contain"
                       >
                         <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-slate-200 sm:hidden" aria-hidden="true" />
                         <div className="px-2 pt-0.5 pb-1 flex items-center justify-between text-[11px] font-bold text-slate-500">
@@ -1133,7 +1132,7 @@ export const DashboardPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => setServicePickerOpen(false)}
-                            className="text-violet-700 hover:underline cursor-pointer px-2 py-1"
+                            className="min-h-[44px] inline-flex items-center text-violet-700 hover:underline cursor-pointer px-3"
                           >
                             Close
                           </button>
@@ -1298,7 +1297,7 @@ export const DashboardPage: React.FC = () => {
                         <MoneyAmount
                           amountInr={orderCharge}
                           currency={currency}
-                          durationMs={460}
+                          countUp={false}
                           className="text-xl font-extrabold text-violet-800"
                         />
                       </div>
@@ -1310,7 +1309,7 @@ export const DashboardPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => selectTab('funds', { scroll: true })}
-                            className="font-bold text-violet-700 hover:underline cursor-pointer"
+                            className="min-h-[36px] font-bold text-violet-700 hover:underline cursor-pointer"
                           >
                             Add Funds
                           </button>
@@ -1318,7 +1317,7 @@ export const DashboardPage: React.FC = () => {
                           <MoneyAmount
                             amountInr={projectedBalance}
                             currency={currency}
-                            durationMs={460}
+                            countUp={false}
                             className="font-bold text-slate-700"
                           />
                         )}
@@ -1343,7 +1342,7 @@ export const DashboardPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setQuantityValue(effectiveMinQty)}
-                        className="anim-press self-start sm:self-auto px-3 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold hover:bg-red-700 whitespace-nowrap shrink-0 cursor-pointer"
+                        className="anim-press self-start sm:self-auto min-h-[40px] px-3.5 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold hover:bg-red-700 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         Set to {effectiveMinQty.toLocaleString()}
                       </button>
@@ -1365,7 +1364,7 @@ export const DashboardPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setQuantityValue(selectedService.max)}
-                        className="anim-press self-start sm:self-auto px-3 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold hover:bg-red-700 whitespace-nowrap shrink-0 cursor-pointer"
+                        className="anim-press self-start sm:self-auto min-h-[40px] px-3.5 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold hover:bg-red-700 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         Set to Max
                       </button>
@@ -1373,7 +1372,7 @@ export const DashboardPage: React.FC = () => {
                   )}
 
                   {qtyPresets.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[11px] font-semibold text-slate-500 mr-1">Quick qty:</span>
                       {qtyPresets.map((preset) => {
                         const label =
@@ -1388,7 +1387,7 @@ export const DashboardPage: React.FC = () => {
                             key={preset}
                             type="button"
                             onClick={() => setQuantityValue(preset)}
-                            className={`anim-press px-3 py-1.5 rounded-xl text-xs font-bold border tabular-nums cursor-pointer ${
+                            className={`anim-press min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold border tabular-nums cursor-pointer ${
                               active
                                 ? 'bg-violet-600 border-violet-600 text-white shadow-xs'
                                 : 'bg-white border-slate-200 text-slate-700 hover:border-violet-300 hover:text-violet-700'
@@ -1545,7 +1544,7 @@ export const DashboardPage: React.FC = () => {
                 value={massText}
                 onChange={(e) => setMassText(e.target.value)}
                 aria-label="Mass order lines"
-                className="w-full p-4 rounded-xl border border-slate-200 font-mono text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-violet-500"
+                className="w-full p-4 rounded-xl border border-slate-200 font-mono text-base sm:text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-violet-500"
               />
 
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-slate-50 p-4 border border-slate-200">
@@ -1558,7 +1557,7 @@ export const DashboardPage: React.FC = () => {
                   type="button"
                   disabled={submittingMass || massCooldown > 0}
                   onClick={() => void handleMassSubmit()}
-                  className="anim-press px-5 py-2.5 rounded-lg bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
+                  className="anim-press min-h-[44px] w-full sm:w-auto px-5 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
                 >
                   {submittingMass
                     ? 'Submitting Batch...'
@@ -1597,7 +1596,7 @@ export const DashboardPage: React.FC = () => {
 
           {/* ORDERS HISTORY */}
           {tab === 'orders' && (
-            <div className="space-y-5">
+            <div className="space-y-4 sm:space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <h2 className="text-xl font-extrabold text-slate-900">Orders History</h2>
                 <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -1607,13 +1606,13 @@ export const DashboardPage: React.FC = () => {
                     onChange={(e) => setOrderSearch(e.target.value)}
                     placeholder="Search order ID, link, service..."
                     aria-label="Search orders"
-                    className="px-3.5 py-2 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500 flex-1 sm:w-64"
+                    className="min-h-[44px] px-3.5 py-2 text-base sm:text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500 flex-1 sm:w-64"
                   />
                   <button
                     type="button"
                     disabled={syncingOrders}
                     onClick={() => void syncMyOrders()}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+                    className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${syncingOrders ? 'animate-spin' : ''}`} />
                     <span>{syncingOrders ? 'Syncing...' : 'Sync Status'}</span>
@@ -1627,7 +1626,7 @@ export const DashboardPage: React.FC = () => {
                     key={s}
                     type="button"
                     onClick={() => setStatusFilter(s)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
                       statusFilter === s ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                     }`}
                   >
@@ -1636,7 +1635,136 @@ export const DashboardPage: React.FC = () => {
                 ))}
               </div>
 
-              <div className="overflow-x-auto rounded-xl border border-slate-200">
+              {/* Mobile Card View (zero horizontal scrolling, large thumb targets) */}
+              <div className="md:hidden space-y-3">
+                {visibleOrders.map((o) => {
+                  const rowProgress = calculateOrderProgress({
+                    quantity: o.quantity,
+                    remains: o.remains,
+                    status: o.status,
+                    dispatchStatus: o.dispatchStatus,
+                  });
+                  const statusTone =
+                    o.status === 'Completed'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : o.status === 'Cancelled' || o.status === 'Failed'
+                        ? 'bg-red-50 text-red-700 border-red-200'
+                        : o.status === 'Partial'
+                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                          : 'bg-violet-50 text-violet-700 border-violet-200';
+                  return (
+                    <div key={o.id} className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-2 font-mono text-xs font-extrabold text-slate-900">
+                          <InstagramLogo size={16} title="" />
+                          <span>#{o.id}</span>
+                        </span>
+                        <span className={`px-2.5 py-0.5 rounded-lg border text-[11px] font-bold ${statusTone}`}>
+                          {o.status}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="text-sm font-bold text-slate-900 leading-snug">{o.serviceName}</div>
+                        <div className="text-xs text-slate-500 truncate">{o.link}</div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 border border-slate-100 p-2.5 text-xs">
+                        <div>
+                          <div className="text-[10px] font-semibold text-slate-500">Charge</div>
+                          <MoneyAmount
+                            amountInr={o.chargeInr}
+                            currency={currency}
+                            countUp={false}
+                            className="font-extrabold text-violet-700 text-sm"
+                          />
+                        </div>
+                        <div className="text-right">
+                          <div className="text-[10px] font-semibold text-slate-500">Qty / Rem</div>
+                          <div className="font-mono font-bold text-slate-900 tabular-nums">
+                            {o.quantity.toLocaleString()} / {rowProgress.remainingQuantity.toLocaleString()}
+                          </div>
+                        </div>
+                      </div>
+
+                      {rowProgress.progressPercent !== null && (
+                        <div className="flex items-center gap-2">
+                          <div className="h-2 flex-1 rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                o.status === 'Completed'
+                                  ? 'bg-emerald-500'
+                                  : o.status === 'Failed' || o.status === 'Cancelled'
+                                    ? 'bg-red-400'
+                                    : 'bg-violet-600'
+                              }`}
+                              style={{ width: `${Math.max(o.status === 'Completed' ? 100 : 4, rowProgress.progressPercent)}%` }}
+                            />
+                          </div>
+                          <span className="text-[11px] font-mono font-bold text-slate-600 tabular-nums shrink-0">
+                            {rowProgress.progressPercent}%
+                          </span>
+                        </div>
+                      )}
+
+                      {o.failureReason && (
+                        <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-[11px] font-medium text-red-800">
+                          {o.failureReason}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenOrderDetails(o)}
+                          className="anim-press min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-slate-100 text-slate-800 text-xs font-bold hover:bg-slate-200 cursor-pointer"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>Details</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleReorder(o)}
+                          className="anim-press min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-slate-100 text-slate-800 text-xs font-bold hover:bg-violet-100 hover:text-violet-700 cursor-pointer"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span>Reorder</span>
+                        </button>
+                        {o.refillAllowed && !o.refillRequested && (o.status === 'Completed' || o.status === 'Partial') && (
+                          <button
+                            type="button"
+                            disabled={actingOrderId === o.id || refillCooldown > 0}
+                            onClick={() => void handleRefillClick(o.id)}
+                            className="anim-press min-h-[44px] inline-flex items-center justify-center px-3 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-bold hover:bg-emerald-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed tabular-nums"
+                          >
+                            {formatCooldownLabel('Refill', refillCooldown)}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleGetHelpForOrder(o)}
+                          className={`anim-press min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-violet-50 text-violet-700 text-xs font-bold hover:bg-violet-100 cursor-pointer ${
+                            !(o.refillAllowed && !o.refillRequested && (o.status === 'Completed' || o.status === 'Partial'))
+                              ? 'col-span-2'
+                              : ''
+                          }`}
+                        >
+                          <LifeBuoy className="h-3.5 w-3.5" />
+                          <span>Get Help</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {visibleOrders.length === 0 && (
+                  <div className="rounded-xl border border-slate-200 p-8 text-center text-xs text-slate-500">
+                    No matching orders found.
+                  </div>
+                )}
+              </div>
+
+              {/* Desktop Orders Table */}
+              <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 font-bold text-slate-500 border-b border-slate-200">
@@ -1696,6 +1824,7 @@ export const DashboardPage: React.FC = () => {
                           <MoneyAmount
                             amountInr={o.chargeInr}
                             currency={currency}
+                            countUp={false}
                             className="font-extrabold text-violet-700"
                           />
                         </td>
@@ -1782,7 +1911,7 @@ export const DashboardPage: React.FC = () => {
           {/* SUPPORT TICKETS */}
           {tab === 'tickets' && (
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-              <form onSubmit={(e) => void handleCreateTicket(e)} className="xl:col-span-5 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-5">
+              <form onSubmit={(e) => void handleCreateTicket(e)} className="xl:col-span-5 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
                 <h2 className="text-base font-extrabold text-slate-900">Open New Ticket</h2>
                 <input
                   type="text"
@@ -1790,13 +1919,13 @@ export const DashboardPage: React.FC = () => {
                   onChange={(e) => setTSubject(e.target.value)}
                   placeholder="Subject"
                   aria-label="Ticket subject"
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white"
+                  className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm rounded-xl border border-slate-200 bg-white"
                 />
                 <select
                   value={tCategory}
                   onChange={(e) => setTCategory(e.target.value as SupportTicket['category'])}
                   aria-label="Ticket category"
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white"
+                  className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm rounded-xl border border-slate-200 bg-white"
                 >
                   <option value="Order not starting">Order not starting</option>
                   <option value="Order delayed">Order delayed</option>
@@ -1815,7 +1944,7 @@ export const DashboardPage: React.FC = () => {
                   onChange={(e) => setTOrderId(e.target.value)}
                   placeholder="Order ID (optional)"
                   aria-label="Related order ID"
-                  className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 bg-white"
+                  className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm font-mono rounded-xl border border-slate-200 bg-white"
                 />
                 <textarea
                   rows={4}
@@ -1823,12 +1952,12 @@ export const DashboardPage: React.FC = () => {
                   onChange={(e) => setTMessage(e.target.value)}
                   placeholder="Describe your request..."
                   aria-label="Ticket message"
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white"
+                  className="w-full px-3 py-2.5 text-base sm:text-sm rounded-xl border border-slate-200 bg-white"
                 />
                 <button
                   type="submit"
                   disabled={submittingTicket || ticketCooldown > 0}
-                  className="anim-press w-full py-2.5 rounded-lg bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
+                  className="anim-press w-full min-h-[44px] py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
                 >
                   {submittingTicket ? 'Submitting...' : formatCooldownLabel('Submit Ticket', ticketCooldown)}
                 </button>
@@ -1846,7 +1975,7 @@ export const DashboardPage: React.FC = () => {
                       key={t.id}
                       type="button"
                       onClick={() => setActiveTicketId(t.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+                      className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
                         activeTicket?.id === t.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
                       }`}
                     >
@@ -1856,7 +1985,7 @@ export const DashboardPage: React.FC = () => {
                 </div>
 
                 {activeTicket ? (
-                  <div className="rounded-xl border border-slate-200 p-5 space-y-4">
+                  <div className="rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
                     <div>
                       <div className="text-xs font-semibold text-violet-700">
                         {activeTicket.category} {activeTicket.orderId ? `· Order #${activeTicket.orderId}` : ''}
@@ -1884,13 +2013,13 @@ export const DashboardPage: React.FC = () => {
                         value={replyText}
                         onChange={(e) => setReplyText(e.target.value)}
                         placeholder="Write a reply..."
-                        className="flex-1 px-3 py-2 text-xs rounded-lg border border-slate-200"
+                        className="flex-1 min-h-[44px] px-3 py-2 text-base sm:text-xs rounded-xl border border-slate-200"
                       />
                       <button
                         type="button"
                         disabled={submittingReply || replyCooldown > 0}
                         onClick={() => void handleReplyTicket(activeTicket.id)}
-                        className="anim-press px-4 py-2 rounded-lg bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums whitespace-nowrap"
+                        className="anim-press min-h-[44px] px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums whitespace-nowrap"
                       >
                         {submittingReply ? 'Sending...' : formatCooldownLabel('Send', replyCooldown)}
                       </button>
@@ -1914,7 +2043,7 @@ export const DashboardPage: React.FC = () => {
                   Run your own independent SMM reseller storefront synced automatically to PulseSMM API nodes.
                 </p>
               </div>
-              <form onSubmit={(e) => void handleOrderChildPanel(e)} className="grid grid-cols-1 md:grid-cols-3 gap-4 rounded-xl border border-slate-200 bg-slate-50 p-5">
+              <form onSubmit={(e) => void handleOrderChildPanel(e)} className="grid grid-cols-1 md:grid-cols-3 gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
                 {cpError && (
                   <div className="md:col-span-3 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs font-semibold text-red-700">
                     {cpError}
@@ -1929,7 +2058,7 @@ export const DashboardPage: React.FC = () => {
                     value={cpDomain}
                     onChange={(e) => setCpDomain(e.target.value)}
                     placeholder="mybrandpanel.com"
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white"
+                    className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm rounded-xl border border-slate-200 bg-white"
                   />
                 </div>
                 <div>
@@ -1940,7 +2069,7 @@ export const DashboardPage: React.FC = () => {
                     value={cpAdmin}
                     onChange={(e) => setCpAdmin(e.target.value)}
                     placeholder="admin_owner"
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white"
+                    className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm rounded-xl border border-slate-200 bg-white"
                   />
                 </div>
                 <div>
@@ -1949,7 +2078,7 @@ export const DashboardPage: React.FC = () => {
                     id="cp-curr"
                     value={cpCurrency}
                     onChange={(e) => setCpCurrency(e.target.value as CurrencyCode)}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white"
+                    className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm rounded-xl border border-slate-200 bg-white"
                   >
                     {(Object.keys(CURRENCY_RATES) as CurrencyCode[]).map((c) => (
                       <option key={c} value={c}>{CURRENCY_RATES[c].label}</option>
@@ -1960,7 +2089,7 @@ export const DashboardPage: React.FC = () => {
                   <button
                     type="submit"
                     disabled={submittingChild || childCooldown > 0}
-                    className="anim-press px-5 py-2.5 rounded-lg bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
+                    className="anim-press w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
                   >
                     {submittingChild
                       ? 'Deploying...'
@@ -1997,7 +2126,7 @@ export const DashboardPage: React.FC = () => {
                 <h2 className="text-xl font-extrabold text-slate-900">API Key &amp; Account Settings</h2>
                 <p className="text-xs text-slate-500 mt-0.5">Keep your secret API key confidential—it authorizes automated orders from your balance.</p>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 space-y-3.5">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 sm:p-5 space-y-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="inline-flex items-center gap-2 text-xs font-bold text-slate-800">
                     <ShieldCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />
@@ -2012,7 +2141,7 @@ export const DashboardPage: React.FC = () => {
                   <code
                     key={apiKeyVisible ? 'shown' : 'hidden'}
                     data-testid="api-key-display"
-                    className="anim-key-reveal flex-1 min-w-[220px] px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-800 font-mono text-xs text-slate-100 tracking-wide select-all overflow-x-auto"
+                    className="anim-key-reveal flex-1 min-w-[220px] px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 font-mono text-xs text-slate-100 tracking-wide select-all overflow-x-auto"
                   >
                     {apiKeyVisible ? user.apiKey : maskApiKey(user.apiKey)}
                   </code>
@@ -2021,7 +2150,7 @@ export const DashboardPage: React.FC = () => {
                     onClick={() => setApiKeyVisible((prev) => !prev)}
                     aria-pressed={apiKeyVisible}
                     aria-label={apiKeyVisible ? 'Hide API key' : 'Reveal API key'}
-                    className="anim-press inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    className="anim-press min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
                     {apiKeyVisible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                     <span>{apiKeyVisible ? 'Hide' : 'Reveal'}</span>
@@ -2029,7 +2158,7 @@ export const DashboardPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleCopyApiKey}
-                    className="anim-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    className="anim-press min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
                     {apiKeyCopied ? (
                       <Check className="h-3.5 w-3.5 text-emerald-600" />
@@ -2042,7 +2171,7 @@ export const DashboardPage: React.FC = () => {
                     type="button"
                     disabled={rotatingApiKey || apiKeyCooldown > 0}
                     onClick={() => void handleRegenerateApiKey()}
-                    className="anim-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-violet-600 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
+                    className="anim-press min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-violet-600 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${rotatingApiKey ? 'animate-spin' : ''}`} />
                     <span>
@@ -2106,25 +2235,29 @@ export const DashboardPage: React.FC = () => {
         const pct = progress.progressPercent;
         return (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 lg:backdrop-blur-xs p-0 sm:p-4"
             role="dialog"
             aria-modal="true"
             aria-labelledby="order-detail-title"
+            onClick={() => setDetailOrder(null)}
           >
-            <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200 shadow-2xl">
-              <div className="px-6 py-4 border-b border-slate-100 flex items-start justify-between gap-4 sticky top-0 bg-white">
+            <div
+              className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 sm:px-6 py-4 border-b border-slate-100 flex items-start justify-between gap-4 sticky top-0 bg-white">
                 <div>
                   <div className="text-xs font-mono font-bold text-violet-700">
                     Order #{detailOrder.id} · {detailOrder.platform}
                   </div>
-                  <h3 id="order-detail-title" className="text-lg font-extrabold text-slate-900 mt-0.5">
+                  <h3 id="order-detail-title" className="text-base sm:text-lg font-extrabold text-slate-900 mt-0.5">
                     {detailOrder.serviceName}
                   </h3>
                 </div>
                 <button
                   type="button"
                   onClick={() => setDetailOrder(null)}
-                  className="h-9 w-9 inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer shrink-0"
+                  className="h-11 w-11 inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 cursor-pointer shrink-0"
                   aria-label="Close order details modal"
                 >
                   <X className="h-5 w-5" />
@@ -2288,7 +2421,7 @@ export const DashboardPage: React.FC = () => {
                       await syncMyOrders(detailOrder.id);
                       await handleOpenOrderDetails(detailOrder, true);
                     }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+                    className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer disabled:opacity-60"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${syncingOrders ? 'animate-spin' : ''}`} />
                     <span>Refresh Status</span>
@@ -2297,7 +2430,7 @@ export const DashboardPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleGetHelpForOrder(detailOrder)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 text-white font-bold hover:bg-violet-700 cursor-pointer"
+                      className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 text-white font-bold hover:bg-violet-700 cursor-pointer"
                     >
                       <LifeBuoy className="h-3.5 w-3.5" />
                       <span>Create Support Ticket</span>
@@ -2305,7 +2438,7 @@ export const DashboardPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setDetailOrder(null)}
-                      className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
+                      className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
                     >
                       Close
                     </button>
@@ -2319,7 +2452,7 @@ export const DashboardPage: React.FC = () => {
       {/* Sign-Out Confirmation Modal */}
       {signOutModalOpen && (
         <div
-          className="anim-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          className="anim-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 lg:backdrop-blur-xs p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="signout-modal-title"
@@ -2344,7 +2477,7 @@ export const DashboardPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSignOutModalOpen(false)}
-                className="anim-press flex-1 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-bold hover:bg-slate-50 cursor-pointer"
+                className="anim-press min-h-[44px] flex-1 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-bold hover:bg-slate-50 cursor-pointer"
               >
                 Cancel
               </button>
@@ -2354,7 +2487,7 @@ export const DashboardPage: React.FC = () => {
                   setSignOutModalOpen(false);
                   void logout();
                 }}
-                className="anim-press flex-1 px-4 py-2.5 rounded-xl bg-red-600 text-white text-sm font-bold hover:bg-red-700 cursor-pointer"
+                className="anim-press min-h-[44px] flex-1 px-4 py-2.5 rounded-xl bg-red-600 text-white text-sm font-bold hover:bg-red-700 cursor-pointer"
               >
                 Yes, Sign Out
               </button>

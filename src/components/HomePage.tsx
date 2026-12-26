@@ -115,8 +115,8 @@ export const HomePage: React.FC = () => {
   return (
     <div>
       {/* 1. Hero Split */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 pb-10 lg:pt-16 lg:pb-20">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-12 items-center">
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-3 pb-8 lg:pt-16 lg:pb-20">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-12 items-center">
           <div className="lg:col-span-6 space-y-3.5 sm:space-y-6 flex flex-col items-center text-center lg:items-start lg:text-left">
             <div className="anim-rise-in inline-flex items-center justify-center lg:justify-start gap-2.5 text-xs font-bold text-slate-800">
               <InstagramLogo size={22} title="Instagram" />
@@ -223,7 +223,7 @@ export const HomePage: React.FC = () => {
           </div>
 
           <div className="lg:col-span-6 anim-rise-in anim-stagger-2 w-full">
-            <div className="anim-float-subtle rounded-3xl border border-slate-200/90 bg-white shadow-2xl shadow-violet-950/10 overflow-hidden">
+            <div className="anim-float-subtle rounded-3xl border border-slate-200/90 bg-white shadow-md lg:shadow-2xl shadow-violet-950/10 overflow-hidden">
               <div className="px-4 sm:px-6 py-4 bg-gradient-to-r from-slate-950 via-violet-950 to-slate-900 text-white flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
                 <div className="flex flex-col sm:flex-row items-center gap-3 min-w-0">
                   <InstagramLogo size={36} title="Instagram" className="rounded-xl shadow-md" />
@@ -241,8 +241,7 @@ export const HomePage: React.FC = () => {
                     <MoneyAmount
                       amountInr={user.balanceInr}
                       currency={currency}
-                      startFromZero
-                      durationMs={800}
+                      countUp={false}
                       className="text-lg font-extrabold text-white"
                     />
                   </div>
@@ -250,7 +249,7 @@ export const HomePage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setLoginModalOpen(true)}
-                    className="anim-press px-3.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                    className="anim-press min-h-[40px] px-4 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Unlock <span className="rupee-symbol">₹</span> Rates
                   </button>
@@ -537,7 +536,7 @@ export const HomePage: React.FC = () => {
                 type="button"
                 onClick={() => setOpenFaqIdx(openFaqIdx === idx ? null : idx)}
                 aria-expanded={openFaqIdx === idx}
-                className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left text-sm font-bold text-slate-900 cursor-pointer"
+                className="w-full min-h-[48px] px-4 sm:px-5 py-3.5 sm:py-4 flex items-center justify-between gap-4 text-left text-sm font-bold text-slate-900 cursor-pointer"
               >
                 <span>{faq.q}</span>
                 <ChevronDown
@@ -547,7 +546,7 @@ export const HomePage: React.FC = () => {
                 />
               </button>
               {openFaqIdx === idx && (
-                <div className="px-5 pb-4 pt-2 border-t border-slate-100 text-sm text-slate-600 leading-relaxed">
+                <div className="px-4 sm:px-5 pb-4 pt-2 border-t border-slate-100 text-sm text-slate-600 leading-relaxed">
                   {faq.a}
                 </div>
               )}
@@ -558,9 +557,9 @@ export const HomePage: React.FC = () => {
       </section>
 
       {/* Closing CTA */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-24 lg:pb-20 pt-6">
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-20 lg:pb-20 pt-4 sm:pt-6">
         <ScrollReveal>
-        <div className="surface-dark-hero rounded-3xl text-white p-7 sm:p-12 text-center space-y-5 shadow-2xl shadow-violet-950/20">
+        <div className="surface-dark-hero rounded-3xl text-white p-6 sm:p-12 text-center space-y-5 shadow-lg lg:shadow-2xl shadow-violet-950/20">
           <div className="inline-flex p-2 rounded-2xl bg-white/10 border border-white/20">
             <InstagramLogo size={36} title="Instagram" className="rounded-xl" />
           </div>

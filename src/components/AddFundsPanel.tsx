@@ -602,7 +602,7 @@ export const AddFundsPanel: React.FC = () => {
                       key={amt}
                       type="button"
                       onClick={() => setAmountInr(amt)}
-                      className={`rounded-xl border px-3 py-2.5 text-center transition-colors cursor-pointer ${
+                      className={`min-h-[54px] rounded-xl border px-3 py-2 text-center transition-colors cursor-pointer ${
                         selected
                           ? 'border-violet-600 bg-violet-600 text-white shadow-xs'
                           : 'border-slate-200 bg-white text-slate-800 hover:border-violet-300'
@@ -638,12 +638,13 @@ export const AddFundsPanel: React.FC = () => {
                 <input
                   id="qr-amount"
                   type="number"
+                  inputMode="numeric"
                   min={MIN_DEPOSIT_INR}
                   max={MAX_DEPOSIT_INR}
                   step="1"
                   value={amountInr}
                   onChange={(e) => setAmountInr(Number(e.target.value) || 0)}
-                  className="w-full px-3.5 py-2.5 text-sm font-mono font-bold rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
+                  className="w-full min-h-[44px] px-3.5 py-2.5 text-base sm:text-sm font-mono font-bold rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
                 />
               </div>
               <div className="md:col-span-7 flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-600 pb-1">
@@ -686,7 +687,7 @@ export const AddFundsPanel: React.FC = () => {
             <button
               type="submit"
               disabled={submitting || configLoading || !paymentsSafeAndReady || !validation.valid || qrCreateCooldown > 0}
-              className="anim-press w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-bold hover:from-violet-700 hover:to-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer tabular-nums"
+              className="anim-press w-full min-h-[48px] inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-bold hover:from-violet-700 hover:to-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer tabular-nums"
             >
               {submitting ? (
                 <>
@@ -772,7 +773,7 @@ export const AddFundsPanel: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setQrSession(null)}
-                  className="px-5 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer"
+                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer"
                 >
                   Make Another Deposit
                 </button>
@@ -780,7 +781,7 @@ export const AddFundsPanel: React.FC = () => {
             ) : (
               <>
                 {safeQrImageUrl(qrSession.qrImageUrl) && (
-                  <div className="relative mx-auto w-60 h-60 rounded-2xl border-2 border-slate-200 bg-white p-3 flex items-center justify-center overflow-hidden">
+                  <div className="relative mx-auto w-56 sm:w-60 h-56 sm:h-60 rounded-2xl border-2 border-slate-200 bg-white p-3 flex items-center justify-center overflow-hidden">
                     <img
                       src={safeQrImageUrl(qrSession.qrImageUrl) || undefined}
                       alt={`UPI QR code to pay ₹${(qrSession.payableAmountInr ?? qrSession.amountInr).toFixed(2)}`}
@@ -801,11 +802,11 @@ export const AddFundsPanel: React.FC = () => {
                         }
                       }}
                       className={`w-full h-full object-contain ${
-                        qrSession.status === 'expired' ? 'opacity-20 blur-xs' : ''
+                        qrSession.status === 'expired' ? 'opacity-20' : ''
                       }`}
                     />
                     {qrSession.status === 'expired' && (
-                      <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/80 p-4 text-center space-y-2">
+                      <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/85 p-4 text-center space-y-2">
                         <AlertCircle className="h-7 w-7 text-red-600" aria-hidden="true" />
                         <div className="text-sm font-extrabold text-slate-900">QR Code Expired</div>
                         <p className="text-[11px] text-slate-600">Generate a fresh code to continue.</p>
@@ -815,7 +816,7 @@ export const AddFundsPanel: React.FC = () => {
                 )}
 
                 <div className="text-center space-y-1 text-xs text-slate-500">
-                  <div>
+                  <div className="break-all">
                     Session ID: <span className="font-mono font-bold text-slate-800">{qrSession.sessionId}</span>
                   </div>
                   {qrSession.bonusInr > 0 && (
@@ -830,7 +831,7 @@ export const AddFundsPanel: React.FC = () => {
                     {safeUpiUri(qrSession.upiDeepLink) && (
                       <a
                         href={safeUpiUri(qrSession.upiDeepLink) || undefined}
-                        className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition-colors"
+                        className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition-colors"
                       >
                         <Smartphone className="h-4 w-4" aria-hidden="true" />
                         <span>Open UPI App (PhonePe / GPay / Paytm)</span>
@@ -841,20 +842,20 @@ export const AddFundsPanel: React.FC = () => {
                         href={safeHttpsUrl(qrSession.checkoutUrl) || undefined}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-bold hover:bg-slate-50 transition-colors"
+                        className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-bold hover:bg-slate-50 transition-colors"
                       >
                         <span>Open FamGateway Checkout</span>
                       </a>
                     )}
-                    <div className="rounded-xl bg-violet-50 border border-violet-100 px-4 py-2.5 text-xs font-semibold text-violet-800 flex items-center justify-center gap-2">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <div className="rounded-xl bg-violet-50 border border-violet-100 px-4 py-2.5 text-xs font-semibold text-violet-800 flex items-center justify-center gap-2 text-center">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
                       <span>Waiting for FamGateway confirmation… Balance updates automatically.</span>
                     </div>
                     <button
                       type="button"
                       disabled={checkingNow || qrVerifyCooldown > 0}
                       onClick={() => void checkQrPaymentStatus(qrSession.sessionId, true)}
-                      className="anim-press w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer tabular-nums"
+                      className="anim-press w-full min-h-[46px] inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer tabular-nums"
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${checkingNow ? 'animate-spin' : ''}`} aria-hidden="true" />
                       <span>
@@ -877,7 +878,7 @@ export const AddFundsPanel: React.FC = () => {
                       type="button"
                       disabled={checkingNow || qrVerifyCooldown > 0}
                       onClick={() => void checkQrPaymentStatus(qrSession.sessionId, true)}
-                      className="anim-press w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer tabular-nums"
+                      className="anim-press w-full min-h-[46px] inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer tabular-nums"
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${checkingNow ? 'animate-spin' : ''}`} aria-hidden="true" />
                       <span>
@@ -899,7 +900,7 @@ export const AddFundsPanel: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setQrSession(null)}
-                      className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer"
+                      className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer"
                     >
                       <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Generate New QR</span>
@@ -908,7 +909,7 @@ export const AddFundsPanel: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setQrSession(null)}
-                      className="w-full py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                      className="w-full min-h-[44px] py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
                     >
                       Cancel / Change Amount
                     </button>
@@ -930,7 +931,41 @@ export const AddFundsPanel: React.FC = () => {
             </span>
           )}
         </div>
-        <div className="overflow-x-auto rounded-xl border border-slate-200">
+
+        {/* Mobile Deposit Cards */}
+        <div className="md:hidden space-y-2.5">
+          {(serverWallet?.ledger ?? []).map((item) => (
+            <div key={item.transactionId} className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono font-bold text-slate-900 truncate">{item.transactionId}</span>
+                <span className="font-bold text-emerald-700 shrink-0">Verified</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">FamGateway (UPI QR)</span>
+                <span className="font-mono font-extrabold text-slate-900 text-sm tabular-nums">
+                  {formatCurrency(item.verifiedAmountPaise / 100, currency)}
+                  {item.bonusPaise > 0 && (
+                    <span className="text-emerald-700 text-xs font-bold ml-1.5">
+                      +{formatCurrency(item.bonusPaise / 100, currency)}
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 pt-1.5 border-t border-slate-100">
+                <span className="font-mono truncate">{item.transactionReference}</span>
+                <span className="shrink-0 tabular-nums">{item.verifiedAt.slice(0, 16).replace('T', ' ')}</span>
+              </div>
+            </div>
+          ))}
+          {(!serverWallet || serverWallet.ledger.length === 0) && (
+            <div className="rounded-xl border border-slate-200 p-6 text-center text-xs text-slate-500">
+              No verified deposits recorded yet.
+            </div>
+          )}
+        </div>
+
+        {/* Desktop Deposit Table */}
+        <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50 font-bold text-slate-500 border-b border-slate-200">
@@ -977,13 +1012,57 @@ export const AddFundsPanel: React.FC = () => {
 
       {/* Wallet Transaction History */}
       <div>
-        <div className="flex items-center justify-between gap-2 mb-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2 mb-3">
           <h3 className="text-sm font-bold text-slate-900">Wallet Transaction History</h3>
           <span className="text-[11px] text-slate-500">
             Deposits, order deductions &amp; manual adjustments
           </span>
         </div>
-        <div className="overflow-x-auto rounded-xl border border-slate-200">
+
+        {/* Mobile Transaction Cards */}
+        <div className="md:hidden space-y-2.5">
+          {(serverWallet?.transactions ?? []).map((tx) => {
+            const isCredit = tx.deltaInr >= 0;
+            const typeLabel =
+              tx.txType === 'famgateway_deposit'
+                ? 'Deposit'
+                : tx.txType === 'order_charge'
+                  ? 'Order Charge'
+                  : tx.txType === 'child_panel_charge'
+                    ? 'Child Panel'
+                    : tx.txType === 'manual_adjustment_credit'
+                      ? 'Support Credit'
+                      : tx.txType === 'manual_adjustment_debit'
+                        ? 'Support Debit'
+                        : tx.txType.replace(/_/g, ' ');
+            return (
+              <div key={tx.txId} className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-900 capitalize">{typeLabel}</span>
+                  <span className={`font-mono font-extrabold text-sm tabular-nums ${isCredit ? 'text-emerald-700' : 'text-red-700'}`}>
+                    {isCredit ? '+' : '-'}
+                    {formatCurrency(Math.abs(tx.deltaInr), currency)}
+                  </span>
+                </div>
+                {tx.description && (
+                  <div className="text-[11px] text-slate-600 line-clamp-2">{tx.description}</div>
+                )}
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 pt-1.5 border-t border-slate-100 tabular-nums">
+                  <span>Bal: <strong className="font-mono text-slate-800">{formatCurrency(tx.balanceAfterInr, currency)}</strong></span>
+                  <span>{tx.createdAt.slice(0, 16).replace('T', ' ')}</span>
+                </div>
+              </div>
+            );
+          })}
+          {(!serverWallet || !serverWallet.transactions || serverWallet.transactions.length === 0) && (
+            <div className="rounded-xl border border-slate-200 p-6 text-center text-xs text-slate-500">
+              No wallet transactions recorded yet.
+            </div>
+          )}
+        </div>
+
+        {/* Desktop Transaction Table */}
+        <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50 font-bold text-slate-500 border-b border-slate-200">

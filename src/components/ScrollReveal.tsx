@@ -1,10 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 
+function isCompactOrReducedMotion(): boolean {
+  if (typeof window === 'undefined') return true;
+  if (window.innerWidth < 1024) return true;
+  return (
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
 export function useScrollReveal<T extends HTMLElement = HTMLDivElement>(threshold = 0.12) {
   const ref = useRef<T | null>(null);
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState<boolean>(() => isCompactOrReducedMotion());
 
   useEffect(() => {
+    if (visible) return;
     const el = ref.current;
     if (!el || typeof window === 'undefined' || !('IntersectionObserver' in window)) {
       setVisible(true);

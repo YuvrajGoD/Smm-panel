@@ -59,10 +59,10 @@ export const SignupPage: React.FC = () => {
   };
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-        {/* Left Benefits Panel */}
-        <div className="lg:col-span-5 rounded-3xl border border-violet-100 bg-gradient-to-b from-violet-50 to-indigo-50/60 p-8 flex flex-col justify-between">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-24 lg:py-12">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
+        {/* Left Benefits Panel (shown below form on small screens) */}
+        <div className="order-2 lg:order-1 lg:col-span-5 rounded-3xl border border-violet-100 bg-gradient-to-b from-violet-50 to-indigo-50/60 p-6 sm:p-8 flex flex-col justify-between">
           <div className="space-y-6">
             <div className="inline-flex items-center gap-2.5">
               <span className="h-9 w-9 rounded-xl bg-gradient-to-br from-violet-600 to-indigo-600 text-white flex items-center justify-center">
@@ -74,7 +74,7 @@ export const SignupPage: React.FC = () => {
             </div>
 
             <div>
-              <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900 leading-tight">
+              <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-slate-900 leading-tight">
                 Manage your social campaigns with <span className="text-violet-600">PulseSMM.</span>
               </h1>
               <p className="text-sm text-slate-600 mt-3 leading-relaxed">
@@ -107,8 +107,8 @@ export const SignupPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Form Card */}
-        <div className="lg:col-span-7 rounded-3xl border border-slate-200 bg-white p-8 sm:p-10 shadow-sm flex flex-col justify-center">
+        {/* Right Form Card (first on mobile for instant action) */}
+        <div className="order-1 lg:order-2 lg:col-span-7 rounded-3xl border border-slate-200 bg-white p-6 sm:p-10 shadow-sm flex flex-col justify-center">
           <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900">Create your account</h2>
           <p className="text-sm text-slate-500 mt-1">
             Add optional profile details below and continue with Google to activate your verified PulseSMM wallet.
@@ -125,7 +125,7 @@ export const SignupPage: React.FC = () => {
                 value={form.username}
                 onChange={(e) => update('username', e.target.value)}
                 placeholder="your_username"
-                className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                className="w-full min-h-[44px] px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
               />
             </div>
 
@@ -136,10 +136,11 @@ export const SignupPage: React.FC = () => {
               <input
                 id="su-whatsapp"
                 type="tel"
+                inputMode="tel"
                 value={form.whatsapp}
                 onChange={(e) => update('whatsapp', e.target.value)}
                 placeholder="+91 9876543210"
-                className={`w-full px-3.5 py-2.5 text-sm rounded-lg border focus:outline-none focus:ring-2 focus:ring-violet-500 ${
+                className={`w-full min-h-[44px] px-3.5 py-2.5 text-base sm:text-sm rounded-xl border focus:outline-none focus:ring-2 focus:ring-violet-500 ${
                   errors.whatsapp ? 'border-red-400 bg-red-50/30' : 'border-slate-200'
                 }`}
               />
@@ -157,7 +158,7 @@ export const SignupPage: React.FC = () => {
                   value={form.firstName}
                   onChange={(e) => update('firstName', e.target.value)}
                   placeholder="First name"
-                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                  className="w-full min-h-[44px] px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
                 />
               </div>
               <div>
@@ -170,7 +171,7 @@ export const SignupPage: React.FC = () => {
                   value={form.lastName}
                   onChange={(e) => update('lastName', e.target.value)}
                   placeholder="Last name"
-                  className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                  className="w-full min-h-[44px] px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
                 />
               </div>
             </div>

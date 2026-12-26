@@ -214,14 +214,14 @@ export const ServicesPage: React.FC = () => {
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search ID or service..."
                 aria-label="Search services"
-                className="w-full min-h-[42px] pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                className="w-full min-h-[44px] pl-9 pr-3 py-2 text-base sm:text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
               />
             </div>
             <button
               type="button"
               onClick={() => setShowFilters((v) => !v)}
               aria-expanded={showFilters}
-              className={`md:hidden min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border text-xs font-bold cursor-pointer shrink-0 ${
+              className={`md:hidden min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 rounded-xl border text-xs font-bold cursor-pointer shrink-0 ${
                 showFilters || refillOnly || cancelOnly || category !== 'All Categories' || sort !== 'default'
                   ? 'border-violet-300 bg-violet-50 text-violet-700'
                   : 'border-slate-200 text-slate-700 bg-white'
@@ -237,7 +237,7 @@ export const ServicesPage: React.FC = () => {
               value={category}
               onChange={(e) => setCategory(e.target.value)}
               aria-label="Filter by category"
-              className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
+              className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
             >
               {availableCategories.map((c) => (
                 <option key={c} value={c}>{c.replace(/\s*\|\s*PROVIDER/gi, '')}</option>
@@ -250,7 +250,7 @@ export const ServicesPage: React.FC = () => {
               value={sort}
               onChange={(e) => setSort(e.target.value as ServiceSortKey)}
               aria-label="Sort services"
-              className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
+              className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
             >
               <option value="default">Default Order</option>
               <option value="price_asc">Price: Low to High</option>
@@ -354,22 +354,22 @@ export const ServicesPage: React.FC = () => {
         </div>
       ) : (
         <div className="space-y-5">
-          {grouped.map((group, gIdx) => {
+          {grouped.map((group) => {
             const isCollapsed = !!collapsed[group.category];
             return (
               <div
                 key={group.category}
-                className={`anim-rise-in anim-stagger-${Math.min(6, gIdx + 1)} surface-elevated rounded-3xl border border-slate-200/80 overflow-hidden`}
+                className="surface-elevated rounded-2xl lg:rounded-3xl border border-slate-200/80 overflow-hidden"
               >
                 <button
                   type="button"
                   onClick={() => toggleCategory(group.category)}
                   aria-expanded={!isCollapsed}
-                  className="w-full px-6 py-4 bg-gradient-to-r from-violet-600/[0.08] via-fuchsia-500/[0.04] to-slate-50 border-b border-slate-200/80 flex items-center justify-between gap-4 text-left cursor-pointer"
+                  className="w-full min-h-[52px] px-4 sm:px-6 py-3.5 sm:py-4 bg-gradient-to-r from-violet-600/[0.08] via-fuchsia-500/[0.04] to-slate-50 border-b border-slate-200/80 flex items-center justify-between gap-4 text-left cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <PlatformMark platform={group.platform} size={26} className="shadow-xs" />
-                    <span className="text-base font-extrabold text-slate-900 truncate">
+                    <span className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
                       {group.category.replace(/\s*\|\s*PROVIDER/gi, '')}
                     </span>
                   </div>
@@ -382,20 +382,20 @@ export const ServicesPage: React.FC = () => {
                 </button>
 
                 {!isCollapsed && viewMode === 'cards' && (
-                  <div className="p-5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 bg-slate-50/70">
+                  <div className="p-3.5 sm:p-5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5 sm:gap-4 bg-slate-50/70">
                     {group.items.map((svc) => {
                       const minOrderCost = calculateMinimumOrderCost(svc.ratePer1kInr, svc.min);
                       return (
                       <article
                         key={svc.id}
-                        className="anim-card-lift rounded-2xl border border-slate-200/90 bg-white p-5 flex flex-col justify-between gap-4 hover:border-violet-300"
+                        className="anim-card-lift rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5 flex flex-col justify-between gap-3.5 sm:gap-4 hover:border-violet-300"
                       >
                         <div className="space-y-3">
                           <div className="flex items-center justify-between gap-2">
                             <button
                               type="button"
                               onClick={() => copyId(svc.id)}
-                              className="inline-flex items-center gap-1 font-mono text-xs font-bold text-violet-700 hover:underline cursor-pointer"
+                              className="inline-flex items-center gap-1 min-h-[36px] px-1 -ml-1 font-mono text-xs font-bold text-violet-700 hover:underline cursor-pointer"
                               title="Copy Service ID"
                             >
                               <span>#{svc.id}</span>
@@ -449,14 +449,14 @@ export const ServicesPage: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => setActiveService(svc)}
-                              className="font-bold text-violet-700 hover:underline cursor-pointer"
+                              className="min-h-[36px] px-2 -mr-2 font-bold text-violet-700 hover:underline cursor-pointer"
                             >
                               Details
                             </button>
                           </div>
                         </div>
 
-                        <div className="pt-3.5 border-t border-slate-100 flex items-center justify-between gap-3">
+                        <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
                           <div>
                             <div className="text-[10px] font-semibold text-slate-500">Price / 1,000</div>
                             <MoneyAmount
@@ -469,7 +469,7 @@ export const ServicesPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => handleOrderClick(svc.id)}
-                            className={`anim-press inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap ${
+                            className={`anim-press min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap ${
                               user
                                 ? 'bg-slate-900 text-white hover:bg-violet-600'
                                 : 'bg-violet-600 text-white hover:bg-violet-700'
@@ -583,20 +583,24 @@ export const ServicesPage: React.FC = () => {
       {/* Service Description Modal */}
       {activeService && (
         <div
-          className="anim-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          className="anim-backdrop-enter fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 lg:backdrop-blur-xs p-0 sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="svc-modal-title"
+          onClick={() => setActiveService(null)}
         >
-          <div className="anim-modal-enter w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-100 flex items-start justify-between gap-4">
+          <div
+            className="anim-modal-enter w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 sm:px-6 py-4 border-b border-slate-100 flex items-start justify-between gap-4 sticky top-0 bg-white">
               <div className="flex items-start gap-3">
                 <PlatformMark platform={activeService.platform} size={32} className="mt-0.5" />
                 <div>
                   <div className="text-xs font-mono font-bold text-violet-700">
                     Service #{activeService.id} · {activeService.platform}
                   </div>
-                  <h3 id="svc-modal-title" className="text-lg font-extrabold text-slate-900 mt-0.5">
+                  <h3 id="svc-modal-title" className="text-base sm:text-lg font-extrabold text-slate-900 mt-0.5">
                     {activeService.name}
                   </h3>
                 </div>
@@ -604,7 +608,7 @@ export const ServicesPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveService(null)}
-                className="h-9 w-9 inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer shrink-0"
+                className="h-11 w-11 inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 cursor-pointer shrink-0"
                 aria-label="Close description modal"
               >
                 <X className="h-5 w-5" />
