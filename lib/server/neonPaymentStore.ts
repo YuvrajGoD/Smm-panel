@@ -473,8 +473,12 @@ export function getOrCreateNeonPool(databaseUrl: string): pg.Pool {
     connectionString: databaseUrl,
     max: 5,
     idleTimeoutMillis: 15_000,
-    connectionTimeoutMillis: 10_000,
+    connectionTimeoutMillis: 15_000,
+    keepAlive: true,
     ssl: isLocalDatabaseUrl(databaseUrl) ? false : { rejectUnauthorized: true },
+  });
+  pool.on('error', () => {
+    // Allow idle Neon connections to recycle without crashing the server process
   });
   g[GLOBAL_POOL_KEY] = pool;
   return pool;
@@ -491,6 +495,7 @@ export class NeonPaymentStore implements PaymentStore {
 
   private readonly pool: PgPoolLike;
   private catalogSeeded = false;
+  private catalogSeedPromise: Promise<void> | null = null;
 
   constructor(pool: PgPoolLike) {
     this.pool = pool;
@@ -1458,81 +1463,90 @@ export class NeonPaymentStore implements PaymentStore {
 
   private async ensureCatalogSeeded(): Promise<void> {
     if (this.catalogSeeded) return;
-    try {
-      await this.pool.query(
-        `DELETE FROM service_catalog WHERE platform IN ('YouTube', 'Website Traffic') OR service_id IN (1526, 2071, 9001, 1137)`
-      );
-    } catch {
-      // ignore
+    if (this.catalogSeedPromise) {
+      await this.catalogSeedPromise;
+      return;
     }
-    const toSeed = SMM_SERVICES;
-    for (const svc of toSeed) {
-      const providerRatePaise = Math.round((svc.providerRatePer1kInr ?? svc.ratePer1kInr) * 100);
-      const customerRatePaise = Math.round(svc.ratePer1kInr * 100);
-      await this.pool.query(
-        `INSERT INTO service_catalog (
-          service_id, provider_service_id, provider_name, provider_currency, platform, category, name,
-          service_type, service_kind, provider_rate_per_1k_paise, customer_rate_per_1k_paise, markup_percent,
-          min_qty, max_qty, avg_time, start_time, speed,
-          refill_allowed, refill_label, cancel_allowed, drop_rate, description, is_active, updated_at
-        ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7,
-          $8, $9, $10, $11, $12,
-          $13, $14, $15, $16, $17,
-          $18, $19, $20, $21, $22, $23, NOW()
-        )
-        ON CONFLICT (service_id) DO UPDATE SET
-          provider_service_id = EXCLUDED.provider_service_id,
-          provider_name = EXCLUDED.provider_name,
-          provider_currency = EXCLUDED.provider_currency,
-          platform = EXCLUDED.platform,
-          category = EXCLUDED.category,
-          name = EXCLUDED.name,
-          service_type = EXCLUDED.service_type,
-          service_kind = EXCLUDED.service_kind,
-          provider_rate_per_1k_paise = EXCLUDED.provider_rate_per_1k_paise,
-          customer_rate_per_1k_paise = EXCLUDED.customer_rate_per_1k_paise,
-          markup_percent = EXCLUDED.markup_percent,
-          min_qty = EXCLUDED.min_qty,
-          max_qty = EXCLUDED.max_qty,
-          avg_time = EXCLUDED.avg_time,
-          start_time = EXCLUDED.start_time,
-          speed = EXCLUDED.speed,
-          refill_allowed = EXCLUDED.refill_allowed,
-          refill_label = EXCLUDED.refill_label,
-          cancel_allowed = EXCLUDED.cancel_allowed,
-          drop_rate = EXCLUDED.drop_rate,
-          description = EXCLUDED.description,
-          is_active = EXCLUDED.is_active,
-          updated_at = NOW()`,
-        [
-          svc.id,
-          svc.providerServiceId ?? null,
-          svc.providerName ?? 'luvsmm',
-          svc.providerCurrency ?? 'USD',
-          svc.platform,
-          svc.category,
-          svc.name,
-          svc.type,
-          svc.serviceKind ?? 'legacy_restricted',
-          providerRatePaise,
-          customerRatePaise,
-          svc.markupPercent ?? 25,
-          svc.min,
-          svc.max,
-          svc.avgTime,
-          svc.startTime,
-          svc.speed,
-          svc.refill,
-          svc.refillLabel,
-          svc.cancel,
-          svc.dropRate,
-          svc.description,
-          Boolean(svc.isActive),
-        ]
-      );
-    }
-    this.catalogSeeded = true;
+    this.catalogSeedPromise = (async () => {
+      try {
+        await this.pool.query(
+          `DELETE FROM service_catalog WHERE platform IN ('YouTube', 'Website Traffic') OR service_id IN (1526, 2071, 9001, 1137)`
+        );
+      } catch {
+        // ignore cleanup error if catalog has not been populated yet
+      }
+      const toSeed = SMM_SERVICES;
+      for (const svc of toSeed) {
+        const providerRatePaise = Math.round((svc.providerRatePer1kInr ?? svc.ratePer1kInr) * 100);
+        const customerRatePaise = Math.round(svc.ratePer1kInr * 100);
+        await this.pool.query(
+          `INSERT INTO service_catalog (
+            service_id, provider_service_id, provider_name, provider_currency, platform, category, name,
+            service_type, service_kind, provider_rate_per_1k_paise, customer_rate_per_1k_paise, markup_percent,
+            min_qty, max_qty, avg_time, start_time, speed,
+            refill_allowed, refill_label, cancel_allowed, drop_rate, description, is_active, updated_at
+          ) VALUES (
+            $1, $2, $3, $4, $5, $6, $7,
+            $8, $9, $10, $11, $12,
+            $13, $14, $15, $16, $17,
+            $18, $19, $20, $21, $22, $23, NOW()
+          )
+          ON CONFLICT (service_id) DO UPDATE SET
+            provider_service_id = EXCLUDED.provider_service_id,
+            provider_name = EXCLUDED.provider_name,
+            provider_currency = EXCLUDED.provider_currency,
+            platform = EXCLUDED.platform,
+            category = EXCLUDED.category,
+            name = EXCLUDED.name,
+            service_type = EXCLUDED.service_type,
+            service_kind = EXCLUDED.service_kind,
+            provider_rate_per_1k_paise = EXCLUDED.provider_rate_per_1k_paise,
+            customer_rate_per_1k_paise = EXCLUDED.customer_rate_per_1k_paise,
+            markup_percent = EXCLUDED.markup_percent,
+            min_qty = EXCLUDED.min_qty,
+            max_qty = EXCLUDED.max_qty,
+            avg_time = EXCLUDED.avg_time,
+            start_time = EXCLUDED.start_time,
+            speed = EXCLUDED.speed,
+            refill_allowed = EXCLUDED.refill_allowed,
+            refill_label = EXCLUDED.refill_label,
+            cancel_allowed = EXCLUDED.cancel_allowed,
+            drop_rate = EXCLUDED.drop_rate,
+            description = EXCLUDED.description,
+            is_active = EXCLUDED.is_active,
+            updated_at = NOW()`,
+          [
+            svc.id,
+            svc.providerServiceId ?? null,
+            svc.providerName ?? 'luvsmm',
+            svc.providerCurrency ?? 'USD',
+            svc.platform,
+            svc.category,
+            svc.name,
+            svc.type,
+            svc.serviceKind ?? 'legacy_restricted',
+            providerRatePaise,
+            customerRatePaise,
+            svc.markupPercent ?? 25,
+            svc.min,
+            svc.max,
+            svc.avgTime,
+            svc.startTime,
+            svc.speed,
+            svc.refill,
+            svc.refillLabel,
+            svc.cancel,
+            svc.dropRate,
+            svc.description,
+            Boolean(svc.isActive),
+          ]
+        );
+      }
+      this.catalogSeeded = true;
+    })().finally(() => {
+      this.catalogSeedPromise = null;
+    });
+    await this.catalogSeedPromise;
   }
 
   async listCatalogServices(options?: { activeOnly?: boolean }): Promise<SmmService[]> {

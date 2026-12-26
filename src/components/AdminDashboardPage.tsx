@@ -32,16 +32,19 @@ import { GoogleSignInButton } from './GoogleSignInButton';
 import type {
   AdminAuditLog,
   AdminCustomerSummary,
+  AdminOrderLookupResult,
   AdminPaymentLedgerRow,
   AdminPaymentSessionRow,
   AdminStaffMember,
   BusinessExpenseCategory,
   BusinessExpenseRecord,
   ContactInquiry,
+  GatewayHealthDiagnostics,
   ManualAdjustmentRecord,
   OrderDispatchStatus,
   OrderStatus,
   OrderStatusHistoryItem,
+  PaymentTelemetrySummary,
   PlatformKey,
   ProviderCurrency,
   ServiceKind,
@@ -258,6 +261,16 @@ export const AdminDashboardPage: React.FC = () => {
     gatewayStatus: string;
     message: string;
   } | null>(null);
+  const [paymentTelemetry, setPaymentTelemetry] = useState<PaymentTelemetrySummary | null>(null);
+  const [canonicalWebhookUrl, setCanonicalWebhookUrl] = useState<string>('');
+  const [famgatewayConfiguredFlag, setFamgatewayConfiguredFlag] = useState<boolean | null>(null);
+  const [diagnostics, setDiagnostics] = useState<GatewayHealthDiagnostics | null>(null);
+  const [diagnosticsError, setDiagnosticsError] = useState<string>('');
+  const [runningHealthTest, setRunningHealthTest] = useState(false);
+  const [lookupOrderId, setLookupOrderId] = useState('');
+  const [lookupResult, setLookupResult] = useState<AdminOrderLookupResult | null>(null);
+  const [lookupError, setLookupError] = useState('');
+  const [lookingUpOrder, setLookingUpOrder] = useState(false);
 
   // Tickets & Inquiries
   const [supportSubTab, setSupportSubTab] = useState<'tickets' | 'inquiries'>('tickets');
@@ -404,9 +417,19 @@ export const AdminDashboardPage: React.FC = () => {
           const data = await adminFetch<{
             sessions: AdminPaymentSessionRow[];
             ledger: AdminPaymentLedgerRow[];
+            telemetry?: PaymentTelemetrySummary;
+            famgatewayConfigured?: boolean;
+            canonicalWebhookUrl?: string;
           }>('payments');
           setSessions(data.sessions);
           setLedger(data.ledger);
+          if (data.telemetry) setPaymentTelemetry(data.telemetry);
+          if (typeof data.famgatewayConfigured === 'boolean') {
+            setFamgatewayConfiguredFlag(data.famgatewayConfigured);
+          }
+          if (data.canonicalWebhookUrl) {
+            setCanonicalWebhookUrl(data.canonicalWebhookUrl);
+          }
           if (data.ledger.length === 0 && data.sessions.some((s) => s.status !== 'paid')) {
             setPaymentSubTab('sessions');
           }
@@ -848,12 +871,14 @@ export const AdminDashboardPage: React.FC = () => {
         };
         sessions: AdminPaymentSessionRow[];
         ledger: AdminPaymentLedgerRow[];
+        telemetry?: PaymentTelemetrySummary;
       }>('payments', {
         method: 'POST',
         body: JSON.stringify({ action: 'recheck_session', sessionId }),
       });
       setSessions(res.sessions);
       setLedger(res.ledger);
+      if (res.telemetry) setPaymentTelemetry(res.telemetry);
       setLastPaymentDiag({
         sessionId: res.result.sessionId,
         outcome: res.result.outcome,
@@ -880,12 +905,14 @@ export const AdminDashboardPage: React.FC = () => {
         creditedCount: number;
         sessions: AdminPaymentSessionRow[];
         ledger: AdminPaymentLedgerRow[];
+        telemetry?: PaymentTelemetrySummary;
       }>('payments', {
         method: 'POST',
         body: JSON.stringify({ action: 'recheck_all_unpaid' }),
       });
       setSessions(res.sessions);
       setLedger(res.ledger);
+      if (res.telemetry) setPaymentTelemetry(res.telemetry);
       toast(
         res.checkedCount === 0
           ? 'No pending or expired FamGateway QR sessions to check.'
@@ -896,6 +923,62 @@ export const AdminDashboardPage: React.FC = () => {
       toast(err instanceof Error ? err.message : 'Batch payment check failed.', 'error');
     } finally {
       setRecheckingAllPayments(false);
+    }
+  };
+
+  const handleRunGatewayDiagnostics = async () => {
+    setRunningHealthTest(true);
+    setDiagnosticsError('');
+    try {
+      const res = await adminFetch<{ diagnostics: GatewayHealthDiagnostics }>('payments', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'gateway_health' }),
+      });
+      setDiagnostics(res.diagnostics);
+      setPaymentTelemetry(res.diagnostics.telemetry);
+      const healthy =
+        res.diagnostics.gateway.configured &&
+        res.diagnostics.gateway.reachable &&
+        res.diagnostics.gateway.apiKeyAccepted &&
+        res.diagnostics.webhook.signatureVerified &&
+        res.diagnostics.webhook.reachable;
+      toast(
+        healthy
+          ? 'FamGateway API and live webhook endpoint passed health checks.'
+          : 'Gateway health check completed with warnings. Review details below.',
+        healthy ? 'success' : 'error'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to run gateway health diagnostics.';
+      setDiagnosticsError(msg);
+      toast(msg, 'error');
+    } finally {
+      setRunningHealthTest(false);
+    }
+  };
+
+  const handleLookupGatewayOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = lookupOrderId.trim();
+    if (!cleaned) {
+      setLookupError('Enter a FamGateway external order ID to inspect.');
+      return;
+    }
+    setLookingUpOrder(true);
+    setLookupError('');
+    try {
+      const res = await adminFetch<{ lookup: AdminOrderLookupResult }>('payments', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'lookup_order', orderId: cleaned }),
+      });
+      setLookupResult(res.lookup);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to fetch order status from FamGateway.';
+      setLookupResult(null);
+      setLookupError(msg);
+      toast(msg, 'error');
+    } finally {
+      setLookingUpOrder(false);
     }
   };
 
@@ -1600,7 +1683,17 @@ export const AdminDashboardPage: React.FC = () => {
                       </span>
                     </div>
                     <div className="py-2 space-y-1.5">
-                      <div className="text-slate-600 font-medium">FamGateway Webhook Endpoint</div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-600 font-medium">FamGateway Webhook Endpoint</span>
+                        <button
+                          type="button"
+                          onClick={() => setTab('payments')}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-violet-700 hover:text-violet-900 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <span>Open Live Health Tools</span>
+                          <ArrowUpRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                       <div className="flex items-center gap-2">
                         <code className="flex-1 px-2.5 py-1.5 rounded bg-slate-50 border border-slate-200 font-mono text-[11px] text-slate-800 truncate">
                           {webhookUrl}
@@ -2227,7 +2320,289 @@ export const AdminDashboardPage: React.FC = () => {
 
           {/* TAB 4: PAYMENTS & LEDGER */}
           {tab === 'payments' && (
-            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="space-y-4">
+              {/* Gateway & Webhook Health Diagnostics */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 text-violet-600 shrink-0" />
+                      <h2 className="text-base font-bold text-slate-900">Gateway &amp; Webhook Health Diagnostics</h2>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Verify live FamGateway API connectivity, HMAC webhook signature handling, and inspect any external order ID with zero balance side effects.
+                      {diagnostics?.checkedAt ? (
+                        <span className="font-mono text-[11px] text-slate-600">
+                          {' '}· Last tested {formatDateTime(diagnostics.checkedAt)}
+                        </span>
+                      ) : null}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRunGatewayDiagnostics}
+                    disabled={runningHealthTest}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {runningHealthTest ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Activity className="h-3.5 w-3.5" />
+                    )}
+                    <span>{runningHealthTest ? 'Running Live Probes…' : 'Test Gateway & Webhook'}</span>
+                  </button>
+                </div>
+
+                {/* 4-column Telemetry & Status Summary */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1 border-t border-slate-100">
+                  <div className="pt-2 space-y-1">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">FamGateway API</div>
+                    {diagnostics ? (
+                      <div className={`flex items-center gap-1.5 text-xs font-bold ${
+                        diagnostics.gateway.configured && diagnostics.gateway.reachable && diagnostics.gateway.apiKeyAccepted
+                          ? 'text-emerald-700'
+                          : 'text-red-700'
+                      }`}>
+                        {diagnostics.gateway.configured && diagnostics.gateway.reachable && diagnostics.gateway.apiKeyAccepted ? (
+                          <Check className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>
+                          {!diagnostics.gateway.configured
+                            ? 'Key Missing'
+                            : !diagnostics.gateway.reachable
+                              ? 'Unreachable'
+                              : !diagnostics.gateway.apiKeyAccepted
+                                ? 'Key Rejected'
+                                : 'Ready'}
+                        </span>
+                        <span className="font-mono tabular-nums text-[11px] text-slate-500 font-medium">
+                          · {diagnostics.gateway.latencyMs}ms
+                        </span>
+                      </div>
+                    ) : (
+                      <div className={`flex items-center gap-1.5 text-xs font-semibold ${
+                        famgatewayConfiguredFlag === false ? 'text-amber-700' : 'text-slate-700'
+                      }`}>
+                        <span>{famgatewayConfiguredFlag === false ? 'Missing API Key' : 'Key Set · Not Probed'}</span>
+                      </div>
+                    )}
+                    <div className="text-[11px] text-slate-500 font-mono tabular-nums truncate">
+                      {diagnostics
+                        ? `HTTP ${diagnostics.gateway.httpStatus ?? 'ERR'}`
+                        : 'Click Test to verify live key'}
+                    </div>
+                  </div>
+
+                  <div className="pt-2 space-y-1">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Webhook Endpoint</div>
+                    {diagnostics ? (
+                      <div className={`flex items-center gap-1.5 text-xs font-bold ${
+                        diagnostics.webhook.signatureVerified && diagnostics.webhook.reachable
+                          ? 'text-emerald-700'
+                          : 'text-red-700'
+                      }`}>
+                        {diagnostics.webhook.signatureVerified && diagnostics.webhook.reachable ? (
+                          <Check className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>
+                          {diagnostics.webhook.signatureVerified && diagnostics.webhook.reachable
+                            ? 'HMAC + HTTP 200'
+                            : !diagnostics.webhook.signatureVerified
+                              ? 'HMAC Check Failed'
+                              : 'Endpoint Error'}
+                        </span>
+                        <span className="font-mono tabular-nums text-[11px] text-slate-500 font-medium">
+                          · {diagnostics.webhook.latencyMs}ms
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="text-xs font-semibold text-slate-700">Raw-Body HMAC Ready</div>
+                    )}
+                    <div className="text-[11px] text-slate-500 font-mono truncate" title={diagnostics?.webhook.url || canonicalWebhookUrl || webhookUrl}>
+                      {diagnostics?.webhook.url || canonicalWebhookUrl || webhookUrl}
+                    </div>
+                  </div>
+
+                  <div className="pt-2 space-y-1">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Webhook Credits</div>
+                    <div className="text-sm font-bold font-mono tabular-nums text-slate-900">
+                      {paymentTelemetry?.webhookCreditCount ?? ledger.filter((l) => l.source === 'webhook').length}
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono">
+                      {paymentTelemetry?.lastWebhookCreditAt
+                        ? `Last ${formatDateTime(paymentTelemetry.lastWebhookCreditAt)}`
+                        : 'No webhook credits yet'}
+                    </div>
+                  </div>
+
+                  <div className="pt-2 space-y-1">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Auto-Poll Credits</div>
+                    <div className="text-sm font-bold font-mono tabular-nums text-slate-900">
+                      {paymentTelemetry?.pollCreditCount ?? ledger.filter((l) => l.source === 'poll').length}
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono">
+                      {paymentTelemetry?.lastPollCreditAt
+                        ? `Last ${formatDateTime(paymentTelemetry.lastPollCreditAt)}`
+                        : 'No fallback poll credits yet'}
+                    </div>
+                  </div>
+                </div>
+
+                {diagnosticsError && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="h-4 w-4 text-red-700 shrink-0" />
+                      <span>{diagnosticsError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleRunGatewayDiagnostics}
+                      className="px-2.5 py-1 rounded border border-red-300 bg-white text-red-800 font-semibold hover:bg-red-100 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {diagnostics && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 divide-y divide-slate-200 text-xs">
+                    <div className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5">
+                      <div className="font-semibold text-slate-800">
+                        FamGateway Verify API
+                        <span className="font-mono font-normal text-slate-500">
+                          {' '}· HTTP {diagnostics.gateway.httpStatus ?? 'ERR'} · {diagnostics.gateway.latencyMs}ms
+                        </span>
+                      </div>
+                      <div className="text-slate-700">{diagnostics.gateway.message}</div>
+                    </div>
+                    <div className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5">
+                      <div className="font-semibold text-slate-800">
+                        Live Signed Webhook Probe
+                        <span className="font-mono font-normal text-slate-500">
+                          {' '}· HTTP {diagnostics.webhook.httpStatus ?? 'ERR'} · {diagnostics.webhook.latencyMs}ms · DB {diagnostics.webhook.dbLookupOk ? 'OK' : 'FAIL'}
+                        </span>
+                      </div>
+                      <div className="text-slate-700">{diagnostics.webhook.message}</div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Direct FamGateway Order Lookup Inspector */}
+                <div className="pt-3 border-t border-slate-100 space-y-3">
+                  <form onSubmit={handleLookupGatewayOrder} className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                    <div className="relative flex-1 max-w-lg">
+                      <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={lookupOrderId}
+                        onChange={(e) => setLookupOrderId(e.target.value)}
+                        placeholder="Inspect FamGateway external order ID (e.g. FG173520...)"
+                        className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-violet-600"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={lookingUpOrder || !lookupOrderId.trim()}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {lookingUpOrder ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
+                      <span>{lookingUpOrder ? 'Fetching…' : 'Fetch Status'}</span>
+                    </button>
+                  </form>
+
+                  {lookupError && (
+                    <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-900 flex items-center justify-between gap-2">
+                      <span>{lookupError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setLookupError('')}
+                        aria-label="Dismiss lookup error"
+                        className="text-red-700 hover:text-red-900 cursor-pointer shrink-0"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  {lookupResult && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-semibold text-slate-900">
+                          Order <span className="font-mono">{lookupResult.externalOrderId}</span>
+                          <span className="font-mono font-normal text-slate-500">
+                            {' '}· HTTP {lookupResult.gatewayHttpStatus ?? 'ERR'} · Gateway status: {lookupResult.gatewayRawStatus || 'UNKNOWN'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setLookupResult(null)}
+                          aria-label="Close order lookup result"
+                          className="text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-200">
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">FamGateway Response</div>
+                          <div className="text-slate-800">{lookupResult.message}</div>
+                          <div className="font-mono text-[11px] text-slate-600 tabular-nums">
+                            State:{' '}
+                            {lookupResult.isPaid
+                              ? 'PAID'
+                              : lookupResult.isPending
+                                ? 'PENDING'
+                                : lookupResult.isExpired
+                                  ? 'EXPIRED'
+                                  : lookupResult.isFailed
+                                    ? 'FAILED'
+                                    : 'UNCLASSIFIED'}
+                            {lookupResult.paidAmountInr !== null ? ` · ₹${lookupResult.paidAmountInr.toFixed(2)}` : ''}
+                            {lookupResult.paymentRef ? ` · Ref ${lookupResult.paymentRef}` : ''}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Local Neon QR Session</div>
+                          {lookupResult.matchedSession ? (
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <div className="font-mono text-slate-900 font-semibold">
+                                  {lookupResult.matchedSession.sessionId} · {lookupResult.matchedSession.status.toUpperCase()}
+                                </div>
+                                <div className="text-[11px] text-slate-600 font-mono tabular-nums">
+                                  {lookupResult.matchedSession.email} · Credit ₹{lookupResult.matchedSession.totalCreditInr.toFixed(2)} (Pay ₹{(lookupResult.matchedSession.payableAmountInr ?? lookupResult.matchedSession.amountInr).toFixed(2)})
+                                </div>
+                              </div>
+                              {lookupResult.matchedSession.status !== 'paid' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRecheckPaymentSession(lookupResult.matchedSession!.sessionId)}
+                                  disabled={recheckingSessionId === lookupResult.matchedSession.sessionId}
+                                  className="px-2.5 py-1.5 rounded-lg bg-violet-600 text-white text-[11px] font-semibold hover:bg-violet-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  {recheckingSessionId === lookupResult.matchedSession.sessionId
+                                    ? 'Verifying…'
+                                    : 'Verify & Credit'}
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="text-slate-600">No local QR session matches this external order ID.</div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">FamGateway Payments &amp; Ledger</h2>
@@ -2465,6 +2840,7 @@ export const AdminDashboardPage: React.FC = () => {
                   </table>
                 </div>
               )}
+              </div>
             </div>
           )}
 

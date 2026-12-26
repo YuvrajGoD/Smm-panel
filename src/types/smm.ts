@@ -241,6 +241,52 @@ export interface AdminPaymentLedgerRow {
   verifiedAt: string;
 }
 
+export interface PaymentTelemetrySummary {
+  webhookCreditCount: number;
+  lastWebhookCreditAt: string | null;
+  pollCreditCount: number;
+  lastPollCreditAt: string | null;
+}
+
+export interface GatewayHealthDiagnostics {
+  checkedAt: string;
+  gateway: {
+    configured: boolean;
+    reachable: boolean;
+    apiKeyAccepted: boolean;
+    httpStatus: number | null;
+    latencyMs: number;
+    message: string;
+  };
+  webhook: {
+    url: string;
+    signatureVerified: boolean;
+    rawBodyChecked: boolean;
+    dbLookupOk: boolean;
+    reachable: boolean;
+    httpStatus: number | null;
+    latencyMs: number;
+    message: string;
+  };
+  telemetry: PaymentTelemetrySummary;
+}
+
+export interface AdminOrderLookupResult {
+  externalOrderId: string;
+  gatewayOk: boolean;
+  gatewayHttpStatus: number | null;
+  gatewayRawStatus: string;
+  isPaid: boolean;
+  isPending: boolean;
+  isExpired: boolean;
+  isFailed: boolean;
+  paidAmountInr: number | null;
+  paymentRef: string | null;
+  returnedOrderId: string | null;
+  message: string;
+  matchedSession: AdminPaymentSessionRow | null;
+}
+
 export interface WalletDeposit {
   id: string;
   method:

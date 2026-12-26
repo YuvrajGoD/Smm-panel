@@ -8,10 +8,13 @@ import {
   handleFamGatewayWebhook,
   handlePaymentsConfig,
   handleWalletSummary,
+  reconcileFamGatewaySession,
 } from './famgatewayHandlers.ts';
+import { handleCatalog } from './siteHandlers.ts';
 import { EphemeralSerializedStore, type QrSessionRecord } from './paymentStore.ts';
 import {
   clearRateLimitsForTests,
+  getFamGatewayConfig,
   verifyHmacSignatureBuffer,
   type ApiRequest,
   type ApiResponse,
@@ -754,4 +757,394 @@ test('handleWalletSummary auto-reconciles recent ₹5 session when FamGateway re
     else process.env.FAMGATEWAY_API_KEY = prevKey;
   }
 });
+
+test('GET & POST /api/admin?route=payments expose telemetry, gateway_health probes, lookup_order, and enforce admin RBAC', async () => {
+  clearRateLimitsForTests();
+  const prevKey = process.env.FAMGATEWAY_API_KEY;
+  process.env.FAMGATEWAY_API_KEY = TEST_API_KEY;
+  try {
+    const store = new EphemeralSerializedStore();
+    await store.saveSession(
+      makeSession({
+        sessionId: 'QRDIAGWEBHOOK1',
+        uid: 'user_diag_1',
+        email: 'diag1@example.com',
+        externalOrderId: 'FG_DIAG_WH_1',
+        amountInr: 100,
+        amountPaise: 10000,
+        payableAmountInr: 100,
+        payableAmountPaise: 10000,
+        totalCreditInr: 100,
+        totalCreditPaise: 10000,
+        status: 'pending',
+      })
+    );
+    const creditRes = await store.applyServerVerifiedCreditAtomic({
+      sessionId: 'QRDIAGWEBHOOK1',
+      gatewayOrderId: 'FG_DIAG_WH_1',
+      transactionReference: 'UTR_DIAG_WH_1',
+      verifiedAmountPaise: 10000,
+      currency: 'INR',
+      source: 'webhook',
+    });
+    assert.equal(creditRes.outcome, 'credited');
+
+    await store.saveSession(
+      makeSession({
+        sessionId: 'QRDIAGPENDING1',
+        uid: 'user_diag_2',
+        email: 'diag2@example.com',
+        externalOrderId: 'FG_DIAG_PENDING_1',
+        amountInr: 50,
+        amountPaise: 5000,
+        payableAmountInr: 50.02,
+        payableAmountPaise: 5002,
+        totalCreditInr: 50,
+        totalCreditPaise: 5000,
+        status: 'pending',
+      })
+    );
+
+    const verifyOwner = async () => ({ uid: 'owner_1', email: 'yuvrajfack@gmail.com' });
+    const verifyCustomer = async () => ({ uid: 'cust_1', email: 'customer@example.com' });
+
+    // 1) Non-admin customer must receive 403 on gateway_health
+    const forbiddenRes = makeMockRes();
+    await handleAdmin(
+      makeMockReq({
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:3000',
+          host: 'localhost:3000',
+        },
+        rawBody: Buffer.from(JSON.stringify({ action: 'gateway_health' }), 'utf8'),
+      }),
+      forbiddenRes.res,
+      'payments',
+      { store, verifyUser: verifyCustomer }
+    );
+    assert.equal(forbiddenRes.statusCode, 403);
+
+    // 2) Unauthenticated caller must receive 401
+    const unauthRes = makeMockRes();
+    await handleAdmin(
+      makeMockReq({ method: 'GET' }),
+      unauthRes.res,
+      'payments',
+      { store, verifyUser: async () => null }
+    );
+    assert.equal(unauthRes.statusCode, 401);
+
+    // 3) GET payments returns telemetry + canonicalWebhookUrl
+    const getRes = makeMockRes();
+    await handleAdmin(
+      makeMockReq({ method: 'GET' }),
+      getRes.res,
+      'payments',
+      { store, verifyUser: verifyOwner }
+    );
+    assert.equal(getRes.statusCode, 200);
+    assert.equal(getRes.jsonBody.famgatewayConfigured, true);
+    assert.match(String(getRes.jsonBody.canonicalWebhookUrl), /\/api\/payments\/famgateway\/webhook$/);
+    const telemetry = getRes.jsonBody.telemetry as Record<string, unknown>;
+    assert.equal(telemetry.webhookCreditCount, 1);
+    assert.equal(telemetry.pollCreditCount, 0);
+    assert.ok(typeof telemetry.lastWebhookCreditAt === 'string');
+
+    // 4) POST gateway_health with healthy API + real self-hosted webhook handler
+    const healthyFetch: typeof fetch = async (input, init): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('verify-order.php')) {
+        return new Response(JSON.stringify({ status: 'error', message: 'Order not found' }), { status: 404 });
+      }
+      if (url.endsWith('/api/payments/famgateway/webhook')) {
+        const headersObj: Record<string, string> = {};
+        if (init?.headers && typeof init.headers === 'object') {
+          for (const [k, v] of Object.entries(init.headers as Record<string, string>)) {
+            headersObj[k.toLowerCase()] = v;
+          }
+        }
+        const raw = Buffer.from(typeof init?.body === 'string' ? init.body : '', 'utf8');
+        const whRes = makeMockRes();
+        await handleFamGatewayWebhook(
+          makeMockReq({ method: 'POST', headers: headersObj, rawBody: raw }),
+          whRes.res,
+          { store }
+        );
+        return new Response(JSON.stringify(whRes.jsonBody), { status: whRes.statusCode });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const diagRes = makeMockRes();
+    await handleAdmin(
+      makeMockReq({
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:3000',
+          host: 'localhost:3000',
+        },
+        rawBody: Buffer.from(JSON.stringify({ action: 'gateway_health' }), 'utf8'),
+      }),
+      diagRes.res,
+      'payments',
+      { store, verifyUser: verifyOwner, fetchImpl: healthyFetch }
+    );
+    assert.equal(diagRes.statusCode, 200);
+    const diag = diagRes.jsonBody.diagnostics as {
+      gateway: Record<string, unknown>;
+      webhook: Record<string, unknown>;
+      telemetry: Record<string, unknown>;
+    };
+    assert.equal(diag.gateway.configured, true);
+    assert.equal(diag.gateway.reachable, true);
+    assert.equal(diag.gateway.apiKeyAccepted, true);
+    assert.equal(diag.gateway.httpStatus, 404);
+    assert.equal(diag.webhook.signatureVerified, true);
+    assert.equal(diag.webhook.rawBodyChecked, true);
+    assert.equal(diag.webhook.dbLookupOk, true);
+    assert.equal(diag.webhook.reachable, true);
+    assert.equal(diag.webhook.httpStatus, 200);
+    // Health probe must NOT alter any balances or credit telemetry
+    assert.equal((await store.getWalletSummary('user_diag_1')).balancePaise, 10000);
+    assert.equal((await store.getWalletSummary('user_diag_2')).balancePaise, 0);
+    assert.equal(diag.telemetry.webhookCreditCount, 1);
+
+    // 5) POST gateway_health detects HTTP 401 rejected API key
+    const rejectedFetch: typeof fetch = async (input): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('verify-order.php')) {
+        return new Response(JSON.stringify({ status: 'error', message: 'Unauthorized API key' }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ received: true, matched: false }), { status: 200 });
+    };
+    const rejectedDiagRes = makeMockRes();
+    await handleAdmin(
+      makeMockReq({
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:3000',
+          host: 'localhost:3000',
+        },
+        rawBody: Buffer.from(JSON.stringify({ action: 'gateway_health' }), 'utf8'),
+      }),
+      rejectedDiagRes.res,
+      'payments',
+      { store, verifyUser: verifyOwner, fetchImpl: rejectedFetch }
+    );
+    assert.equal(rejectedDiagRes.statusCode, 200);
+    const rejectedDiag = rejectedDiagRes.jsonBody.diagnostics as { gateway: Record<string, unknown> };
+    assert.equal(rejectedDiag.gateway.reachable, true);
+    assert.equal(rejectedDiag.gateway.apiKeyAccepted, false);
+    assert.equal(rejectedDiag.gateway.httpStatus, 401);
+
+    // 6) POST lookup_order validates malformed ID and returns side-by-side matched session for valid ID
+    const badLookupRes = makeMockRes();
+    await handleAdmin(
+      makeMockReq({
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:3000',
+          host: 'localhost:3000',
+        },
+        rawBody: Buffer.from(JSON.stringify({ action: 'lookup_order', orderId: 'bad order!' }), 'utf8'),
+      }),
+      badLookupRes.res,
+      'payments',
+      { store, verifyUser: verifyOwner }
+    );
+    assert.equal(badLookupRes.statusCode, 400);
+
+    const lookupRes = makeMockRes();
+    await handleAdmin(
+      makeMockReq({
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:3000',
+          host: 'localhost:3000',
+        },
+        rawBody: Buffer.from(JSON.stringify({ action: 'lookup_order', orderId: 'FG_DIAG_PENDING_1' }), 'utf8'),
+      }),
+      lookupRes.res,
+      'payments',
+      {
+        store,
+        verifyUser: verifyOwner,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              status: 'success',
+              result: {
+                order_id: 'FG_DIAG_PENDING_1',
+                amount: '50.02',
+                status: 'PENDING',
+              },
+            }),
+            { status: 200 }
+          ),
+      }
+    );
+    assert.equal(lookupRes.statusCode, 200);
+    const lookup = lookupRes.jsonBody.lookup as Record<string, unknown>;
+    assert.equal(lookup.externalOrderId, 'FG_DIAG_PENDING_1');
+    assert.equal(lookup.gatewayOk, true);
+    assert.equal(lookup.isPending, true);
+    assert.equal(lookup.isPaid, false);
+    assert.equal((lookup.matchedSession as Record<string, unknown>).sessionId, 'QRDIAGPENDING1');
+
+    const logs = await store.listAdminAuditLogs(20);
+    assert.equal(logs.some((l) => l.action === 'gateway_health_checked'), true);
+    assert.equal(logs.some((l) => l.action === 'gateway_order_looked_up' && l.targetId === 'FG_DIAG_PENDING_1'), true);
+  } finally {
+    if (prevKey === undefined) delete process.env.FAMGATEWAY_API_KEY;
+    else process.env.FAMGATEWAY_API_KEY = prevKey;
+  }
+});
+
+test('reconcileFamGatewaySession recovers from transient HTTP 408, respects non-2xx guards, and surfaces checkout_paid_verify_timeout safely', async () => {
+  clearRateLimitsForTests();
+  const prevKey = process.env.FAMGATEWAY_API_KEY;
+  process.env.FAMGATEWAY_API_KEY = `"${TEST_API_KEY}"`;
+  try {
+    assert.equal(getFamGatewayConfig()?.apiKey, TEST_API_KEY);
+    const store = new EphemeralSerializedStore();
+
+    // 1) Transient 408 followed by 200 PAID on retry succeeds automatically
+    const s1 = makeSession({
+      sessionId: 'QR408RETRY1',
+      uid: 'user_408_1',
+      email: 'u408_1@example.com',
+      externalOrderId: 'FG_408_RETRY_1',
+      amountInr: 50,
+      amountPaise: 5000,
+      payableAmountInr: 50,
+      payableAmountPaise: 5000,
+      totalCreditInr: 50,
+      totalCreditPaise: 5000,
+    });
+    await store.saveSession(s1);
+    let attempts1 = 0;
+    const retryRes = await reconcileFamGatewaySession({
+      session: s1,
+      store,
+      source: 'poll',
+      fetchImpl: async () => {
+        attempts1 += 1;
+        if (attempts1 === 1) {
+          return new Response('', { status: 408 });
+        }
+        return new Response(
+          JSON.stringify({
+            status: 'success',
+            result: {
+              order_id: 'FG_408_RETRY_1',
+              amount: '50.00',
+              status: 'PAID',
+              utr: 'UTR408RECOVERED',
+            },
+          }),
+          { status: 200 }
+        );
+      },
+    });
+    assert.equal(attempts1, 2);
+    assert.equal(retryRes.outcome, 'credited');
+    assert.equal((await store.getWalletSummary('user_408_1')).balancePaise, 5000);
+
+    // 2) HTTP 408 with explicit expired JSON marks expired cleanly instead of gateway_unavailable
+    const s2 = makeSession({
+      sessionId: 'QR408EXP1',
+      uid: 'user_408_2',
+      email: 'u408_2@example.com',
+      externalOrderId: 'FG_408_EXP_1',
+      amountInr: 25,
+      amountPaise: 2500,
+      payableAmountInr: 25,
+      payableAmountPaise: 2500,
+      totalCreditInr: 25,
+      totalCreditPaise: 2500,
+    });
+    await store.saveSession(s2);
+    const expRes = await reconcileFamGatewaySession({
+      session: s2,
+      store,
+      source: 'poll',
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ status: 'expired', message: 'Order expired' }), { status: 408 }),
+    });
+    assert.equal(expRes.outcome, 'expired');
+    assert.equal((await store.getSession('QR408EXP1'))?.status, 'expired');
+    assert.equal((await store.getWalletSummary('user_408_2')).balancePaise, 0);
+
+    // 3) Persistent 408 on verify-order + checkout-status=PAID never auto-credits without UTR; reports checkout_paid_verify_timeout
+    const s3 = makeSession({
+      sessionId: 'QR408CHK1',
+      uid: 'user_408_3',
+      email: 'u408_3@example.com',
+      externalOrderId: 'FG_408_CHK_1',
+      amountInr: 100,
+      amountPaise: 10000,
+      payableAmountInr: 100,
+      payableAmountPaise: 10000,
+      totalCreditInr: 100,
+      totalCreditPaise: 10000,
+    });
+    await store.saveSession(s3);
+    const chkRes = await reconcileFamGatewaySession({
+      session: s3,
+      store,
+      source: 'poll',
+      fetchImpl: async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('checkout-status.php')) {
+          return new Response(
+            JSON.stringify({
+              status: 'paid',
+              order_id: 'FG_408_CHK_1',
+              amount: '100.00',
+              utr: 'UTR_FROM_CHECKOUT_PUBLIC',
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response('', { status: 408 });
+      },
+    });
+    assert.equal(chkRes.outcome, 'gateway_error');
+    assert.equal(chkRes.gatewayStatus, 'checkout_paid_verify_timeout');
+    assert.equal((await store.getWalletSummary('user_408_3')).balancePaise, 0);
+  } finally {
+    if (prevKey === undefined) delete process.env.FAMGATEWAY_API_KEY;
+    else process.env.FAMGATEWAY_API_KEY = prevKey;
+  }
+});
+
+test('handleCatalog retries transient DB failure and serves static fallback safely without exposing wholesale data', async () => {
+  clearRateLimitsForTests();
+  const baseStore = new EphemeralSerializedStore();
+  let calls = 0;
+  const flakyStore = Object.assign(Object.create(Object.getPrototypeOf(baseStore)), baseStore, {
+    async listCatalogServices() {
+      calls += 1;
+      throw new Error('simulated neon cold start timeout');
+    },
+  });
+
+  const catRes = makeMockRes();
+  await handleCatalog(makeMockReq({ method: 'GET' }), catRes.res, { store: flakyStore });
+  assert.equal(calls, 2);
+  assert.equal(catRes.statusCode, 200);
+  assert.equal(catRes.jsonBody.fallback, true);
+  const services = catRes.jsonBody.services as Array<Record<string, unknown>>;
+  assert.ok(services.length > 0);
+  assert.equal('providerRatePer1kInr' in services[0], false);
+  assert.equal('providerServiceId' in services[0], false);
+});
+
+
 

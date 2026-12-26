@@ -245,9 +245,9 @@ export function isSafeExternalHttpsUrl(rawUrl: string): string | null {
  * uses `FAMGATEWAY_API_KEY` directly — no separate webhook secret exists.
  */
 export function getFamGatewayConfig(): { apiKey: string; baseUrl: string } | null {
-  const apiKey = (process.env.FAMGATEWAY_API_KEY || '').trim();
+  const apiKey = normalizeEnvValue(process.env.FAMGATEWAY_API_KEY);
   if (!apiKey) return null;
-  const rawBase = (process.env.FAMGATEWAY_BASE_URL || 'https://famgateway.in').trim();
+  const rawBase = normalizeEnvValue(process.env.FAMGATEWAY_BASE_URL) || 'https://famgateway.in';
   const baseUrl = isSafeExternalHttpsUrl(rawBase);
   if (!baseUrl) return null;
   return { apiKey, baseUrl };

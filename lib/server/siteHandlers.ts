@@ -1,3 +1,4 @@
+import { isCatalogServiceOrderable, SMM_SERVICES } from '../../src/data/services.ts';
 import { toPublicService } from '../../src/utils/panelLogic.ts';
 import { fetchLuvSmmOrderStatus } from './luvsmmClient.ts';
 import {
@@ -46,8 +47,23 @@ export async function handleCatalog(
       totalActive: publicServices.length,
     });
   } catch {
-    auditLog('database_read_failed', { route: 'catalog' });
-    sendJson(res, 503, { error: 'Unable to load services catalog right now.' });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    try {
+      const services = await store.listCatalogServices({ activeOnly: true });
+      const publicServices = services.map(toPublicService);
+      sendJson(res, 200, {
+        services: publicServices,
+        totalActive: publicServices.length,
+      });
+    } catch {
+      auditLog('catalog_static_fallback', { route: 'catalog' });
+      const publicServices = SMM_SERVICES.filter(isCatalogServiceOrderable).map(toPublicService);
+      sendJson(res, 200, {
+        services: publicServices,
+        totalActive: publicServices.length,
+        fallback: true,
+      });
+    }
   }
 }
 

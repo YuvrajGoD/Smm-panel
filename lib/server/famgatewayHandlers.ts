@@ -24,6 +24,7 @@ import {
   getSingleHeader,
   isAllowedBrowserOrigin,
   isAppCheckConfigured,
+  isProviderAuthError,
   readJsonBody,
   readRawBodyBuffer,
   recordSuspiciousSignal,
@@ -33,17 +34,28 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from './security.ts';
+import type {
+  AdminOrderLookupResult,
+  GatewayHealthDiagnostics,
+  PaymentTelemetrySummary,
+} from '../../src/types/smm.ts';
 
 export interface ServerVerifyOutcome {
   ok: boolean;
   transientError?: boolean;
   httpStatus?: number;
+  checkoutHintPaid?: boolean;
   result?: FamGatewayStatusCheckResult;
 }
+
+const DEFAULT_FG_RETRY_DELAYS_MS = [250, 500];
 
 /**
  * Performs an independent server-to-server call to FamGateway's documented
  * `GET /api/verify-order.php?order_id=<id>` endpoint using `X-Api-Key`.
+ * Retries transient 408/429/5xx/network errors, checks non-2xx JSON status bodies
+ * (without ever crediting on non-2xx), and falls back to read-only `checkout-status.php`
+ * status hints when `verify-order` repeatedly times out with 408/5xx.
  */
 export async function verifyFamGatewayOrderServerSide(params: {
   baseUrl: string;
@@ -52,41 +64,535 @@ export async function verifyFamGatewayOrderServerSide(params: {
   expectedPayablePaise: number;
   expectedBaseAmountPaise?: number;
   fetchImpl?: typeof fetch;
+  retryDelaysMs?: number[];
 }): Promise<ServerVerifyOutcome> {
   const fetchFn = params.fetchImpl ?? fetch;
+  const retryDelays = params.retryDelaysMs ?? DEFAULT_FG_RETRY_DELAYS_MS;
+  const encodedOrderId = encodeURIComponent(params.orderId);
+  const attempts: Array<{ url: string; delayBeforeMs: number }> = [
+    { url: `${params.baseUrl}/api/verify-order.php?order_id=${encodedOrderId}`, delayBeforeMs: 0 },
+    {
+      url: `${params.baseUrl}/api/verify-order.php?order_id=${encodedOrderId}`,
+      delayBeforeMs: retryDelays[0] ?? 250,
+    },
+    {
+      url: `${params.baseUrl}/api/verify-order?order_id=${encodedOrderId}`,
+      delayBeforeMs: retryDelays[1] ?? 500,
+    },
+  ];
+
+  let lastHttpStatus = 502;
+  let lastTransient = true;
+
+  for (const attempt of attempts) {
+    if (attempt.delayBeforeMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, attempt.delayBeforeMs));
+    }
+    try {
+      const resp = await fetchFn(attempt.url, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'X-Api-Key': params.apiKey,
+          Authorization: `Bearer ${params.apiKey}`,
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+
+      const rawText = await resp.text().catch(() => '');
+      let rawJson: unknown = null;
+      if (rawText) {
+        try {
+          rawJson = JSON.parse(rawText);
+        } catch {
+          rawJson = null;
+        }
+      }
+
+      if (resp.ok) {
+        if (!rawJson || typeof rawJson !== 'object') {
+          lastHttpStatus = 502;
+          lastTransient = true;
+          continue;
+        }
+        const result = evaluateFamGatewayStatusPayload(rawJson, {
+          expectedPayablePaise: params.expectedPayablePaise,
+          expectedBaseAmountPaise: params.expectedBaseAmountPaise,
+          expectedOrderId: params.orderId,
+          allowOrderRefFallback: true,
+        });
+        return { ok: true, result };
+      }
+
+      lastHttpStatus = resp.status;
+      lastTransient = resp.status >= 500 || resp.status === 429 || resp.status === 408;
+
+      if (resp.status === 401 || resp.status === 403) {
+        return { ok: false, transientError: false, httpStatus: resp.status };
+      }
+
+      // Some FamGateway versions return HTTP 408/400/410 with a JSON `{ status: "expired" | "timeout" }` body.
+      // Never treat a non-2xx payload as paid, but do surface explicit expired/failed states cleanly.
+      if (rawJson && typeof rawJson === 'object') {
+        const evaluatedNonOk = evaluateFamGatewayStatusPayload(rawJson, {
+          expectedPayablePaise: params.expectedPayablePaise,
+          expectedBaseAmountPaise: params.expectedBaseAmountPaise,
+          expectedOrderId: params.orderId,
+          allowOrderRefFallback: true,
+        });
+        if (evaluatedNonOk.isExpired || evaluatedNonOk.isFailed) {
+          return {
+            ok: true,
+            result: {
+              ...evaluatedNonOk,
+              isPaid: false,
+            },
+          };
+        }
+      }
+
+      if (!lastTransient) {
+        return { ok: false, transientError: false, httpStatus: resp.status };
+      }
+    } catch {
+      lastHttpStatus = 502;
+      lastTransient = true;
+    }
+  }
+
+  // Read-only fallback check against public checkout-status.php when verify-order timed out (408/5xx).
+  // Security rule: NEVER auto-credit wallets from checkout-status.php; use only to distinguish expired/pending vs paid-awaiting-S2S.
+  if (lastTransient) {
+    try {
+      const checkoutUrl = `${params.baseUrl}/api/checkout-status.php?order_id=${encodedOrderId}`;
+      const statusResp = await fetchFn(checkoutUrl, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (statusResp.ok) {
+        const statusJson = (await statusResp.json().catch(() => null)) as unknown;
+        if (statusJson && typeof statusJson === 'object') {
+          const checkoutEval = evaluateFamGatewayStatusPayload(statusJson, {
+            expectedPayablePaise: params.expectedPayablePaise,
+            expectedBaseAmountPaise: params.expectedBaseAmountPaise,
+            expectedOrderId: params.orderId,
+            allowOrderRefFallback: true,
+          });
+          if (checkoutEval.isExpired || checkoutEval.isFailed) {
+            return {
+              ok: true,
+              result: {
+                ...checkoutEval,
+                isPaid: false,
+              },
+            };
+          }
+          if (checkoutEval.isPaid) {
+            return {
+              ok: false,
+              transientError: true,
+              httpStatus: lastHttpStatus,
+              checkoutHintPaid: true,
+            };
+          }
+          if (checkoutEval.isPending) {
+            return {
+              ok: true,
+              result: {
+                ...checkoutEval,
+                isPaid: false,
+                isPending: true,
+              },
+            };
+          }
+        }
+      }
+    } catch {
+      // Ignore fallback error and return original transient outcome
+    }
+  }
+
+  return { ok: false, transientError: lastTransient, httpStatus: lastHttpStatus };
+}
+
+export async function probeFamGatewayHealth(params?: {
+  fetchImpl?: typeof fetch;
+}): Promise<GatewayHealthDiagnostics['gateway']> {
+  const fg = getFamGatewayConfig();
+  if (!fg) {
+    return {
+      configured: false,
+      reachable: false,
+      apiKeyAccepted: false,
+      httpStatus: null,
+      latencyMs: 0,
+      message: 'FAMGATEWAY_API_KEY is not configured on the server.',
+    };
+  }
+
+  const fetchFn = params?.fetchImpl ?? fetch;
+  const startedAt = Date.now();
   try {
-    const verifyUrl = `${params.baseUrl}/api/verify-order.php?order_id=${encodeURIComponent(params.orderId)}`;
-    const resp = await fetchFn(verifyUrl, {
+    const probeUrl = `${fg.baseUrl}/api/verify-order.php?order_id=__PULSESMM_HEALTH_PROBE__`;
+    const resp = await fetchFn(probeUrl, {
       method: 'GET',
       headers: {
-        'X-Api-Key': params.apiKey,
-        Authorization: `Bearer ${params.apiKey}`,
+        'X-Api-Key': fg.apiKey,
+        Authorization: `Bearer ${fg.apiKey}`,
       },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(8000),
     });
+    const latencyMs = Math.max(1, Date.now() - startedAt);
 
-    if (!resp.ok) {
-      const transient = resp.status >= 500 || resp.status === 429 || resp.status === 408;
-      return { ok: false, transientError: transient, httpStatus: resp.status };
+    if (resp.status === 401 || resp.status === 403) {
+      return {
+        configured: true,
+        reachable: true,
+        apiKeyAccepted: false,
+        httpStatus: resp.status,
+        latencyMs,
+        message: `FamGateway reached (${latencyMs}ms), but rejected FAMGATEWAY_API_KEY (HTTP ${resp.status}).`,
+      };
     }
 
-    let rawJson: unknown;
+    if (resp.status === 429) {
+      return {
+        configured: true,
+        reachable: true,
+        apiKeyAccepted: true,
+        httpStatus: 429,
+        latencyMs,
+        message: `FamGateway API reachable (${latencyMs}ms), rate limit active — retry shortly.`,
+      };
+    }
+
+    if (resp.status === 408 || resp.status >= 500) {
+      return {
+        configured: true,
+        reachable: false,
+        apiKeyAccepted: false,
+        httpStatus: resp.status,
+        latencyMs,
+        message:
+          resp.status === 408
+            ? `FamGateway verify endpoint timed out (HTTP 408, ${latencyMs}ms). Retry in a moment or inspect order status directly.`
+            : `FamGateway server returned HTTP ${resp.status}.`,
+      };
+    }
+
+    const rawBody = await resp.text().catch(() => '');
+    let msgFromBody = '';
     try {
-      rawJson = await resp.json();
+      const parsed = JSON.parse(rawBody) as { message?: unknown; error?: unknown };
+      if (typeof parsed?.message === 'string') msgFromBody = parsed.message;
+      else if (typeof parsed?.error === 'string') msgFromBody = parsed.error;
     } catch {
-      return { ok: false, transientError: true, httpStatus: 502 };
+      msgFromBody = rawBody.slice(0, 120);
     }
 
-    const result = evaluateFamGatewayStatusPayload(rawJson, {
-      expectedPayablePaise: params.expectedPayablePaise,
-      expectedBaseAmountPaise: params.expectedBaseAmountPaise,
-      expectedOrderId: params.orderId,
+    if (isProviderAuthError(msgFromBody)) {
+      return {
+        configured: true,
+        reachable: true,
+        apiKeyAccepted: false,
+        httpStatus: resp.status,
+        latencyMs,
+        message: `FamGateway reached (${latencyMs}ms), but reported an API key authentication error.`,
+      };
+    }
+
+    return {
+      configured: true,
+      reachable: true,
+      apiKeyAccepted: true,
+      httpStatus: resp.status,
+      latencyMs,
+      message: `FamGateway API reachable and key accepted (${latencyMs}ms, HTTP ${resp.status}).`,
+    };
+  } catch {
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    return {
+      configured: true,
+      reachable: false,
+      apiKeyAccepted: false,
+      httpStatus: null,
+      latencyMs,
+      message: 'Could not reach FamGateway verify endpoint from this server (network or timeout error).',
+    };
+  }
+}
+
+export async function probeWebhookHealth(params: {
+  store: PaymentStore;
+  selfWebhookUrl: string;
+  fetchImpl?: typeof fetch;
+}): Promise<GatewayHealthDiagnostics['webhook']> {
+  const fg = getFamGatewayConfig();
+  if (!fg) {
+    return {
+      url: params.selfWebhookUrl,
+      signatureVerified: false,
+      rawBodyChecked: false,
+      dbLookupOk: false,
+      reachable: false,
+      httpStatus: null,
+      latencyMs: 0,
+      message: 'FAMGATEWAY_API_KEY is missing, so HMAC-SHA256 webhook verification cannot run.',
+    };
+  }
+
+  const probePayload = JSON.stringify({
+    order_id: '__PULSESMM_WEBHOOK_PROBE__',
+    status: 'pending',
+    amount: 1,
+    currency: 'INR',
+  });
+  const rawBuf = Buffer.from(probePayload, 'utf8');
+  const sig = crypto.createHmac('sha256', fg.apiKey).update(rawBuf).digest('hex');
+  const signatureVerified = verifyHmacSignatureBuffer(rawBuf, sig, fg.apiKey);
+
+  let dbLookupOk = false;
+  try {
+    await params.store.findSessionByExternalOrderId('__PULSESMM_WEBHOOK_PROBE__');
+    dbLookupOk = true;
+  } catch {
+    dbLookupOk = false;
+  }
+
+  const fetchFn = params.fetchImpl ?? fetch;
+  const startedAt = Date.now();
+  let reachable = false;
+  let rawBodyChecked = false;
+  let httpStatus: number | null = null;
+
+  try {
+    const resp = await fetchFn(params.selfWebhookUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-FamGateway-Signature': sig,
+      },
+      body: probePayload,
+      signal: AbortSignal.timeout(8000),
+    });
+    httpStatus = resp.status;
+    const json = (await resp.json().catch(() => null)) as { received?: boolean; matched?: boolean } | null;
+    if (resp.ok && json?.received === true && json?.matched === false) {
+      reachable = true;
+      rawBodyChecked = true;
+    }
+  } catch {
+    reachable = false;
+  }
+  const latencyMs = Math.max(1, Date.now() - startedAt);
+
+  let message: string;
+  if (reachable && rawBodyChecked && signatureVerified && dbLookupOk) {
+    message = `Webhook endpoint live & verified (${latencyMs}ms): HMAC-SHA256 raw-body check and database lookup passed.`;
+  } else if (httpStatus === 401 || httpStatus === 403) {
+    message = `Webhook endpoint returned HTTP ${httpStatus} — verify Deployment Protection is off for webhooks and FAMGATEWAY_API_KEY matches.`;
+  } else if (!dbLookupOk) {
+    message = 'Webhook HMAC crypto is valid, but database session lookup failed.';
+  } else {
+    message = `Webhook self-probe did not return expected confirmation (HTTP ${httpStatus ?? 'unreachable'}). Confirm ${params.selfWebhookUrl} is publicly deployed.`;
+  }
+
+  return {
+    url: params.selfWebhookUrl,
+    signatureVerified,
+    rawBodyChecked,
+    dbLookupOk,
+    reachable,
+    httpStatus,
+    latencyMs,
+    message,
+  };
+}
+
+export async function lookupFamGatewayOrderForAdmin(params: {
+  externalOrderId: string;
+  store: PaymentStore;
+  fetchImpl?: typeof fetch;
+}): Promise<AdminOrderLookupResult> {
+  const orderId = params.externalOrderId.trim();
+  const matched = await params.store.findSessionByExternalOrderId(orderId);
+  const matchedSession = matched
+    ? {
+        sessionId: matched.sessionId,
+        uid: matched.uid,
+        email: matched.email,
+        mode: matched.mode,
+        externalOrderId: matched.externalOrderId ?? null,
+        payableAmountInr: matched.payableAmountInr,
+        amountInr: matched.amountInr,
+        bonusInr: matched.bonusInr,
+        totalCreditInr: matched.totalCreditInr,
+        status: matched.status,
+        paymentRef: matched.paymentRef ?? null,
+        createdAt: new Date(matched.createdAt).toISOString(),
+        creditedAt: matched.creditedAt ?? null,
+      }
+    : null;
+
+  const fg = getFamGatewayConfig();
+  if (!fg) {
+    return {
+      externalOrderId: orderId,
+      gatewayOk: false,
+      gatewayHttpStatus: null,
+      gatewayRawStatus: 'not_configured',
+      isPaid: false,
+      isPending: false,
+      isExpired: false,
+      isFailed: false,
+      paidAmountInr: null,
+      paymentRef: null,
+      returnedOrderId: null,
+      message: 'FAMGATEWAY_API_KEY is not configured on this server.',
+      matchedSession,
+    };
+  }
+
+  const fetchFn = params.fetchImpl ?? fetch;
+  const encodedOrderId = encodeURIComponent(orderId);
+  const lookupUrls = [
+    `${fg.baseUrl}/api/verify-order.php?order_id=${encodedOrderId}`,
+    `${fg.baseUrl}/api/verify-order?order_id=${encodedOrderId}`,
+  ];
+  try {
+    let resp: Response | null = null;
+    for (let i = 0; i < lookupUrls.length; i++) {
+      if (i > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      const attemptResp = await fetchFn(lookupUrls[i], {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'X-Api-Key': fg.apiKey,
+          Authorization: `Bearer ${fg.apiKey}`,
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+      resp = attemptResp;
+      if (attemptResp.ok || (attemptResp.status !== 408 && attemptResp.status < 500)) {
+        break;
+      }
+    }
+
+    if (!resp || !resp.ok) {
+      const status = resp?.status ?? 502;
+      const rawErrText = resp ? await resp.text().catch(() => '') : '';
+      let parsedErrMsg = '';
+      if (rawErrText) {
+        try {
+          const parsedErr = JSON.parse(rawErrText) as { message?: unknown; error?: unknown; status?: unknown };
+          if (typeof parsedErr.message === 'string') parsedErrMsg = parsedErr.message;
+          else if (typeof parsedErr.error === 'string') parsedErrMsg = parsedErr.error;
+        } catch {
+          // ignore non-JSON error text
+        }
+      }
+      return {
+        externalOrderId: orderId,
+        gatewayOk: false,
+        gatewayHttpStatus: status,
+        gatewayRawStatus: `http_${status}`,
+        isPaid: false,
+        isPending: false,
+        isExpired: false,
+        isFailed: false,
+        paidAmountInr: null,
+        paymentRef: null,
+        returnedOrderId: null,
+        message: parsedErrMsg
+          ? `FamGateway returned HTTP ${status} for order ${orderId}: ${parsedErrMsg}`
+          : `FamGateway returned HTTP ${status} for order ${orderId}.`,
+        matchedSession,
+      };
+    }
+
+    const rawJson = (await resp.json().catch(() => null)) as unknown;
+    const initial = evaluateFamGatewayStatusPayload(rawJson, {
+      expectedPayablePaise: matched?.payableAmountPaise ?? 100,
+      expectedBaseAmountPaise: matched?.amountPaise,
+      expectedOrderId: orderId,
       allowOrderRefFallback: true,
     });
-    return { ok: true, result };
+    const evaluated =
+      !matched && initial.paidAmountPaise !== null
+        ? evaluateFamGatewayStatusPayload(rawJson, {
+            expectedPayablePaise: initial.paidAmountPaise,
+            expectedOrderId: orderId,
+            allowOrderRefFallback: true,
+          })
+        : initial;
+
+    return {
+      externalOrderId: orderId,
+      gatewayOk: true,
+      gatewayHttpStatus: resp.status,
+      gatewayRawStatus: evaluated.rawStatus,
+      isPaid: evaluated.isPaid,
+      isPending: evaluated.isPending,
+      isExpired: evaluated.isExpired,
+      isFailed: evaluated.isFailed,
+      paidAmountInr: evaluated.paidAmountInr,
+      paymentRef: evaluated.paymentRef,
+      returnedOrderId: evaluated.returnedOrderId,
+      message: evaluated.isPaid
+        ? `FamGateway reports PAID (₹${(evaluated.paidAmountInr ?? 0).toFixed(2)}, Ref: ${evaluated.paymentRef}).`
+        : evaluated.amountMismatch
+          ? `FamGateway status "${evaluated.rawStatus}" returned ₹${(evaluated.paidAmountInr ?? 0).toFixed(2)}, differing from session payable ₹${(matched?.payableAmountInr ?? 0).toFixed(2)}.`
+          : `FamGateway reports status "${evaluated.rawStatus}".`,
+      matchedSession,
+    };
   } catch {
-    return { ok: false, transientError: true, httpStatus: 502 };
+    return {
+      externalOrderId: orderId,
+      gatewayOk: false,
+      gatewayHttpStatus: null,
+      gatewayRawStatus: 'network_error',
+      isPaid: false,
+      isPending: false,
+      isExpired: false,
+      isFailed: false,
+      paidAmountInr: null,
+      paymentRef: null,
+      returnedOrderId: null,
+      message: 'Temporary network error contacting FamGateway.',
+      matchedSession,
+    };
   }
+}
+
+export function buildPaymentTelemetrySummary(
+  ledger: Array<{ source: 'webhook' | 'poll'; verifiedAt: string }>
+): PaymentTelemetrySummary {
+  let webhookCreditCount = 0;
+  let lastWebhookCreditAt: string | null = null;
+  let pollCreditCount = 0;
+  let lastPollCreditAt: string | null = null;
+  for (const row of ledger) {
+    if (row.source === 'webhook') {
+      webhookCreditCount += 1;
+      if (!lastWebhookCreditAt || Date.parse(row.verifiedAt) > Date.parse(lastWebhookCreditAt)) {
+        lastWebhookCreditAt = row.verifiedAt;
+      }
+    } else {
+      pollCreditCount += 1;
+      if (!lastPollCreditAt || Date.parse(row.verifiedAt) > Date.parse(lastPollCreditAt)) {
+        lastPollCreditAt = row.verifiedAt;
+      }
+    }
+  }
+  return {
+    webhookCreditCount,
+    lastWebhookCreditAt,
+    pollCreditCount,
+    lastPollCreditAt,
+  };
 }
 
 export interface ReconcileSessionResult {
@@ -182,12 +688,17 @@ export async function reconcileFamGatewaySession(params: {
       outcome: 'gateway_error',
       sessionId: session.sessionId,
       externalOrderId: session.externalOrderId,
-      gatewayStatus: verifyOutcome.transientError ? 'gateway_unavailable' : `http_${status}`,
+      gatewayStatus: verifyOutcome.checkoutHintPaid
+        ? 'checkout_paid_verify_timeout'
+        : verifyOutcome.transientError
+          ? 'gateway_unavailable'
+          : `http_${status}`,
       expectedAmountInr,
       paidAmountInr: null,
       paymentRef: null,
-      message:
-        status === 401 || status === 403
+      message: verifyOutcome.checkoutHintPaid
+        ? `FamGateway checkout reports payment completed, but verify-order.php timed out (HTTP ${status}). Retry Verify shortly, or confirm the UTR in your FamGateway dashboard and click Manual Credit.`
+        : status === 401 || status === 403
           ? 'FamGateway rejected the API key. Double-check FAMGATEWAY_API_KEY in server settings.'
           : status === 429
             ? 'FamGateway rate limit reached — please retry in a moment.'

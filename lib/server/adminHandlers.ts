@@ -8,7 +8,13 @@ import type {
   ServiceKind,
   SupportTicket,
 } from '../../src/types/smm.ts';
-import { reconcileFamGatewaySession } from './famgatewayHandlers.ts';
+import {
+  buildPaymentTelemetrySummary,
+  lookupFamGatewayOrderForAdmin,
+  probeFamGatewayHealth,
+  probeWebhookHealth,
+  reconcileFamGatewaySession,
+} from './famgatewayHandlers.ts';
 import {
   fetchLuvSmmBalance,
   fetchLuvSmmOrderStatus,
@@ -563,12 +569,79 @@ export async function handleAdmin(
     if (route === 'payments') {
       if (req.method === 'GET') {
         const payments = await store.listAllPaymentsForAdmin(150);
-        sendJson(res, 200, payments);
+        const telemetry = buildPaymentTelemetrySummary(payments.ledger);
+        sendJson(res, 200, {
+          ...payments,
+          telemetry,
+          famgatewayConfigured: Boolean(getFamGatewayConfig()),
+          canonicalWebhookUrl: `${getCanonicalAppUrl()}/api/payments/famgateway/webhook`,
+        });
         return;
       }
 
       const body = await readJsonBody(req);
       const action = typeof body?.action === 'string' ? body.action.trim() : '';
+
+      if (action === 'gateway_health') {
+        const selfWebhookUrl = `${getCanonicalAppUrl()}/api/payments/famgateway/webhook`;
+        const [gateway, webhook, payments] = await Promise.all([
+          probeFamGatewayHealth({ fetchImpl: deps?.fetchImpl }),
+          probeWebhookHealth({
+            store,
+            selfWebhookUrl,
+            fetchImpl: deps?.fetchImpl,
+          }),
+          store.listAllPaymentsForAdmin(200),
+        ]);
+        const telemetry = buildPaymentTelemetrySummary(payments.ledger);
+        const diagnostics = {
+          checkedAt: new Date().toISOString(),
+          gateway,
+          webhook,
+          telemetry,
+        };
+        await store.logAdminAction({
+          actorEmail: auth.admin.email,
+          action: 'gateway_health_checked',
+          targetType: 'payment_gateway',
+          targetId: 'famgateway',
+          details: {
+            gatewayReachable: gateway.reachable,
+            apiKeyAccepted: gateway.apiKeyAccepted,
+            webhookReachable: webhook.reachable,
+            signatureVerified: webhook.signatureVerified,
+          },
+        });
+        sendJson(res, 200, { diagnostics });
+        return;
+      }
+
+      if (action === 'lookup_order') {
+        const orderId = typeof body?.orderId === 'string' ? body.orderId.trim() : '';
+        if (!/^[a-zA-Z0-9_-]{2,128}$/.test(orderId)) {
+          sendJson(res, 400, { error: 'Enter a valid FamGateway order ID (2–128 alphanumeric/hyphen/underscore chars).' });
+          return;
+        }
+        const lookup = await lookupFamGatewayOrderForAdmin({
+          externalOrderId: orderId,
+          store,
+          fetchImpl: deps?.fetchImpl,
+        });
+        await store.logAdminAction({
+          actorEmail: auth.admin.email,
+          action: 'gateway_order_looked_up',
+          targetType: 'payment_order',
+          targetId: orderId,
+          details: {
+            gatewayOk: lookup.gatewayOk,
+            gatewayRawStatus: lookup.gatewayRawStatus,
+            isPaid: lookup.isPaid,
+            matchedSessionId: lookup.matchedSession?.sessionId ?? null,
+          },
+        });
+        sendJson(res, 200, { lookup });
+        return;
+      }
 
       if (action === 'recheck_session') {
         const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
@@ -600,7 +673,13 @@ export async function handleAdmin(
           },
         });
         const refreshed = await store.listAllPaymentsForAdmin(150);
-        sendJson(res, 200, { result, sessions: refreshed.sessions, ledger: refreshed.ledger });
+        const telemetry = buildPaymentTelemetrySummary(refreshed.ledger);
+        sendJson(res, 200, {
+          result,
+          sessions: refreshed.sessions,
+          ledger: refreshed.ledger,
+          telemetry,
+        });
         return;
       }
 
@@ -631,12 +710,14 @@ export async function handleAdmin(
           details: { checkedCount: results.length, creditedCount },
         });
         const refreshed = await store.listAllPaymentsForAdmin(150);
+        const telemetry = buildPaymentTelemetrySummary(refreshed.ledger);
         sendJson(res, 200, {
           checkedCount: results.length,
           creditedCount,
           results,
           sessions: refreshed.sessions,
           ledger: refreshed.ledger,
+          telemetry,
         });
         return;
       }
