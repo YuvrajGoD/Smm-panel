@@ -203,6 +203,50 @@ export const AdminDashboardPage: React.FC = () => {
   const [loadingTab, setLoadingTab] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  // Batch Test All Active Services
+  const [batchTestLink, setBatchTestLink] = useState('https://www.instagram.com/reel/abc/');
+  const [batchTesting, setBatchTesting] = useState(false);
+  const [batchTestResult, setBatchTestResult] = useState<{
+    link: string;
+    totalTested: number;
+    successCount: number;
+    failCount: number;
+    totalTestCostInr: number;
+    results: Array<{
+      serviceId: number;
+      name: string;
+      providerServiceId: number | null;
+      minQty: number;
+      customerRatePer1kInr: number;
+      testCostInr: number;
+      ok: boolean;
+      providerOrderId?: string;
+      error?: string;
+    }>;
+  } | null>(null);
+  const [batchTestModalOpen, setBatchTestModalOpen] = useState(false);
+
+  const handleRunBatchTest = async () => {
+    if (!batchTestLink.trim()) {
+      toast('Please enter a valid Instagram or target link for testing.', 'error');
+      return;
+    }
+    setBatchTesting(true);
+    try {
+      const res = await adminFetch<any>('catalog', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'test_all_services', link: batchTestLink }),
+      });
+      setBatchTestResult(res);
+      setBatchTestModalOpen(true);
+      toast(`Batch test complete: ${res.successCount} succeeded, ${res.failCount} failed.`, res.failCount === 0 ? 'success' : 'error');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to run batch service test.', 'error');
+    } finally {
+      setBatchTesting(false);
+    }
+  };
+
   // Business Expense Form
   const [expCategory, setExpCategory] = useState<BusinessExpenseCategory>('gateway_fee');
   const [expAmount, setExpAmount] = useState('');
@@ -3154,6 +3198,37 @@ export const AdminDashboardPage: React.FC = () => {
           {/* TAB 6: CATALOG & LUVSMM */}
           {tab === 'catalog' && (
             <div className="space-y-6">
+              {/* Batch Test All Active Services Card */}
+              <div className="bg-gradient-to-r from-violet-50 to-indigo-50 border border-violet-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1 max-w-xl">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-violet-600 text-white font-bold text-[10px] uppercase tracking-wider">Diagnostic Tool</span>
+                    <h3 className="text-sm font-bold text-slate-900">Test All Active Services (Min Qty)</h3>
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    Instantly test live upstream dispatch across all active catalog services using minimum quantity and your test Instagram link.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <input
+                    type="text"
+                    value={batchTestLink}
+                    onChange={(e) => setBatchTestLink(e.target.value)}
+                    placeholder="https://www.instagram.com/reel/..."
+                    className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs w-full sm:w-72 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleRunBatchTest}
+                    disabled={batchTesting}
+                    className="whitespace-nowrap px-4 py-2 rounded-lg bg-violet-600 text-white text-xs font-semibold hover:bg-violet-700 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+                  >
+                    {batchTesting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Activity className="h-3.5 w-3.5" />}
+                    <span>{batchTesting ? 'Testing All...' : 'Run Test All'}</span>
+                  </button>
+                </div>
+              </div>
+
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -3763,6 +3838,85 @@ export const AdminDashboardPage: React.FC = () => {
                       </table>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Batch Test Results Modal */}
+              {batchTestModalOpen && batchTestResult && (
+                <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+                  <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+                    <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+                      <div>
+                        <h3 className="text-base font-bold text-slate-900">Batch Service Test Results</h3>
+                        <p className="text-xs text-slate-500">Target Link: <span className="font-mono text-violet-600">{batchTestResult.link}</span></p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setBatchTestModalOpen(false)}
+                        className="h-8 w-8 rounded-lg border border-slate-200 flex items-center justify-center text-slate-500 hover:bg-slate-100 cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="p-5 border-b border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-4 bg-violet-50/50">
+                      <div className="bg-white p-3 rounded-xl border border-violet-100 shadow-xs">
+                        <span className="text-[11px] text-slate-500 block">Tested Services</span>
+                        <span className="text-lg font-bold text-slate-900">{batchTestResult.totalTested}</span>
+                      </div>
+                      <div className="bg-white p-3 rounded-xl border border-emerald-100 shadow-xs">
+                        <span className="text-[11px] text-emerald-600 font-semibold block">Succeeded</span>
+                        <span className="text-lg font-bold text-emerald-700">{batchTestResult.successCount}</span>
+                      </div>
+                      <div className="bg-white p-3 rounded-xl border border-red-100 shadow-xs">
+                        <span className="text-[11px] text-red-600 font-semibold block">Failed / Skipped</span>
+                        <span className="text-lg font-bold text-red-700">{batchTestResult.failCount}</span>
+                      </div>
+                      <div className="bg-white p-3 rounded-xl border border-violet-100 shadow-xs">
+                        <span className="text-[11px] text-slate-500 block">Total Min Cost</span>
+                        <span className="text-lg font-bold text-violet-700">{formatInr(batchTestResult.totalTestCostInr)}</span>
+                      </div>
+                    </div>
+                    <div className="p-5 overflow-y-auto space-y-3 flex-1 text-xs">
+                      <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                        {batchTestResult.results.map((r) => (
+                          <div key={r.serviceId} className={`p-3.5 flex flex-wrap items-center justify-between gap-3 ${r.ok ? 'bg-white' : 'bg-red-50/40'}`}>
+                            <div className="space-y-0.5 max-w-md">
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono font-bold text-slate-700">#{r.serviceId}</span>
+                                {r.providerServiceId && <span className="font-mono text-[10px] text-violet-600 bg-violet-50 px-1.5 py-0.5 rounded">Provider #{r.providerServiceId}</span>}
+                                <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${r.ok ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>
+                                  {r.ok ? 'Success' : 'Failed'}
+                                </span>
+                              </div>
+                              <h4 className="font-bold text-slate-900">{r.name}</h4>
+                              <p className="text-[11px] text-slate-500">Min Qty: <span className="font-semibold text-slate-700">{r.minQty.toLocaleString()}</span> · Test Cost: <span className="font-semibold text-slate-700">{formatInr(r.testCostInr)}</span></p>
+                              {r.error && <p className="text-[11px] text-red-600 font-mono mt-1">Error: {r.error}</p>}
+                            </div>
+                            <div>
+                              {r.providerOrderId ? (
+                                <span className="font-mono text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-1 rounded border border-emerald-200">
+                                  Order ID: {r.providerOrderId}
+                                </span>
+                              ) : (
+                                <span className="font-mono text-xs text-red-600 bg-red-50 px-2 py-1 rounded border border-red-200">
+                                  {r.error ? 'Dispatch Failed' : 'Skipped'}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="p-4 border-t border-slate-200 bg-slate-50 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setBatchTestModalOpen(false)}
+                        className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+                      >
+                        Close Results
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>

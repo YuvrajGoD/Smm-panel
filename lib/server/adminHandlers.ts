@@ -85,6 +85,23 @@ const VALID_EXPENSE_CATEGORIES = new Set<BusinessExpenseCategory>([
 ]);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
+function validateTargetLink(raw: unknown): { ok: true; link: string } | { ok: false; error: string } {
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Target link must be a string.' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Please enter a target URL or username.' };
+  }
+  if (trimmed.length > 512 || /[\u0000-\u001f\u007f\s]/.test(trimmed)) {
+    return { ok: false, error: 'Target link contains invalid characters or exceeds 512 characters.' };
+  }
+  if (!/^https?:\/\/[^\s/$.?#].\S*$|^@[A-Za-z0-9._]{2,64}$/i.test(trimmed)) {
+    return { ok: false, error: 'Link must start with https://, http://, or @username.' };
+  }
+  return { ok: true, link: trimmed };
+}
+
 export interface AdminHandlerDeps {
   store?: PaymentStore;
   verifyUser?: typeof verifyFirebaseBearerToken;
@@ -912,6 +929,115 @@ export async function handleAdmin(
           details: { name: saved.name },
         });
         sendJson(res, 200, { service: saved });
+        return;
+      }
+
+      if (action === 'test_all_services') {
+        if (!luvsmmCfg) {
+          sendJson(res, 400, { error: 'LuvSMM API key is not configured on the server. Cannot test upstream dispatch.' });
+          return;
+        }
+        const linkRes = validateTargetLink(body?.link);
+        if (!linkRes.ok) {
+          sendJson(res, 400, { error: linkRes.error });
+          return;
+        }
+        const testLink = linkRes.link;
+        const activeServices = await store.listCatalogServices({ activeOnly: true });
+        if (activeServices.length === 0) {
+          sendJson(res, 400, { error: 'No active catalog services found to test.' });
+          return;
+        }
+
+        const results: Array<{
+          serviceId: number;
+          name: string;
+          providerServiceId: number | null;
+          minQty: number;
+          customerRatePer1kInr: number;
+          testCostInr: number;
+          ok: boolean;
+          providerOrderId?: string;
+          error?: string;
+        }> = [];
+
+        let successCount = 0;
+        let failCount = 0;
+        let totalTestCostInr = 0;
+
+        for (const svc of activeServices) {
+          const providerServiceId = svc.providerServiceId ?? (svc.serviceKind === 'ad_campaign' || svc.serviceKind === 'traffic' ? svc.id : null);
+          const minQty = Math.max(1, svc.min || 10);
+          const testCostInr = Math.round(((minQty / 1000) * svc.ratePer1kInr) * 100) / 100;
+
+          if (!providerServiceId) {
+            results.push({
+              serviceId: svc.id,
+              name: svc.name,
+              providerServiceId: null,
+              minQty,
+              customerRatePer1kInr: svc.ratePer1kInr,
+              testCostInr,
+              ok: false,
+              error: 'No upstream provider service ID mapped.',
+            });
+            failCount += 1;
+            continue;
+          }
+
+          const resUpstream = await submitLuvSmmOrder({
+            apiKey: luvsmmCfg.apiKey,
+            apiUrl: luvsmmCfg.apiUrl,
+            providerServiceId,
+            link: testLink,
+            quantity: minQty,
+            fetchImpl: deps?.fetchImpl,
+          });
+
+          if (resUpstream.ok) {
+            results.push({
+              serviceId: svc.id,
+              name: svc.name,
+              providerServiceId,
+              minQty,
+              customerRatePer1kInr: svc.ratePer1kInr,
+              testCostInr,
+              ok: true,
+              providerOrderId: resUpstream.providerOrderId,
+            });
+            successCount += 1;
+            totalTestCostInr += testCostInr;
+          } else {
+            results.push({
+              serviceId: svc.id,
+              name: svc.name,
+              providerServiceId,
+              minQty,
+              customerRatePer1kInr: svc.ratePer1kInr,
+              testCostInr,
+              ok: false,
+              error: resUpstream.error,
+            });
+            failCount += 1;
+          }
+        }
+
+        await store.logAdminAction({
+          actorEmail: auth.admin.email,
+          action: 'test_all_services',
+          targetType: 'service_catalog',
+          targetId: 'all_active',
+          details: { link: testLink, testedCount: activeServices.length, successCount, failCount },
+        });
+
+        sendJson(res, 200, {
+          link: testLink,
+          totalTested: activeServices.length,
+          successCount,
+          failCount,
+          totalTestCostInr: Math.round(totalTestCostInr * 100) / 100,
+          results,
+        });
         return;
       }
 
