@@ -315,7 +315,7 @@ test('LuvSMM Invalid API key errors are redacted for customers, actionable for a
         method: 'POST',
         rawBody: JSON.stringify({
           action: 'create',
-          serviceId: 1137,
+          serviceId: 2068,
           link: 'https://www.instagram.com/reel/Dg5Q0k_hZqY/',
           quantity: 100,
         }),
@@ -381,7 +381,7 @@ test('[MOCKED POOL] Server-gated Admin RBAC enforces 401/403, owner-only staff m
     await handleCatalog(makeReq({ method: 'GET' }), pubCatRes.res, { store });
     assert.equal(pubCatRes.statusCode, 200);
     const activeIds = (pubCatRes.jsonBody.services as { id: number }[]).map((s) => s.id).sort((a, b) => a - b);
-    assert.deepEqual(activeIds, [1137, 1526, 2071, 9001]);
+    assert.deepEqual(activeIds, [385, 1526, 2067, 2068, 2071, 2541, 2726, 9001]);
 
     // Public Contact Us saves lead into Neon (HTTP 201)
     const contactRes = makeRes();
@@ -485,32 +485,32 @@ test('[MOCKED POOL] Server-gated Admin RBAC enforces 401/403, owner-only staff m
     const svc9001 = refreshedCatalog.find((s) => s.id === 9001);
     assert.equal(svc9001?.ratePer1kInr, 15);
 
-    // Admin quick_update edits plan #1137 price & LuvSMM service ID without clearing other fields
-    const quick1137 = makeRes();
+    // Admin quick_update edits plan #2068 price & LuvSMM service ID without clearing other fields
+    const quick2068 = makeRes();
     await handleAdmin(
       makeReq({
         method: 'POST',
         rawBody: JSON.stringify({
           action: 'quick_update',
-          serviceId: 1137,
+          serviceId: 2068,
           providerServiceId: 4488,
           providerRatePer1kInr: 10,
           ratePer1kInr: 18,
           markupPercent: 80,
         }),
       }),
-      quick1137.res,
+      quick2068.res,
       'catalog',
       { store, verifyUser: ownerVerify }
     );
-    assert.equal(quick1137.statusCode, 200);
-    const svc1137 = (await store.getCatalogService(1137))!;
-    assert.equal(svc1137.name, 'Instagram Organic Views');
-    assert.equal(svc1137.providerServiceId, 4488);
-    assert.equal(svc1137.providerRatePer1kInr, 10);
-    assert.equal(svc1137.ratePer1kInr, 18);
-    assert.equal(svc1137.markupPercent, 80);
-    assert.equal(svc1137.isActive, true);
+    assert.equal(quick2068.statusCode, 200);
+    const svc2068 = (await store.getCatalogService(2068))!;
+    assert.equal(svc2068.name, 'Instagram Organic Views');
+    assert.equal(svc2068.providerServiceId, 4488);
+    assert.equal(svc2068.providerRatePer1kInr, 10);
+    assert.equal(svc2068.ratePer1kInr, 18);
+    assert.equal(svc2068.markupPercent, 80);
+    assert.equal(svc2068.isActive, true);
   } finally {
     if (prevOwner === undefined) delete process.env.ADMIN_OWNER_EMAIL;
     else process.env.ADMIN_OWNER_EMAIL = prevOwner;

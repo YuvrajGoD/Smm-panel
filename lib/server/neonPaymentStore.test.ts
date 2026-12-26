@@ -595,6 +595,7 @@ export function createMockPgPool(
       if (!row) return { rows: [], rowCount: 0 };
       row.last_sync_error = String(errMsg);
       row.sync_attempts = Number(row.sync_attempts ?? 0) + 1;
+      row.last_synced_at = new Date();
       row.updated_at = new Date();
       return { rows: [], rowCount: 1 };
     }
