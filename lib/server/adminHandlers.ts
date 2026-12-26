@@ -489,6 +489,10 @@ export async function handleAdmin(
         body?.ticketId !== undefined && body?.ticketId !== '' && body?.ticketId !== null
           ? Number(body.ticketId)
           : null;
+      const sessionId =
+        typeof body?.sessionId === 'string' && body.sessionId.trim()
+          ? body.sessionId.trim()
+          : null;
       if (!uid || uid.length > 128) {
         sendJson(res, 400, { error: 'Invalid customer UID.' });
         return;
@@ -518,6 +522,7 @@ export async function handleAdmin(
         idempotencyKey,
         orderId: orderId && Number.isSafeInteger(orderId) && orderId > 0 ? orderId : null,
         ticketId: ticketId && Number.isSafeInteger(ticketId) && ticketId > 0 ? ticketId : null,
+        sessionId,
       });
       if (adjusted.duplicate) {
         sendJson(res, 409, { error: adjusted.error || 'Duplicate adjustment blocked.', duplicate: true });

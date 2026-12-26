@@ -2230,6 +2230,7 @@ export class NeonPaymentStore implements PaymentStore {
     idempotencyKey: string;
     orderId?: number | null;
     ticketId?: number | null;
+    sessionId?: string | null;
   }): Promise<{
     ok: boolean;
     duplicate?: boolean;
@@ -2358,6 +2359,30 @@ export class NeonPaymentStore implements PaymentStore {
         [input.uid, input.orderId ?? null, msg.slice(0, 500), now]
       );
 
+      const targetSessionId = input.sessionId?.trim() || null;
+      if (targetSessionId) {
+        await client.query(
+          `UPDATE payment_sessions
+           SET status = 'paid',
+               payment_ref = COALESCE(payment_ref, $1),
+               credited_at = COALESCE(credited_at, $2)
+           WHERE (session_id = $3 OR external_order_id = $3) AND status <> 'paid'`,
+          [adjustmentId, now, targetSessionId]
+        );
+      } else {
+        const match = cleanReason.match(/(?:reconciliation for|session:?\s*|order:?\s*)([a-zA-Z0-9_-]{6,64})/i);
+        if (match && match[1]) {
+          await client.query(
+            `UPDATE payment_sessions
+             SET status = 'paid',
+                 payment_ref = COALESCE(payment_ref, $1),
+                 credited_at = COALESCE(credited_at, $2)
+             WHERE (session_id = $3 OR external_order_id = $3) AND status <> 'paid'`,
+            [adjustmentId, now, match[1]]
+          );
+        }
+      }
+
       await client.query(
         `INSERT INTO admin_audit_logs (actor_email, action, target_type, target_id, details_json, created_at)
          VALUES ($1, $2, 'manual_adjustment', $3, $4::jsonb, $5)`,
@@ -2369,6 +2394,7 @@ export class NeonPaymentStore implements PaymentStore {
             uid: input.uid,
             orderId: input.orderId ?? null,
             ticketId: input.ticketId ?? null,
+            sessionId: targetSessionId,
             deltaPaise: input.deltaPaise,
             balanceAfterPaise: finalBal,
             reason: cleanReason,

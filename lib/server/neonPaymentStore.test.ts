@@ -339,8 +339,27 @@ export function createMockPgPool(
     }
 
     if (sql.startsWith('UPDATE payment_sessions') && sql.includes("SET status = 'paid'")) {
-      const [session_id, payment_ref, credited_at] = values;
-      const row = db.paymentSessions.get(String(session_id));
+      let session_id: string;
+      let payment_ref: unknown;
+      let credited_at: unknown;
+      if (sql.includes('COALESCE(payment_ref, $1)')) {
+        payment_ref = values[0];
+        credited_at = values[1];
+        session_id = String(values[2]);
+      } else {
+        session_id = String(values[0]);
+        payment_ref = values[1];
+        credited_at = values[2];
+      }
+      let row = db.paymentSessions.get(String(session_id));
+      if (!row) {
+        for (const s of db.paymentSessions.values()) {
+          if (s.external_order_id === String(session_id) || s.session_id === String(session_id)) {
+            row = s;
+            break;
+          }
+        }
+      }
       if (!row || row.status === 'paid') {
         return { rows: [], rowCount: 0 };
       }
@@ -1911,3 +1930,56 @@ test('NeonPaymentStore credits ₹5 base amount when payableAmountPaise was 502 
   assert.equal(afterOverview.unpaidQrSessions, 0);
   assert.equal(afterOverview.totalDepositsInr, 5);
 });
+
+test('[MOCKED POOL] applyManualAdjustmentAtomic updates matching payment_sessions status to paid', async () => {
+  const { pool, state } = createMockPgPool();
+  const store = new NeonPaymentStore(pool);
+
+  // Seed pending QR session
+  await store.saveSession(
+    makeSession({
+      sessionId: 'QR_MANUAL_01',
+      uid: 'user_manual_test',
+      email: 'manual@example.com',
+      mode: 'famgateway',
+      externalOrderId: 'FG_MANUAL_01',
+      amountInr: 100,
+      amountPaise: 10000,
+      payableAmountInr: 100,
+      payableAmountPaise: 10000,
+      bonusRate: 0,
+      bonusInr: 0,
+      bonusPaise: 0,
+      totalCreditInr: 100,
+      totalCreditPaise: 10000,
+      status: 'pending',
+    })
+  );
+
+  const beforeOverview = await store.getAdminOverviewStats();
+  assert.equal(beforeOverview.unpaidQrSessions, 1);
+
+  // Apply manual credit with sessionId
+  const result = await store.applyManualAdjustmentAtomic({
+    uid: 'user_manual_test',
+    deltaPaise: 10000,
+    reason: 'Manual reconciliation for QR_MANUAL_01 (manual@example.com)',
+    actorEmail: 'admin@reseller.local',
+    idempotencyKey: 'idemp_manual_credit_test_01',
+    sessionId: 'QR_MANUAL_01',
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.balancePaise, 10000);
+  assert.ok(result.adjustment);
+
+  // Verify that the session is now marked 'paid' with payment_ref set
+  const sessionRow = state.paymentSessions.get('QR_MANUAL_01');
+  assert.equal(sessionRow?.status, 'paid');
+  assert.equal(sessionRow?.payment_ref, result.adjustment?.adjustmentId);
+  assert.ok(sessionRow?.credited_at);
+
+  const afterOverview = await store.getAdminOverviewStats();
+  assert.equal(afterOverview.unpaidQrSessions, 0);
+});
+

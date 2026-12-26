@@ -3,11 +3,18 @@ import {
   Activity,
   AlertTriangle,
   ArrowUpRight,
+  BarChart3,
   Check,
+  CheckCircle2,
+  ChevronRight,
   ClipboardCopy,
   Clock,
+  CreditCard,
   Database,
   DollarSign,
+  ExternalLink,
+  FileText,
+  FlaskConical,
   History,
   Inbox,
   Layers,
@@ -22,9 +29,12 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Sparkles,
+  TrendingUp,
   Users,
   Wallet,
   X,
+  Zap,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { usePanel } from '../context/PanelContext';
@@ -115,14 +125,33 @@ interface LuvSmmUpstreamService {
   cancel: boolean;
 }
 
-const ADMIN_TABS: { id: AdminTab; label: string; icon: React.FC<{ className?: string }> }[] = [
-  { id: 'overview', label: 'Overview', icon: Activity },
-  { id: 'orders', label: 'Orders & Sync', icon: ListOrdered },
-  { id: 'customers', label: 'Customers & Wallets', icon: Users },
-  { id: 'payments', label: 'Payments & Ledger', icon: Wallet },
-  { id: 'tickets', label: 'Tickets & Inquiries', icon: MessageSquare },
-  { id: 'catalog', label: 'Catalog & LuvSMM', icon: Layers },
-  { id: 'staff', label: 'Staff & Audit Logs', icon: ShieldCheck },
+export type AdminTabGroup = 'analytics' | 'operations' | 'finance' | 'support' | 'admin';
+
+export interface AdminTabItem {
+  id: AdminTab;
+  label: string;
+  shortLabel?: string;
+  icon: React.FC<{ className?: string }>;
+  group: AdminTabGroup;
+  description: string;
+}
+
+const ADMIN_TAB_GROUPS: { key: AdminTabGroup; title: string }[] = [
+  { key: 'analytics', title: 'Analytics' },
+  { key: 'operations', title: 'Fulfillment & Services' },
+  { key: 'finance', title: 'Financials & Ledger' },
+  { key: 'support', title: 'Customer Support' },
+  { key: 'admin', title: 'Access & Governance' },
+];
+
+const ADMIN_TABS: AdminTabItem[] = [
+  { id: 'overview', label: 'Overview & KPIs', shortLabel: 'Overview', icon: BarChart3, group: 'analytics', description: 'Real-time profit metrics, deposits, and system health' },
+  { id: 'orders', label: 'Orders & Sync', shortLabel: 'Orders', icon: ListOrdered, group: 'operations', description: 'Provider order routing, status sync, and retries' },
+  { id: 'catalog', label: 'Catalog & LuvSMM', shortLabel: 'Catalog', icon: Layers, group: 'operations', description: 'Service rates, markups, and batch test suite' },
+  { id: 'payments', label: 'Payments & Ledger', shortLabel: 'Payments', icon: Wallet, group: 'finance', description: 'UPI QR sessions, reconciliation, and audit ledger' },
+  { id: 'tickets', label: 'Tickets & Inquiries', shortLabel: 'Support', icon: MessageSquare, group: 'support', description: 'Customer tickets, inquiries, and staff resolution' },
+  { id: 'customers', label: 'Customers & Wallets', shortLabel: 'Customers', icon: Users, group: 'admin', description: 'User accounts, balances, and manual adjustments' },
+  { id: 'staff', label: 'Staff & Audit Logs', shortLabel: 'Staff & Audit', icon: ShieldCheck, group: 'admin', description: 'Team access, role governance, and security audit' },
 ];
 
 const PLATFORM_OPTIONS: Exclude<PlatformKey, 'All'>[] = [
@@ -281,11 +310,12 @@ export const AdminDashboardPage: React.FC = () => {
   const [adjustConfirmed, setAdjustConfirmed] = useState(false);
   const [adjustingWallet, setAdjustingWallet] = useState(false);
 
-  // Inline Manual Adjustment Modal (from Orders or Tickets)
+  // Inline Manual Adjustment Modal (from Orders, Tickets, or QR Sessions)
   const [adjModal, setAdjModal] = useState<{
     uid: string;
     orderId?: number;
     ticketId?: number;
+    sessionId?: string;
     amount: string;
     reason: string;
     idempotencyKey: string;
@@ -782,6 +812,7 @@ export const AdminDashboardPage: React.FC = () => {
     uid: string;
     orderId?: number;
     ticketId?: number;
+    sessionId?: string;
     suggestedAmount?: string;
     reason?: string;
   }) => {
@@ -789,9 +820,12 @@ export const AdminDashboardPage: React.FC = () => {
       uid: opts.uid,
       orderId: opts.orderId,
       ticketId: opts.ticketId,
+      sessionId: opts.sessionId,
       amount: opts.suggestedAmount ?? '',
       reason: opts.reason ?? '',
-      idempotencyKey: generateIdempotencyKey(opts.orderId ? `ord${opts.orderId}` : 'man'),
+      idempotencyKey: generateIdempotencyKey(
+        opts.sessionId ? `qr_${opts.sessionId.slice(-8)}` : opts.orderId ? `ord${opts.orderId}` : 'man'
+      ),
       confirmed: false,
       submitting: false,
     });
@@ -814,6 +848,7 @@ export const AdminDashboardPage: React.FC = () => {
       toast('Tick the confirmation box before applying a manual wallet adjustment.', 'error');
       return;
     }
+    const currentSessionId = adjModal.sessionId;
     setAdjModal((prev) => (prev ? { ...prev, submitting: true } : null));
     try {
       const res = await adminFetch<{ ok: boolean; balanceInr: number; adjustment?: ManualAdjustmentRecord }>(
@@ -826,6 +861,7 @@ export const AdminDashboardPage: React.FC = () => {
             reason,
             orderId: adjModal.orderId ?? null,
             ticketId: adjModal.ticketId ?? null,
+            sessionId: currentSessionId ?? null,
             idempotencyKey: adjModal.idempotencyKey,
           }),
         }
@@ -835,7 +871,33 @@ export const AdminDashboardPage: React.FC = () => {
         setManualAdjustments((prev) => [res.adjustment!, ...prev]);
       }
       setAdjModal(null);
+      if (currentSessionId) {
+        setSessions((prev) =>
+          prev.map((sess) =>
+            sess.sessionId === currentSessionId
+              ? {
+                  ...sess,
+                  status: 'paid',
+                  paymentRef: res.adjustment?.adjustmentId || 'Manual Credit',
+                  creditedAt: new Date().toISOString(),
+                }
+              : sess
+          )
+        );
+        setOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                stats: {
+                  ...prev.stats,
+                  unpaidQrSessions: Math.max(0, (prev.stats.unpaidQrSessions ?? 1) - 1),
+                },
+              }
+            : prev
+        );
+      }
       if (tab === 'customers') await loadTabData('customers');
+      if (tab === 'payments') await loadTabData('payments');
       if (tab === 'tickets' && selectedTicket) {
         setTicketDetails((prev) =>
           prev ? { ...prev, wallet: { ...prev.wallet, balanceInr: res.balanceInr } } : prev
@@ -1378,10 +1440,10 @@ export const AdminDashboardPage: React.FC = () => {
   // Auth Gate Screens
   if (!authReady || sessionState === 'checking') {
     return (
-      <section className="max-w-3xl mx-auto px-4 sm:px-6 py-20 text-center">
-        <div className="inline-flex items-center gap-2.5 text-sm font-semibold text-slate-600 bg-white border border-slate-200 px-5 py-3 rounded-xl">
-          <Loader2 className="h-4 w-4 animate-spin text-violet-600" />
-          <span>Verifying server-side admin session...</span>
+      <section className="min-h-[70vh] flex items-center justify-center px-4 py-20">
+        <div className="bg-white border border-slate-200/90 rounded-2xl p-6 shadow-sm flex items-center gap-3 text-xs font-semibold text-slate-700">
+          <Loader2 className="h-4 w-4 animate-spin text-slate-900" />
+          <span>Verifying server-side admin privileges...</span>
         </div>
       </section>
     );
@@ -1389,31 +1451,68 @@ export const AdminDashboardPage: React.FC = () => {
 
   if (sessionState === 'unauth' || !user) {
     return (
-      <section className="max-w-md mx-auto px-4 sm:px-6 py-16">
-        <div className="bg-white border border-slate-200 rounded-2xl p-8 space-y-5">
-          <div className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900 text-white">
-            <Lock className="h-5 w-5" />
+      <section className="min-h-[85vh] flex items-center justify-center px-4 sm:px-6 py-12">
+        <div className="w-full max-w-md bg-white border border-slate-200/90 rounded-3xl p-8 sm:p-9 shadow-xl shadow-slate-200/40 space-y-6">
+          <div className="flex items-center justify-between">
+            <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-900 text-white shadow-xs">
+              <Lock className="h-5 w-5" />
+            </div>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 font-mono text-[11px] font-semibold">
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+              <span>RBAC Protected</span>
+            </span>
           </div>
-          <div>
-            <h1 className="text-xl font-extrabold text-slate-900">PulseSMM Admin Console</h1>
-            <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
-              Sign in with the verified owner Google account or an authorized staff account to manage orders, LuvSMM catalog rates, wallets, and support.
+
+          <div className="space-y-1.5">
+            <h1 className="text-xl font-bold tracking-tight text-slate-900">Operations Console</h1>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Sign in with your verified owner Google account or an authorized staff credential to access provider dispatch, UPI reconciliation, and ledger analytics.
             </p>
           </div>
-          <GoogleSignInButton
-            label="Sign in with Admin Google Account"
-            loading={authLoading}
-            onClick={async () => {
-              setGoogleError('');
-              const res = await loginWithGoogle();
-              if (!res.ok) setGoogleError(res.error || 'Google sign-in failed.');
-            }}
-          />
-          {googleError && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
-              {googleError}
+
+          <div className="rounded-2xl bg-slate-50 border border-slate-100 p-3.5 space-y-2 text-[11px] text-slate-600">
+            <div className="flex items-center gap-2">
+              <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+              <span>Real-time FamGateway UPI QR ledger reconciliation</span>
             </div>
-          )}
+            <div className="flex items-center gap-2">
+              <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+              <span>Automated LuvSMM upstream dispatch & FX rate sync</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+              <span>Cryptographic RS256 token verification on all routes</span>
+            </div>
+          </div>
+
+          <div className="space-y-3 pt-1">
+            <GoogleSignInButton
+              label="Sign in with Admin Google Account"
+              loading={authLoading}
+              onClick={async () => {
+                setGoogleError('');
+                const res = await loginWithGoogle();
+                if (!res.ok) setGoogleError(res.error || 'Google sign-in failed.');
+              }}
+            />
+            {googleError && (
+              <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700 flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-red-600" />
+                <span>{googleError}</span>
+              </div>
+            )}
+          </div>
+
+          <div className="border-t border-slate-100 pt-4 flex items-center justify-between text-xs text-slate-500">
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="hover:text-slate-900 transition-colors cursor-pointer"
+            >
+              ← Back to PulseSMM Home
+            </button>
+            <span className="font-mono text-[11px]">v2.4 Live</span>
+          </div>
         </div>
       </section>
     );
@@ -1421,30 +1520,45 @@ export const AdminDashboardPage: React.FC = () => {
 
   if (sessionState === 'forbidden' || !isAdmin) {
     return (
-      <section className="max-w-lg mx-auto px-4 sm:px-6 py-16">
-        <div className="bg-white border border-red-200 rounded-2xl p-8 space-y-4">
-          <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-red-700 bg-red-50 border border-red-200 px-2.5 py-1 rounded-md">
-            <ShieldCheck className="h-4 w-4" />
-            <span>403 Forbidden</span>
+      <section className="min-h-[85vh] flex items-center justify-center px-4 sm:px-6 py-12">
+        <div className="w-full max-w-lg bg-white border border-rose-200 rounded-3xl p-8 sm:p-9 shadow-xl shadow-rose-100/50 space-y-5">
+          <div className="flex items-center justify-between">
+            <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-rose-50 border border-rose-200 text-rose-700">
+              <ShieldCheck className="h-5 w-5" />
+            </div>
+            <span className="px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-800 font-mono text-[11px] font-bold">
+              403 FORBIDDEN
+            </span>
           </div>
-          <h1 className="text-xl font-extrabold text-slate-900">Server-Verified Admin Access Required</h1>
-          <p className="text-sm text-slate-600 leading-relaxed">
-            Signed-in account <span className="font-mono font-semibold text-slate-900">{user.email}</span> is not authorized as an owner or active staff administrator on the server.
-          </p>
-          <div className="pt-2 flex flex-wrap gap-3">
+
+          <div className="space-y-1.5">
+            <h1 className="text-xl font-bold tracking-tight text-slate-900">Restricted Administrator Area</h1>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Your account <span className="font-mono font-semibold text-slate-900 bg-slate-100 px-1.5 py-0.5 rounded">{user?.email}</span> is authenticated, but does not have active staff or owner role permissions in the server database.
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-slate-50 border border-slate-100 p-4 text-xs text-slate-600 space-y-1.5">
+            <div className="font-semibold text-slate-800">Need Access?</div>
+            <p className="text-[11px] leading-relaxed">
+              Contact the panel owner to whitelist your email address under <strong>Staff &amp; Audit Logs</strong>.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-3 pt-2">
             <button
               type="button"
               onClick={() => navigate('/dashboard')}
-              className="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 cursor-pointer"
+              className="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
             >
               Return to User Dashboard
             </button>
             <button
               type="button"
               onClick={verifyServerSession}
-              className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 text-sm font-semibold hover:bg-slate-50 cursor-pointer"
+              className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer"
             >
-              Re-check Server Access
+              Re-check Permissions
             </button>
           </div>
         </div>
@@ -1455,84 +1569,137 @@ export const AdminDashboardPage: React.FC = () => {
   const activeTabLabel = ADMIN_TABS.find((t) => t.id === tab)?.label ?? 'Overview';
   const effectiveRole = overview?.role ?? adminRole ?? 'staff';
   const webhookUrl = `${overview?.canonicalAppUrl ?? 'https://smm-panel-beta-tan.vercel.app'}/api/payments/famgateway/webhook`;
+  const unpaidCount = overview?.stats.unpaidQrSessions ?? unpaidSessionsCount;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
-      {/* Top Bar */}
-      <div className="bg-white border border-slate-200 rounded-xl px-5 py-4 mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
-            <span>Admin</span>
-            <span>/</span>
-            <span className="text-slate-900">{activeTabLabel}</span>
-            <span className="ml-2 px-2 py-0.5 rounded border border-violet-200 bg-violet-50 text-violet-700 uppercase font-mono text-[11px]">
+    <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      {/* Modern SaaS Executive Header */}
+      <header className="bg-white border border-slate-200/90 rounded-2xl px-5 sm:px-6 py-4 mb-6 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span className="text-slate-900 font-bold tracking-tight">PulseSMM Console</span>
+            <span className="text-slate-300">/</span>
+            <span className="text-slate-700 font-semibold">{activeTabLabel}</span>
+            <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-600 font-mono text-[10px] font-semibold uppercase">
               {effectiveRole}
             </span>
+            <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono text-[10px] font-semibold">
+              Live Production
+            </span>
           </div>
-          <h1 className="text-xl font-extrabold text-slate-900 mt-1 truncate">
-            PulseSMM Operations Console
-          </h1>
-          <p className="text-xs text-slate-500 font-mono truncate mt-0.5">
-            Verified operator: {sessionEmail || user.email}
-          </p>
+          <div className="text-xs text-slate-500 font-mono truncate">
+            Session: <span className="text-slate-800 font-medium">{sessionEmail || user.email}</span>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setBatchTestModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-violet-200 bg-violet-50/70 text-violet-800 text-xs font-bold hover:bg-violet-100 transition-all cursor-pointer shadow-2xs"
+          >
+            <FlaskConical className="h-3.5 w-3.5 text-violet-600" />
+            <span>Test All Services</span>
+          </button>
           <button
             type="button"
             onClick={() => loadTabData(tab)}
             disabled={loadingTab}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap cursor-pointer disabled:opacity-60 transition-all shadow-2xs"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingTab ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 text-slate-500 ${loadingTab ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
           <button
             type="button"
             onClick={() => navigate('/dashboard')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 whitespace-nowrap cursor-pointer transition-all shadow-xs"
           >
-            <span>User Panel</span>
-            <ArrowUpRight className="h-3.5 w-3.5" />
+            <span>User Store</span>
+            <ExternalLink className="h-3 w-3 text-slate-400" />
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Workspace Canvas: Sidebar (240px) + Content */}
-      <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-6 items-start">
-        <aside className="bg-white border border-slate-200 rounded-xl p-2 flex lg:flex-col gap-1 overflow-x-auto">
-          {ADMIN_TABS.map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            const unpaidBadge =
-              item.id === 'payments' ? overview?.stats.unpaidQrSessions ?? unpaidSessionsCount : 0;
+      {/* Workspace Canvas: Grouped Sidebar + Content */}
+      <div className="grid grid-cols-1 lg:grid-cols-[250px_1fr] gap-6 items-start">
+        <aside className="bg-white border border-slate-200/90 rounded-2xl p-3 shadow-xs flex lg:flex-col gap-1 overflow-x-auto lg:sticky lg:top-6">
+          <div className="hidden lg:flex items-center justify-between px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 mb-2">
+            <span>Operations Hub</span>
+            <span className="font-mono text-slate-500">v2.4</span>
+          </div>
+
+          {ADMIN_TAB_GROUPS.map((group) => {
+            const groupTabs = ADMIN_TABS.filter((t) => t.group === group.key);
+            if (groupTabs.length === 0) return null;
             return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`inline-flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer lg:w-full text-left ${
-                  active
-                    ? 'bg-violet-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5">
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{item.label}</span>
-                </span>
-                {unpaidBadge > 0 && (
-                  <span
-                    className={`px-1.5 py-0.5 rounded font-mono text-[11px] font-bold ${
-                      active ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-900'
-                    }`}
-                  >
-                    {unpaidBadge}
-                  </span>
-                )}
-              </button>
+              <div key={group.key} className="space-y-1 mb-1 lg:mb-2.5">
+                <div className="hidden lg:block px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {group.title}
+                </div>
+                {groupTabs.map((item) => {
+                  const Icon = item.icon;
+                  const active = tab === item.id;
+                  const unpaidBadge =
+                    item.id === 'payments' ? unpaidCount : 0;
+                  const pendingOrdersBadge =
+                    item.id === 'orders' ? overview?.stats.pendingOrders ?? 0 : 0;
+                  const openTicketsBadge =
+                    item.id === 'tickets' ? overview?.stats.openTickets ?? 0 : 0;
+                  const badgeValue = unpaidBadge || pendingOrdersBadge || openTicketsBadge;
+                  const badgeColor =
+                    item.id === 'payments'
+                      ? 'bg-amber-100 text-amber-900 border-amber-200'
+                      : item.id === 'orders'
+                        ? 'bg-indigo-100 text-indigo-900 border-indigo-200'
+                        : 'bg-rose-100 text-rose-900 border-rose-200';
+
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setTab(item.id)}
+                      className={`inline-flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer lg:w-full text-left ${
+                        active
+                          ? 'bg-slate-900 text-white shadow-xs'
+                          : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-violet-400' : 'text-slate-400'}`} />
+                        <span>{item.label}</span>
+                      </span>
+                      {badgeValue > 0 && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold border ${
+                            active ? 'bg-white/20 text-white border-white/30' : badgeColor
+                          }`}
+                        >
+                          {badgeValue}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             );
           })}
+
+          {/* Quick Reseller Status in Sidebar Footer */}
+          <div className="hidden lg:block border-t border-slate-100 pt-3 mt-auto space-y-2">
+            <div className="px-3 py-2.5 bg-slate-50 border border-slate-100 rounded-xl space-y-1.5 text-[11px]">
+              <div className="flex items-center justify-between font-medium">
+                <span className="text-slate-500">LuvSMM Reseller</span>
+                <span className="font-mono font-semibold text-emerald-700">
+                  {overview?.luvsmmBalance ? `${overview.luvsmmBalance.balance.toFixed(2)} ${overview.luvsmmBalance.currency}` : 'Active'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between font-medium">
+                <span className="text-slate-500">FamGateway</span>
+                <span className="text-emerald-700">0% Direct</span>
+              </div>
+            </div>
+          </div>
         </aside>
 
         <main className="min-w-0 space-y-6">
@@ -1612,42 +1779,311 @@ export const AdminDashboardPage: React.FC = () => {
                   </a>
                 </div>
               )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                {[
-                  { label: 'Verified Deposits', value: formatInr(overview?.stats.totalDepositsInr ?? 0), sub: 'FamGateway Neon ledger' },
-                  { label: 'Wallet Liability', value: formatInr(overview?.stats.totalWalletLiabilityInr ?? 0), sub: `${overview?.stats.totalUsers ?? 0} customer accounts` },
-                  { label: 'Order Spending', value: formatInr(overview?.stats.totalOrderSpendingInr ?? 0), sub: 'Total wallet deductions' },
-                  { label: 'Order Revenue', value: formatInr(overview?.stats.totalRevenueInr ?? 0), sub: `${overview?.stats.totalOrders ?? 0} total orders` },
-                  { label: 'Provider Cost', value: formatInr(overview?.stats.totalProviderCostInr ?? 0), sub: 'Recorded wholesale FX cost' },
-                  { label: 'Gross Margin', value: formatInr(overview?.stats.grossMarginInr ?? 0), sub: 'Revenue minus provider cost' },
-                  { label: 'Promo Bonuses', value: formatInr(overview?.stats.promoBonusesInr ?? 0), sub: 'Deposit bonus credits' },
-                  {
-                    label: 'Manual Adjustments',
-                    value: formatInr(overview?.stats.manualAdjustmentsNetInr ?? 0),
-                    sub: `+${formatInr(overview?.stats.manualAdjustmentCreditsInr ?? 0)} / -${formatInr(overview?.stats.manualAdjustmentDebitsInr ?? 0)}`,
-                  },
-                  { label: 'Gateway Fees', value: formatInr(overview?.stats.gatewayFeesInr ?? 0), sub: 'Logged payment fees' },
-                  { label: 'Provider Top-ups', value: formatInr(overview?.stats.providerTopupsInr ?? 0), sub: 'Tracked separately (not double-counted)' },
-                  { label: 'Other Expenses', value: formatInr(overview?.stats.otherExpensesInr ?? 0), sub: 'Operating & misc costs' },
-                  {
-                    label: 'Estimated Net Profit',
-                    value: formatInr(overview?.stats.netProfitInr ?? 0),
-                    sub: 'Gross − bonus − fees − other − adj',
-                  },
-                  { label: 'Pending Orders', value: String(overview?.stats.pendingOrders ?? 0), sub: 'Queue requiring action' },
-                  { label: 'Failed Orders', value: String(overview?.stats.failedOrders ?? 0), sub: 'Support review (no auto-refund)' },
-                  { label: 'Unpaid / Pending QR', value: String(overview?.stats.unpaidQrSessions ?? 0), sub: 'Check Payments → QR Sessions' },
-                  { label: 'Open Tickets', value: String(overview?.stats.openTickets ?? 0), sub: 'Active support threads' },
-                  { label: 'New Inquiries', value: String(overview?.stats.newInquiries ?? 0), sub: 'Public Contact Us leads' },
-                ].map((kpi) => (
-                  <div key={kpi.label} className="bg-white border border-slate-200 rounded-xl p-4">
-                    <div className="text-xs font-semibold text-slate-500">{kpi.label}</div>
-                    <div className="mt-1.5 text-xl font-extrabold font-mono tabular-nums text-slate-900">
-                      {loadingTab && !overview ? '—' : kpi.value}
-                    </div>
-                    <div className="mt-1 text-xs text-slate-500">{kpi.sub}</div>
+              {/* Reseller Operations & Diagnostics Strip */}
+              <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="h-10 w-10 rounded-xl bg-violet-50 border border-violet-200 flex items-center justify-center shrink-0 text-violet-700">
+                    <FlaskConical className="h-5 w-5" />
                   </div>
-                ))}
+                  <div>
+                    <div className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <span>Instagram Provider Operations</span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
+                        6 Active Services
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Check provider API dispatch readiness, wholesale min quantities, and test pricing across all catalog items in one click.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setBatchTestModalOpen(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 transition-all cursor-pointer shadow-xs"
+                  >
+                    <FlaskConical className="h-3.5 w-3.5" />
+                    <span>Run Batch Diagnostics</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTab('catalog');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer"
+                  >
+                    <span>View Catalog</span>
+                    <ArrowUpRight className="h-3.5 w-3.5 text-slate-400" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Executive Financial Highlights */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                {/* 1. Verified Deposits */}
+                <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-xs flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
+                    <span>Verified Deposits</span>
+                    <div className="p-1.5 rounded-lg bg-emerald-50 text-emerald-700">
+                      <Wallet className="h-4 w-4" />
+                    </div>
+                  </div>
+                  <div className="my-2.5">
+                    <div className="text-2xl font-black font-mono tabular-nums text-slate-900 tracking-tight">
+                      {loadingTab && !overview ? '—' : formatInr(overview?.stats.totalDepositsInr ?? 0)}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 border-t border-slate-100 pt-2.5">
+                    <span>FamGateway Neon Ledger</span>
+                    <span className="font-semibold text-slate-700">{overview?.stats.totalUsers ?? 0} customers</span>
+                  </div>
+                </div>
+
+                {/* 2. Gross Margin */}
+                <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-xs flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
+                    <span>Gross Margin</span>
+                    <div className="p-1.5 rounded-lg bg-indigo-50 text-indigo-700">
+                      <TrendingUp className="h-4 w-4" />
+                    </div>
+                  </div>
+                  <div className="my-2.5">
+                    <div className="text-2xl font-black font-mono tabular-nums text-slate-900 tracking-tight">
+                      {loadingTab && !overview ? '—' : formatInr(overview?.stats.grossMarginInr ?? 0)}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 border-t border-slate-100 pt-2.5">
+                    <span>Rev {formatInr(overview?.stats.totalRevenueInr ?? 0)}</span>
+                    <span className="font-semibold text-indigo-700">
+                      {(overview?.stats.totalRevenueInr ?? 0) > 0
+                        ? `${Math.round(((overview?.stats.grossMarginInr ?? 0) / (overview?.stats.totalRevenueInr ?? 1)) * 100)}% margin`
+                        : '0% margin'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* 3. Estimated Net Profit */}
+                <div className="bg-gradient-to-br from-emerald-50/50 via-white to-white border border-emerald-200/90 rounded-2xl p-5 shadow-xs flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
+                    <span className="font-semibold text-emerald-900">Estimated Net Profit</span>
+                    <div className="p-1.5 rounded-lg bg-emerald-100 text-emerald-800">
+                      <DollarSign className="h-4 w-4" />
+                    </div>
+                  </div>
+                  <div className="my-2.5">
+                    <div className="text-2xl font-black font-mono tabular-nums text-emerald-950 tracking-tight">
+                      {loadingTab && !overview ? '—' : formatInr(overview?.stats.netProfitInr ?? 0)}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-emerald-800/80 border-t border-emerald-100 pt-2.5">
+                    <span>Net Operating P&amp;L</span>
+                    <span className="font-semibold">After all deductions</span>
+                  </div>
+                </div>
+
+                {/* 4. Orders Dispatched */}
+                <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-xs flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
+                    <span>Total Orders</span>
+                    <div className="p-1.5 rounded-lg bg-violet-50 text-violet-700">
+                      <ListOrdered className="h-4 w-4" />
+                    </div>
+                  </div>
+                  <div className="my-2.5">
+                    <div className="text-2xl font-black font-mono tabular-nums text-slate-900 tracking-tight">
+                      {loadingTab && !overview ? '—' : (overview?.stats.totalOrders ?? 0)}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 border-t border-slate-100 pt-2.5">
+                    <span>Wallet Deductions</span>
+                    <span className="font-semibold text-slate-700">{formatInr(overview?.stats.totalOrderSpendingInr ?? 0)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Operations & Attention Queue */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Operations Queue &amp; Attention Items
+                  </h3>
+                  <span className="text-[11px] text-slate-400">Click any card to resolve</span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
+                  {/* Unpaid QR Sessions */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentSubTab('sessions');
+                      setTab('payments');
+                    }}
+                    className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between shadow-2xs ${
+                      (overview?.stats.unpaidQrSessions ?? 0) > 0
+                        ? 'bg-amber-50/80 border-amber-200 text-amber-950 hover:bg-amber-100/80'
+                        : 'bg-white border-slate-200/80 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold">Uncredited QR</span>
+                      <Wallet className="h-3.5 w-3.5 opacity-70" />
+                    </div>
+                    <div className="text-xl font-black font-mono tabular-nums mt-2">
+                      {overview?.stats.unpaidQrSessions ?? 0}
+                    </div>
+                    <div className="text-[10px] opacity-80 mt-1 truncate">
+                      {(overview?.stats.unpaidQrSessions ?? 0) > 0 ? 'Needs verification' : 'All clear'}
+                    </div>
+                  </button>
+
+                  {/* Pending Orders */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrderStatusFilter('Pending');
+                      setTab('orders');
+                    }}
+                    className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between shadow-2xs ${
+                      (overview?.stats.pendingOrders ?? 0) > 0
+                        ? 'bg-indigo-50/80 border-indigo-200 text-indigo-950 hover:bg-indigo-100/80'
+                        : 'bg-white border-slate-200/80 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold">Pending Queue</span>
+                      <Clock className="h-3.5 w-3.5 opacity-70" />
+                    </div>
+                    <div className="text-xl font-black font-mono tabular-nums mt-2">
+                      {overview?.stats.pendingOrders ?? 0}
+                    </div>
+                    <div className="text-[10px] opacity-80 mt-1 truncate">
+                      {(overview?.stats.pendingOrders ?? 0) > 0 ? 'Awaiting dispatch' : 'Queue idle'}
+                    </div>
+                  </button>
+
+                  {/* Failed Orders */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrderStatusFilter('Failed');
+                      setTab('orders');
+                    }}
+                    className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between shadow-2xs ${
+                      (overview?.stats.failedOrders ?? 0) > 0
+                        ? 'bg-rose-50/80 border-rose-200 text-rose-950 hover:bg-rose-100/80'
+                        : 'bg-white border-slate-200/80 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold">Failed Dispatches</span>
+                      <AlertTriangle className="h-3.5 w-3.5 opacity-70" />
+                    </div>
+                    <div className="text-xl font-black font-mono tabular-nums mt-2">
+                      {overview?.stats.failedOrders ?? 0}
+                    </div>
+                    <div className="text-[10px] opacity-80 mt-1 truncate">
+                      {(overview?.stats.failedOrders ?? 0) > 0 ? 'Requires review' : 'No errors'}
+                    </div>
+                  </button>
+
+                  {/* Open Tickets */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSupportSubTab('tickets');
+                      setTab('tickets');
+                    }}
+                    className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between shadow-2xs ${
+                      (overview?.stats.openTickets ?? 0) > 0
+                        ? 'bg-violet-50/80 border-violet-200 text-violet-950 hover:bg-violet-100/80'
+                        : 'bg-white border-slate-200/80 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold">Open Tickets</span>
+                      <MessageSquare className="h-3.5 w-3.5 opacity-70" />
+                    </div>
+                    <div className="text-xl font-black font-mono tabular-nums mt-2">
+                      {overview?.stats.openTickets ?? 0}
+                    </div>
+                    <div className="text-[10px] opacity-80 mt-1 truncate">
+                      {(overview?.stats.openTickets ?? 0) > 0 ? 'Awaiting staff reply' : 'All resolved'}
+                    </div>
+                  </button>
+
+                  {/* Inquiries */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSupportSubTab('inquiries');
+                      setTab('tickets');
+                    }}
+                    className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between shadow-2xs ${
+                      (overview?.stats.newInquiries ?? 0) > 0
+                        ? 'bg-sky-50/80 border-sky-200 text-sky-950 hover:bg-sky-100/80'
+                        : 'bg-white border-slate-200/80 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold">New Inquiries</span>
+                      <Inbox className="h-3.5 w-3.5 opacity-70" />
+                    </div>
+                    <div className="text-xl font-black font-mono tabular-nums mt-2">
+                      {overview?.stats.newInquiries ?? 0}
+                    </div>
+                    <div className="text-[10px] opacity-80 mt-1 truncate">
+                      {(overview?.stats.newInquiries ?? 0) > 0 ? 'Contact submissions' : 'None pending'}
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* Secondary Financial Ledger Breakdown */}
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Wallet Liability &amp; Operating Expenses
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-xs">
+                    <div className="text-xs text-slate-500 font-medium">Customer Wallet Liability</div>
+                    <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                      {formatInr(overview?.stats.totalWalletLiabilityInr ?? 0)}
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-500">
+                      Unspent customer balances across {overview?.stats.totalUsers ?? 0} users
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-xs">
+                    <div className="text-xs text-slate-500 font-medium">Wholesale Provider Cost</div>
+                    <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                      {formatInr(overview?.stats.totalProviderCostInr ?? 0)}
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-500">
+                      Logged FX supplier costs from LuvSMM
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-xs">
+                    <div className="text-xs text-slate-500 font-medium">Promo Bonuses Granted</div>
+                    <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                      {formatInr(overview?.stats.promoBonusesInr ?? 0)}
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-500">
+                      Deposit tier bonus credits applied to accounts
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-xs">
+                    <div className="text-xs text-slate-500 font-medium">Operating &amp; Gateway Fees</div>
+                    <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                      {formatInr((overview?.stats.gatewayFeesInr ?? 0) + (overview?.stats.otherExpensesInr ?? 0))}
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-500">
+                      Gateway fees + business expenses recorded
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -2867,6 +3303,7 @@ export const AdminDashboardPage: React.FC = () => {
                                   onClick={() =>
                                     openManualAdjustmentModal({
                                       uid: s.uid,
+                                      sessionId: s.sessionId,
                                       suggestedAmount: String(s.totalCreditInr || s.amountInr),
                                       reason: `Manual UPI reconciliation for ${s.externalOrderId || s.sessionId} (${s.email})`,
                                     })
@@ -4092,6 +4529,7 @@ export const AdminDashboardPage: React.FC = () => {
                   UID: {adjModal.uid}
                   {adjModal.orderId ? ` · Order #${adjModal.orderId}` : ''}
                   {adjModal.ticketId ? ` · Ticket #${adjModal.ticketId}` : ''}
+                  {adjModal.sessionId ? ` · QR Session #${adjModal.sessionId}` : ''}
                 </p>
               </div>
               <button

@@ -319,6 +319,7 @@ export interface PaymentStore {
     idempotencyKey: string;
     orderId?: number | null;
     ticketId?: number | null;
+    sessionId?: string | null;
   }): Promise<{
     ok: boolean;
     duplicate?: boolean;
@@ -1379,6 +1380,7 @@ export class EphemeralSerializedStore implements PaymentStore {
     idempotencyKey: string;
     orderId?: number | null;
     ticketId?: number | null;
+    sessionId?: string | null;
   }): Promise<{
     ok: boolean;
     duplicate?: boolean;
@@ -1410,7 +1412,13 @@ export class EphemeralSerializedStore implements PaymentStore {
         txType,
         input.deltaPaise,
         next,
-        input.orderId ? `ORDER-${input.orderId}` : input.ticketId ? `TKT-${input.ticketId}` : cleanKey,
+        input.orderId
+          ? `ORDER-${input.orderId}`
+          : input.ticketId
+            ? `TKT-${input.ticketId}`
+            : input.sessionId
+              ? `SESS-${input.sessionId}`
+              : cleanKey,
         `Manual adjustment by ${input.actorEmail}: ${input.reason}`
       );
       const adjustment: ManualAdjustmentRecord = {
@@ -1444,9 +1452,31 @@ export class EphemeralSerializedStore implements PaymentStore {
           balanceAfterPaise: next,
           orderId: input.orderId ?? null,
           ticketId: input.ticketId ?? null,
+          sessionId: input.sessionId ?? null,
           reason: input.reason,
         },
       });
+      let targetSessionId = input.sessionId?.trim() || null;
+      if (!targetSessionId) {
+        const match = input.reason.match(/(?:reconciliation for|session:?\s*|order:?\s*)([a-zA-Z0-9_-]{6,64})/i);
+        if (match && match[1]) targetSessionId = match[1];
+      }
+      if (targetSessionId) {
+        let sess = this.sessions.get(targetSessionId);
+        if (!sess) {
+          for (const s of this.sessions.values()) {
+            if (s.externalOrderId === targetSessionId || s.sessionId === targetSessionId) {
+              sess = s;
+              break;
+            }
+          }
+        }
+        if (sess) {
+          sess.status = 'paid';
+          sess.paymentRef = sess.paymentRef || adjustment.adjustmentId;
+          sess.creditedAt = sess.creditedAt || new Date().toISOString();
+        }
+      }
       return { ok: true, balancePaise: next, adjustment };
     });
   }
