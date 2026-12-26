@@ -48,12 +48,14 @@ export interface ServerVerifyOutcome {
   result?: FamGatewayStatusCheckResult;
 }
 
-const DEFAULT_FG_RETRY_DELAYS_MS = [250, 500];
+const DEFAULT_FG_RETRY_DELAYS_MS = [150, 200];
+const DEFAULT_FG_TOTAL_BUDGET_MS = 8500;
 
 /**
  * Performs an independent server-to-server call to FamGateway's documented
  * `GET /api/verify-order.php?order_id=<id>` endpoint using `X-Api-Key`.
- * Retries transient 408/429/5xx/network errors, checks non-2xx JSON status bodies
+ * Bounds total execution inside Vercel's 10s serverless limit, retries transient
+ * 408/429/5xx/network errors on fresh connections, checks non-2xx JSON status bodies
  * (without ever crediting on non-2xx), and falls back to read-only `checkout-status.php`
  * status hints when `verify-order` repeatedly times out with 408/5xx.
  */
@@ -65,29 +67,54 @@ export async function verifyFamGatewayOrderServerSide(params: {
   expectedBaseAmountPaise?: number;
   fetchImpl?: typeof fetch;
   retryDelaysMs?: number[];
+  totalBudgetMs?: number;
 }): Promise<ServerVerifyOutcome> {
   const fetchFn = params.fetchImpl ?? fetch;
   const retryDelays = params.retryDelaysMs ?? DEFAULT_FG_RETRY_DELAYS_MS;
+  const totalBudgetMs =
+    typeof params.totalBudgetMs === 'number' && Number.isFinite(params.totalBudgetMs) && params.totalBudgetMs >= 200
+      ? params.totalBudgetMs
+      : DEFAULT_FG_TOTAL_BUDGET_MS;
+  const deadlineMs = Date.now() + totalBudgetMs;
   const encodedOrderId = encodeURIComponent(params.orderId);
-  const attempts: Array<{ url: string; delayBeforeMs: number }> = [
-    { url: `${params.baseUrl}/api/verify-order.php?order_id=${encodedOrderId}`, delayBeforeMs: 0 },
+  const attempts: Array<{ url: string; delayBeforeMs: number; capMs: number }> = [
     {
       url: `${params.baseUrl}/api/verify-order.php?order_id=${encodedOrderId}`,
-      delayBeforeMs: retryDelays[0] ?? 250,
+      delayBeforeMs: 0,
+      capMs: 3800,
+    },
+    {
+      url: `${params.baseUrl}/api/verify-order.php?order_id=${encodedOrderId}`,
+      delayBeforeMs: retryDelays[0] ?? 150,
+      capMs: 2600,
     },
     {
       url: `${params.baseUrl}/api/verify-order?order_id=${encodedOrderId}`,
-      delayBeforeMs: retryDelays[1] ?? 500,
+      delayBeforeMs: retryDelays[1] ?? 200,
+      capMs: 1800,
     },
   ];
 
   let lastHttpStatus = 502;
   let lastTransient = true;
 
-  for (const attempt of attempts) {
-    if (attempt.delayBeforeMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, attempt.delayBeforeMs));
+  for (let idx = 0; idx < attempts.length; idx++) {
+    const attempt = attempts[idx];
+    const remainingBeforeDelay = deadlineMs - Date.now();
+    if (idx > 0 && remainingBeforeDelay < 450) {
+      break;
     }
+    if (attempt.delayBeforeMs > 0) {
+      const waitMs = Math.min(attempt.delayBeforeMs, Math.max(0, remainingBeforeDelay - 400));
+      if (waitMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+    }
+    const remainingMs = deadlineMs - Date.now();
+    if (idx > 0 && remainingMs < 350) {
+      break;
+    }
+    const attemptTimeoutMs = Math.max(200, Math.min(attempt.capMs, Math.max(200, remainingMs)));
     try {
       const resp = await fetchFn(attempt.url, {
         method: 'GET',
@@ -96,7 +123,7 @@ export async function verifyFamGatewayOrderServerSide(params: {
           'X-Api-Key': params.apiKey,
           Authorization: `Bearer ${params.apiKey}`,
         },
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(attemptTimeoutMs),
       });
 
       const rawText = await resp.text().catch(() => '');
@@ -162,13 +189,14 @@ export async function verifyFamGatewayOrderServerSide(params: {
 
   // Read-only fallback check against public checkout-status.php when verify-order timed out (408/5xx).
   // Security rule: NEVER auto-credit wallets from checkout-status.php; use only to distinguish expired/pending vs paid-awaiting-S2S.
-  if (lastTransient) {
+  const fallbackRemainingMs = deadlineMs - Date.now();
+  if (lastTransient && fallbackRemainingMs >= 350) {
     try {
       const checkoutUrl = `${params.baseUrl}/api/checkout-status.php?order_id=${encodedOrderId}`;
       const statusResp = await fetchFn(checkoutUrl, {
         method: 'GET',
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(Math.min(1800, fallbackRemainingMs)),
       });
       if (statusResp.ok) {
         const statusJson = (await statusResp.json().catch(() => null)) as unknown;
@@ -464,7 +492,7 @@ export async function lookupFamGatewayOrderForAdmin(params: {
     let resp: Response | null = null;
     for (let i = 0; i < lookupUrls.length; i++) {
       if (i > 0) {
-        await new Promise((resolve) => setTimeout(resolve, 250));
+        await new Promise((resolve) => setTimeout(resolve, 150));
       }
       const attemptResp = await fetchFn(lookupUrls[i], {
         method: 'GET',
@@ -473,7 +501,7 @@ export async function lookupFamGatewayOrderForAdmin(params: {
           'X-Api-Key': fg.apiKey,
           Authorization: `Bearer ${fg.apiKey}`,
         },
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(4500),
       });
       resp = attemptResp;
       if (attemptResp.ok || (attemptResp.status !== 408 && attemptResp.status < 500)) {
@@ -626,6 +654,7 @@ export async function reconcileFamGatewaySession(params: {
   store: PaymentStore;
   source: 'poll' | 'webhook';
   fetchImpl?: typeof fetch;
+  totalBudgetMs?: number;
 }): Promise<ReconcileSessionResult> {
   const { session, store, source } = params;
   const expectedAmountInr = session.payableAmountPaise / 100;
@@ -679,6 +708,7 @@ export async function reconcileFamGatewaySession(params: {
     expectedPayablePaise: session.payableAmountPaise,
     expectedBaseAmountPaise: session.amountPaise,
     fetchImpl: params.fetchImpl,
+    totalBudgetMs: params.totalBudgetMs,
   });
 
   if (!verifyOutcome.ok || !verifyOutcome.result) {
@@ -1026,7 +1056,7 @@ export async function handleCheckQrStatus(
     sendJson(res, 405, { error: 'Method not allowed.' });
     return;
   }
-  if (!enforceRateLimit(req, res, 'qr_status', 35, 60_000)) return;
+  if (!enforceRateLimit(req, res, 'qr_status', 90, 60_000)) return;
 
   const sessionId = sessionIdParam.trim();
   if (!/^[a-zA-Z0-9_-]{6,64}$/.test(sessionId)) {
@@ -1041,7 +1071,7 @@ export async function handleCheckQrStatus(
     sendJson(res, 401, { error: 'Authentication required to check payment status.' });
     return;
   }
-  if (!enforceRateLimit(req, res, 'qr_status_user', 30, 60_000, user.uid)) return;
+  if (!enforceRateLimit(req, res, 'qr_status_user', 80, 60_000, user.uid)) return;
 
   if (!deps?.store && isProductionDatabaseMissing()) {
     auditLog('database_missing_blocked', { route: 'qr_status' });
@@ -1108,13 +1138,18 @@ export async function handleCheckQrStatus(
       sendJson(res, 200, {
         status: 'pending',
         remainingSeconds,
-        gatewayStatus: verifyOutcome.transientError ? 'gateway_unavailable' : `http_${status}`,
-        gatewayMessage:
-          status === 401 || status === 403
+        gatewayStatus: verifyOutcome.checkoutHintPaid
+          ? 'checkout_paid_verify_timeout'
+          : verifyOutcome.transientError
+            ? 'gateway_unavailable'
+            : `http_${status}`,
+        gatewayMessage: verifyOutcome.checkoutHintPaid
+          ? 'Payment appears received on FamGateway checkout — waiting for final verification from FamGateway (checking automatically).'
+          : status === 401 || status === 403
             ? 'FamGateway rejected the API key. Double-check FAMGATEWAY_API_KEY in server settings.'
             : status === 429
               ? 'FamGateway rate limit reached — retrying automatically.'
-              : 'Temporary issue checking FamGateway — retrying automatically.',
+              : 'Waiting on FamGateway verification response — retrying automatically.',
       });
       return;
     }
@@ -1391,6 +1426,7 @@ export async function handleFamGatewayWebhook(
     expectedPayablePaise: session.payableAmountPaise,
     expectedBaseAmountPaise: session.amountPaise,
     fetchImpl: deps?.fetchImpl,
+    totalBudgetMs: 7500,
   });
 
   if (!verifyOutcome.ok || !verifyOutcome.result) {
@@ -1560,6 +1596,7 @@ export async function handleWalletSummary(
             store,
             source: 'poll',
             fetchImpl: deps?.fetchImpl,
+            totalBudgetMs: 3800,
           });
         } catch {
           // Best-effort reconciliation; never block wallet summary on transient gateway error

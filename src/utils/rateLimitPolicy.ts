@@ -36,7 +36,7 @@ export const ACTION_RATE_LIMITS: Record<ActionRateLimitKey, ActionRateLimitRule>
   auth_signup: { maxRequests: 6, windowMs: 60_000, label: 'Account registration' },
   contact_submit: { maxRequests: 3, windowMs: 300_000, label: 'Contact form' },
   qr_create: { maxRequests: 6, windowMs: 60_000, label: 'QR code generation' },
-  qr_verify_manual: { maxRequests: 6, windowMs: 60_000, label: 'Payment status check' },
+  qr_verify_manual: { maxRequests: 10, windowMs: 60_000, label: 'Payment status check' },
 };
 
 export const ACTION_RATE_LIMIT_STORAGE_KEY = 'pulsesmm_action_ratelimits_v1';

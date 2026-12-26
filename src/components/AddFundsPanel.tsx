@@ -105,7 +105,13 @@ export const AddFundsPanel: React.FC = () => {
   const [error, setError] = useState('');
   const [qrSession, setQrSession] = useState<ActiveQrSession | null>(() => loadSavedQrSession(user?.uid));
   const [remainingSeconds, setRemainingSeconds] = useState<number>(QR_SESSION_TTL_SECONDS);
-  const pollRef = useRef<number | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+  const inFlightCheckRef = useRef<{
+    sessionId: string;
+    startedAt: number;
+    promise: Promise<'paid' | 'pending' | 'expired' | 'error'>;
+  } | null>(null);
+  const nextPollDelayMsRef = useRef<number>(4000);
   const creditedRefs = useRef<Set<string>>(new Set());
   const { getRemaining, consume, applyServerCooldown } = useActionCooldowns(FUNDS_COOLDOWN_KEYS);
 
@@ -192,9 +198,9 @@ export const AddFundsPanel: React.FC = () => {
     return () => window.clearInterval(id);
   }, [qrSession?.sessionId, qrSession?.expiresAt, qrSession?.status]);
 
-  const checkQrPaymentStatus = async (
+  const performSingleStatusFetch = async (
     sessionId: string,
-    manualTrigger = false
+    manualTrigger: boolean
   ): Promise<'paid' | 'pending' | 'expired' | 'error'> => {
     const fbUser = auth.currentUser;
     if (!fbUser) {
@@ -203,15 +209,7 @@ export const AddFundsPanel: React.FC = () => {
       }
       return 'error';
     }
-    if (manualTrigger) {
-      const check = consume('qr_verify_manual');
-      if (!check.allowed) {
-        setPollNote(check.message || 'Please wait before checking payment status again.');
-        return 'error';
-      }
-      setCheckingNow(true);
-      setPollNote('');
-    }
+
     try {
       const idToken = await fbUser.getIdToken();
       const res = await fetch(`/api/payments/qr/status/${encodeURIComponent(sessionId)}`, {
@@ -219,15 +217,15 @@ export const AddFundsPanel: React.FC = () => {
       });
       if (!res.ok) {
         if (res.status === 429) {
-          const retryAfter = parseRetryAfterHeader(res.headers.get('Retry-After'), 15);
-          applyServerCooldown('qr_verify_manual', retryAfter);
+          const retryAfter = parseRetryAfterHeader(res.headers.get('Retry-After'), 10);
+          nextPollDelayMsRef.current = Math.max(4000, Math.min(30_000, retryAfter * 1000));
           if (manualTrigger) {
+            applyServerCooldown('qr_verify_manual', retryAfter);
             setPollNote(`Too many status checks. Please wait ${retryAfter}s and try again.`);
           }
           return 'error';
         }
         if (res.status === 404 || res.status === 403) {
-          // Stale or mismatched local QR session (for instance after a server reset without DB)
           setQrSession((prev) =>
             prev && prev.sessionId === sessionId ? { ...prev, status: 'expired' } : prev
           );
@@ -243,6 +241,8 @@ export const AddFundsPanel: React.FC = () => {
         }
         return 'error';
       }
+
+      nextPollDelayMsRef.current = 4000;
       const data = (await res.json()) as {
         status?: 'pending' | 'paid' | 'expired';
         alreadyCredited?: boolean;
@@ -252,9 +252,9 @@ export const AddFundsPanel: React.FC = () => {
         gatewayMessage?: string;
       };
       if (data.status === 'paid') {
-        if (pollRef.current) {
-          window.clearInterval(pollRef.current);
-          pollRef.current = null;
+        if (pollTimerRef.current) {
+          window.clearTimeout(pollTimerRef.current);
+          pollTimerRef.current = null;
         }
         const paymentRef = (data.paymentId || sessionId).trim();
         setPollNote('');
@@ -294,6 +294,55 @@ export const AddFundsPanel: React.FC = () => {
         setPollNote('Network error while checking status. Please try again.');
       }
       return 'error';
+    }
+  };
+
+  const checkQrPaymentStatus = async (
+    sessionId: string,
+    manualTrigger = false
+  ): Promise<'paid' | 'pending' | 'expired' | 'error'> => {
+    const fbUser = auth.currentUser;
+    if (!fbUser) {
+      if (manualTrigger) {
+        setPollNote('Please sign in with Google to verify your payment status.');
+      }
+      return 'error';
+    }
+
+    if (manualTrigger) {
+      const check = consume('qr_verify_manual');
+      if (!check.allowed) {
+        setPollNote(check.message || 'Please wait before checking payment status again.');
+        return 'error';
+      }
+      setCheckingNow(true);
+      setPollNote('');
+    }
+
+    try {
+      const active = inFlightCheckRef.current;
+      if (active && active.sessionId === sessionId) {
+        if (!manualTrigger) {
+          return await active.promise;
+        }
+        // User tapped "Verify Now" while a background check was already running:
+        // wait for it cleanly without double-firing concurrently; if it returned pending/error
+        // and had started before this manual tap, run one fresh check right after.
+        const tapTime = Date.now();
+        const priorOutcome = await active.promise;
+        if (priorOutcome === 'paid' || priorOutcome === 'expired' || active.startedAt >= tapTime - 150) {
+          return priorOutcome;
+        }
+      }
+
+      const startedAt = Date.now();
+      const promise = performSingleStatusFetch(sessionId, manualTrigger).finally(() => {
+        if (inFlightCheckRef.current?.promise === promise) {
+          inFlightCheckRef.current = null;
+        }
+      });
+      inFlightCheckRef.current = { sessionId, startedAt, promise };
+      return await promise;
     } finally {
       if (manualTrigger) {
         setCheckingNow(false);
@@ -316,39 +365,57 @@ export const AddFundsPanel: React.FC = () => {
     void checkQrPaymentStatus(qrSession.sessionId, false);
   }, [user?.uid, qrSession?.sessionId, qrSession?.status, qrSession?.expiresAt, qrSession?.mode]);
 
-  // Auto-poll server status immediately on mount, on tab resume, and every 3.5s while QR is pending
+  // Sequential single-flight auto-polling (waits for previous request to finish before scheduling next)
   useEffect(() => {
-    if (pollRef.current) {
-      window.clearInterval(pollRef.current);
-      pollRef.current = null;
+    if (pollTimerRef.current) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
     }
 
     if (!qrSession || qrSession.status !== 'pending' || qrSession.mode !== 'famgateway') {
       return;
     }
 
+    let cancelled = false;
+    let activeCycle = 0;
+    nextPollDelayMsRef.current = 4000;
     const sessionId = qrSession.sessionId;
-    const initialTimer = window.setTimeout(() => {
-      void checkQrPaymentStatus(sessionId, false);
-    }, 300);
 
-    pollRef.current = window.setInterval(() => {
-      void checkQrPaymentStatus(sessionId, false);
-    }, 3500);
+    const runPollCycle = async () => {
+      const myCycle = ++activeCycle;
+      if (cancelled) return;
+      const outcome = await checkQrPaymentStatus(sessionId, false);
+      if (cancelled || myCycle !== activeCycle || outcome === 'paid' || outcome === 'expired') {
+        return;
+      }
+      if (pollTimerRef.current) {
+        window.clearTimeout(pollTimerRef.current);
+      }
+      pollTimerRef.current = window.setTimeout(() => {
+        void runPollCycle();
+      }, nextPollDelayMsRef.current);
+    };
+
+    pollTimerRef.current = window.setTimeout(() => {
+      void runPollCycle();
+    }, 350);
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void checkQrPaymentStatus(sessionId, false);
+      if (cancelled || document.visibilityState !== 'visible') return;
+      if (pollTimerRef.current) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
       }
+      void runPollCycle();
     };
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
-      window.clearTimeout(initialTimer);
+      cancelled = true;
       document.removeEventListener('visibilitychange', handleVisibility);
-      if (pollRef.current) {
-        window.clearInterval(pollRef.current);
-        pollRef.current = null;
+      if (pollTimerRef.current) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
       }
     };
   }, [qrSession?.sessionId, qrSession?.mode, qrSession?.status]);

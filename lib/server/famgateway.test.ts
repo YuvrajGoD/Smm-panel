@@ -9,6 +9,7 @@ import {
   handlePaymentsConfig,
   handleWalletSummary,
   reconcileFamGatewaySession,
+  verifyFamGatewayOrderServerSide,
 } from './famgatewayHandlers.ts';
 import { handleCatalog } from './siteHandlers.ts';
 import { EphemeralSerializedStore, type QrSessionRecord } from './paymentStore.ts';
@@ -1144,6 +1145,55 @@ test('handleCatalog retries transient DB failure and serves static fallback safe
   assert.ok(services.length > 0);
   assert.equal('providerRatePer1kInr' in services[0], false);
   assert.equal('providerServiceId' in services[0], false);
+});
+
+test('verifyFamGatewayOrderServerSide enforces totalBudgetMs and handleCheckQrStatus allows continuous 5-min polling without self-429', async () => {
+  clearRateLimitsForTests();
+  const prevKey = process.env.FAMGATEWAY_API_KEY;
+  process.env.FAMGATEWAY_API_KEY = TEST_API_KEY;
+  try {
+    // 1. Slow retries stop promptly at totalBudgetMs instead of cascading past serverless limits
+    let calls = 0;
+    const started = Date.now();
+    const boundedOutcome = await verifyFamGatewayOrderServerSide({
+      baseUrl: 'https://famgateway.in',
+      apiKey: TEST_API_KEY,
+      orderId: 'FG_BUDGET_TEST',
+      expectedPayablePaise: 5000,
+      retryDelaysMs: [120, 120],
+      totalBudgetMs: 260,
+      fetchImpl: async () => {
+        calls += 1;
+        await new Promise((r) => setTimeout(r, 150));
+        return new Response('', { status: 408 });
+      },
+    });
+    const elapsedMs = Date.now() - started;
+    assert.equal(boundedOutcome.ok, false);
+    assert.equal(boundedOutcome.transientError, true);
+    assert.ok(elapsedMs < 800, `expected bounded check <800ms, got ${elapsedMs}ms`);
+    assert.ok(calls >= 1 && calls <= 2, `expected 1-2 attempts inside tight budget, got ${calls}`);
+
+    // 2. 40 normal status polls in 60s for a paying user succeed cleanly without hitting HTTP 429
+    const store = new EphemeralSerializedStore();
+    await store.saveSession(makeSession({ sessionId: 'QRPOLLALLOW40', uid: 'user_poll_40', externalOrderId: 'FG_POLL_40' }));
+    const verifyPollUser = async () => ({ uid: 'user_poll_40', email: 'poll40@example.com' });
+    const pendingFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ status: 'pending', is_pending: true }), { status: 200 });
+
+    for (let i = 0; i < 40; i++) {
+      const pollRes = makeMockRes();
+      await handleCheckQrStatus(makeMockReq({ method: 'GET' }), pollRes.res, 'QRPOLLALLOW40', {
+        store,
+        verifyUser: verifyPollUser,
+        fetchImpl: pendingFetch,
+      });
+      assert.equal(pollRes.statusCode, 200);
+    }
+  } finally {
+    if (prevKey === undefined) delete process.env.FAMGATEWAY_API_KEY;
+    else process.env.FAMGATEWAY_API_KEY = prevKey;
+  }
 });
 
 
