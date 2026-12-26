@@ -269,7 +269,7 @@ CREATE TABLE IF NOT EXISTS service_catalog (
   service_kind TEXT NOT NULL CHECK (service_kind IN ('ad_campaign', 'traffic', 'legacy_restricted')),
   provider_rate_per_1k_paise BIGINT NOT NULL DEFAULT 0 CHECK (provider_rate_per_1k_paise >= 0),
   customer_rate_per_1k_paise BIGINT NOT NULL CHECK (customer_rate_per_1k_paise >= 0),
-  markup_percent INTEGER NOT NULL DEFAULT 25 CHECK (markup_percent >= 0 AND markup_percent <= 1000),
+  markup_percent INTEGER NOT NULL DEFAULT 25 CHECK (markup_percent >= 0 AND markup_percent <= 10000),
   min_qty INTEGER NOT NULL CHECK (min_qty > 0),
   max_qty INTEGER NOT NULL CHECK (max_qty >= min_qty),
   avg_time TEXT NOT NULL DEFAULT '0 - 1 hour',
@@ -288,6 +288,19 @@ CREATE TABLE IF NOT EXISTS service_catalog (
 ALTER TABLE service_catalog
   ADD COLUMN IF NOT EXISTS provider_name TEXT NOT NULL DEFAULT 'manual',
   ADD COLUMN IF NOT EXISTS provider_currency TEXT NOT NULL DEFAULT 'USD';
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'service_catalog_markup_percent_check'
+  ) THEN
+    ALTER TABLE service_catalog DROP CONSTRAINT service_catalog_markup_percent_check;
+  END IF;
+  ALTER TABLE service_catalog
+    ADD CONSTRAINT service_catalog_markup_percent_check
+    CHECK (markup_percent >= 0 AND markup_percent <= 10000);
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_service_catalog_active
   ON service_catalog (is_active, platform, service_id);
