@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, Search } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
 import { BLOG_ARTICLES } from '../data/siteContent';
 
-const TOPICS = ['All articles', 'Instagram', 'YouTube', 'Telegram', 'Reselling', 'Payments'] as const;
+const TOPICS = ['All articles', 'Instagram', 'Reselling', 'Payments'] as const;
 
 export const BlogIndexPage: React.FC = () => {
   const { navigate } = usePanel();
@@ -46,7 +46,7 @@ export const BlogIndexPage: React.FC = () => {
           PulseSMM Blog – Expert Tips, Tutorials &amp; Insights on SMM Panels
         </h2>
         <p className="text-sm text-slate-600 mt-2 leading-relaxed max-w-4xl">
-          Practical guides to scale Instagram, YouTube, Telegram, and Facebook cleanly—from spotting direct wholesale providers and automating reseller REST APIs to passing monetization checks and funding wallets via instant UPI QR.
+          Practical guides to scale Instagram cleanly—from spotting direct wholesale providers and automating reseller REST APIs to passing engagement benchmarks and funding wallets via instant UPI QR.
         </p>
       </div>
 

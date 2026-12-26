@@ -359,3 +359,36 @@ test('handleCheckQrStatus enforces ownership and handleWalletSummary enforces au
   assert.equal(aliceWallet.jsonBody.uid, 'user_alice');
   assert.equal(aliceWallet.jsonBody.durable, false);
 });
+
+test('handleWalletSummary enforces server-side rate limiting on API key rotation (2 per 60s)', async () => {
+  clearRateLimitsForTests();
+  const store = new EphemeralSerializedStore();
+  const verifyAlice = async () => ({ uid: 'user_rotate', email: 'rotate@example.com' });
+  const key1 = 'psm_live_11111111111111111111111111111111';
+  const key2 = 'psm_live_22222222222222222222222222222222';
+  const key3 = 'psm_live_33333333333333333333333333333333';
+
+  const makeRotateReq = (apiKey: string) =>
+    makeMockReq({
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'http://localhost:3000',
+        host: 'localhost:3000',
+      },
+      rawBody: Buffer.from(JSON.stringify({ apiKey, action: 'rotate' }), 'utf8'),
+    });
+
+  const res1 = makeMockRes();
+  await handleWalletSummary(makeRotateReq(key1), res1.res, { store, verifyUser: verifyAlice });
+  assert.equal(res1.statusCode, 200);
+
+  const res2 = makeMockRes();
+  await handleWalletSummary(makeRotateReq(key2), res2.res, { store, verifyUser: verifyAlice });
+  assert.equal(res2.statusCode, 200);
+
+  const res3 = makeMockRes();
+  await handleWalletSummary(makeRotateReq(key3), res3.res, { store, verifyUser: verifyAlice });
+  assert.equal(res3.statusCode, 429);
+});
+

@@ -1,18 +1,22 @@
 import React, { useState } from 'react';
 import {
   Activity,
+  Home,
+  LayoutGrid,
+  ListOrdered,
   Menu,
+  Plus,
+  Wallet,
   X,
 } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
 import { formatCurrency } from '../utils/panelLogic';
 import { safeHttpsUrl } from '../utils/paymentLogic';
+import { InstagramLogo, MoneyAmount } from './BrandIcons';
 
 const PRIMARY_NAV = [
   { label: 'Services', href: '/services' },
-  { label: 'Instagram', href: '/instagram-smm-panel' },
-  { label: 'YouTube', href: '/youtube-smm-panel' },
-  { label: 'Telegram', href: '/telegram-smm-panel' },
+  { label: 'Instagram', href: '/instagram-smm-panel', icon: 'instagram' as const },
   { label: 'API Docs', href: '/api' },
   { label: 'Blog', href: '/blog' },
 ];
@@ -29,8 +33,9 @@ export const BrandLogo: React.FC<{ dark?: boolean }> = ({ dark = false }) => (
 );
 
 export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { pathname, navigate, user, isAdmin, currency, setLoginModalOpen, toasts } = usePanel();
+  const { pathname, searchParams, navigate, user, isAdmin, currency, setLoginModalOpen, toasts } = usePanel();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const currentTab = pathname === '/dashboard' ? searchParams.get('tab') || 'new' : '';
 
   const handleLink = (e: React.MouseEvent, href: string) => {
     e.preventDefault();
@@ -46,7 +51,7 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
       </div>
 
       {/* Single-Row Clean Sticky Header */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200/80">
+      <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-md border-b border-slate-200/70 shadow-[0_1px_12px_-6px_rgba(15,23,42,0.08)]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
           {/* Brand Wordmark */}
           <a
@@ -67,11 +72,14 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                   key={item.href}
                   href={item.href}
                   onClick={(e) => handleLink(e, item.href)}
-                  className={`whitespace-nowrap shrink-0 transition-colors hover:text-violet-700 relative py-1 ${
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors hover:text-violet-700 relative py-1 ${
                     active ? 'text-violet-700' : 'text-slate-600'
                   }`}
                 >
-                  {item.label}
+                  {'icon' in item && item.icon === 'instagram' && (
+                    <InstagramLogo size={16} title="" />
+                  )}
+                  <span>{item.label}</span>
                   {active && (
                     <span className="absolute left-0 right-0 -bottom-0.5 h-0.5 bg-violet-600 rounded-full" />
                   )}
@@ -111,8 +119,8 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                       />
                     )}
                     <span>Dashboard</span>
-                    <span className="font-mono text-xs bg-white/20 px-1.5 py-0.5 rounded tabular-nums">
-                      {formatCurrency(user.balanceInr, currency)}
+                    <span className="text-xs bg-white/20 px-2 py-0.5 rounded-md">
+                      <MoneyAmount amountInr={user.balanceInr} currency={currency} className="font-bold text-white" />
                     </span>
                   </button>
                 </div>
@@ -136,16 +144,34 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
               )}
           </div>
 
-          {/* Mobile Menu Button */}
-          <button
-            type="button"
-            onClick={() => setMobileOpen((v) => !v)}
-            className="lg:hidden inline-flex items-center justify-center h-10 w-10 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
-            aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
-            aria-expanded={mobileOpen}
-          >
-            {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-          </button>
+          {/* Mobile Right Controls (Balance Pill + Menu) */}
+          <div className="lg:hidden flex items-center gap-2 shrink-0">
+            {user && (
+              <button
+                type="button"
+                onClick={() => navigate('/dashboard?tab=funds')}
+                className="anim-press inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-violet-600 text-white text-xs font-bold shadow-xs cursor-pointer"
+                aria-label="Add funds to wallet"
+              >
+                <Wallet className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <MoneyAmount
+                  amountInr={user.balanceInr}
+                  currency={currency}
+                  startFromZero
+                  className="text-xs font-extrabold text-white"
+                />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setMobileOpen((v) => !v)}
+              className="inline-flex items-center justify-center h-10 w-10 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
+              aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              aria-expanded={mobileOpen}
+            >
+              {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
+          </div>
         </div>
 
         {/* Mobile Drawer */}
@@ -161,9 +187,12 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                 key={item.href}
                 href={item.href}
                 onClick={(e) => handleLink(e, item.href)}
-                className="block py-2.5 px-3 rounded-lg text-sm font-semibold text-slate-700 hover:bg-violet-50 hover:text-violet-700"
+                className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-sm font-semibold text-slate-700 hover:bg-violet-50 hover:text-violet-700 text-center"
               >
-                {item.label}
+                {'icon' in item && item.icon === 'instagram' && (
+                  <InstagramLogo size={16} title="" />
+                )}
+                <span>{item.label}</span>
               </a>
             ))}
             <div className="pt-3 border-t border-slate-100 flex items-center gap-3">
@@ -222,21 +251,21 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
       <main className="flex-1">{children}</main>
 
       {/* Clean Footer */}
-      <footer className="bg-slate-950 text-slate-300 pt-14 pb-10">
+      <footer className="bg-slate-950 text-slate-300 pt-14 pb-28 lg:pb-10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10 pb-10 border-b border-slate-800">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10 pb-10 border-b border-slate-800 text-center md:text-left">
             {/* Brand & Support */}
-            <div className="space-y-4">
+            <div className="space-y-4 flex flex-col items-center md:items-start">
               <a href="/" onClick={(e) => handleLink(e, '/')} aria-label="PulseSMM Home">
                 <BrandLogo dark />
               </a>
-              <p className="text-sm leading-relaxed text-slate-400">
-                PulseSMM provides centralized social media campaign management, automated dispatch, and live order tracking for creators and agencies.
+              <p className="text-sm leading-relaxed text-slate-400 max-w-xs md:max-w-none">
+                PulseSMM provides focused Instagram campaign management, automated dispatch, and live order tracking for creators and agencies.
               </p>
             </div>
 
             {/* Quick Links */}
-            <div>
+            <div className="flex flex-col items-center md:items-start">
               <h4 className="text-sm font-bold text-white mb-4">Quick Links</h4>
               <ul className="space-y-2.5 text-sm">
                 {[
@@ -259,27 +288,24 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
               </ul>
             </div>
 
-            {/* Platforms */}
-            <div>
-              <h4 className="text-sm font-bold text-white mb-4">Platforms</h4>
+            {/* Instagram */}
+            <div className="flex flex-col items-center md:items-start">
+              <h4 className="text-sm font-bold text-white mb-4">Instagram</h4>
               <ul className="space-y-2.5 text-sm">
                 {[
-                  { label: 'Instagram', href: '/instagram-smm-panel' },
-                  { label: 'YouTube', href: '/youtube-smm-panel' },
-                  { label: 'Telegram', href: '/telegram-smm-panel' },
-                  { label: 'Facebook', href: '/facebook-smm-panel' },
-                  { label: 'TikTok', href: '/tiktok-smm-panel' },
-                  { label: 'Twitter / X', href: '/twitter-trending-services' },
-                  { label: 'LinkedIn', href: '/linkedin-smm-panel' },
-                  { label: 'Spotify', href: '/spotify-smm-panel' },
+                  { label: 'Instagram Panel', href: '/instagram-smm-panel', icon: true },
+                  { label: 'New Instagram Order', href: '/dashboard?tab=new', icon: false },
+                  { label: 'Add Wallet Funds', href: '/dashboard?tab=funds', icon: false },
+                  { label: 'Track Orders', href: '/dashboard?tab=orders', icon: false },
                 ].map((link) => (
                   <li key={link.href}>
                     <a
                       href={link.href}
                       onClick={(e) => handleLink(e, link.href)}
-                      className="text-slate-400 hover:text-white transition-colors"
+                      className="inline-flex items-center justify-center md:justify-start gap-2 text-slate-400 hover:text-white transition-colors"
                     >
-                      {link.label}
+                      {link.icon && <InstagramLogo size={15} title="" />}
+                      <span>{link.label}</span>
                     </a>
                   </li>
                 ))}
@@ -287,7 +313,7 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
             </div>
 
             {/* Resources & Legal */}
-            <div>
+            <div className="flex flex-col items-center md:items-start">
               <h4 className="text-sm font-bold text-white mb-4">Company &amp; Resources</h4>
               <ul className="space-y-2.5 text-sm">
                 {[
@@ -313,9 +339,9 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
             </div>
           </div>
 
-          <div className="pt-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
+          <div className="pt-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400 text-center">
             <div>© 2026 PulseSMM. All rights reserved.</div>
-            <div className="flex items-center gap-6">
+            <div className="flex flex-wrap items-center justify-center gap-6">
               <a href="/about-us" onClick={(e) => handleLink(e, '/about-us')} className="hover:text-white">About</a>
               <a href="/contact-us" onClick={(e) => handleLink(e, '/contact-us')} className="hover:text-white">Contact</a>
               <a href="/policies" onClick={(e) => handleLink(e, '/policies')} className="hover:text-white">Policies</a>
@@ -325,8 +351,89 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
         </div>
       </footer>
 
+      {/* Native Mobile Bottom App Navigation */}
+      <nav
+        aria-label="Mobile quick navigation"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/92 backdrop-blur-lg border-t border-slate-200/90 shadow-[0_-8px_24px_-16px_rgba(15,23,42,0.18)] px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+      >
+        <div className="grid grid-cols-5 items-end max-w-md mx-auto">
+          {[
+            { label: 'Home', href: '/', icon: Home, active: pathname === '/' },
+            { label: 'Services', href: '/services', icon: LayoutGrid, active: pathname === '/services' },
+            {
+              label: 'Order',
+              href: '/dashboard?tab=new',
+              icon: Plus,
+              active: pathname === '/dashboard' && currentTab === 'new',
+              featured: true,
+            },
+            {
+              label: 'Funds',
+              href: '/dashboard?tab=funds',
+              icon: Wallet,
+              active: pathname === '/dashboard' && currentTab === 'funds',
+            },
+            {
+              label: 'Orders',
+              href: '/dashboard?tab=orders',
+              icon: ListOrdered,
+              active: pathname === '/dashboard' && currentTab === 'orders',
+            },
+          ].map((item) => {
+            const Icon = item.icon;
+            if (item.featured) {
+              return (
+                <button
+                  key={item.href}
+                  type="button"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    navigate(item.href);
+                  }}
+                  className="anim-press flex flex-col items-center justify-center gap-0.5 -mt-4 cursor-pointer"
+                  aria-label="Place new Instagram order"
+                  aria-current={item.active ? 'page' : undefined}
+                >
+                  <span className="h-12 w-12 rounded-2xl ig-gradient-bg text-white shadow-lg shadow-pink-500/30 flex items-center justify-center ring-4 ring-white">
+                    <Icon className="h-5 w-5 stroke-[2.5]" aria-hidden="true" />
+                  </span>
+                  <span className={`text-[10px] font-bold ${item.active ? 'text-violet-700' : 'text-slate-600'}`}>
+                    {item.label}
+                  </span>
+                </button>
+              );
+            }
+            return (
+              <button
+                key={item.href}
+                type="button"
+                onClick={() => {
+                  setMobileOpen(false);
+                  navigate(item.href);
+                }}
+                aria-current={item.active ? 'page' : undefined}
+                className={`anim-press flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl cursor-pointer ${
+                  item.active ? 'text-violet-700' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <span
+                  className={`flex items-center justify-center h-6 w-10 rounded-full transition-colors ${
+                    item.active ? 'bg-violet-100' : ''
+                  }`}
+                >
+                  <Icon className="h-4.5 w-4.5" aria-hidden="true" />
+                </span>
+                <span className={`text-[10px] font-bold leading-none ${item.active ? 'text-violet-700' : 'text-slate-500'}`}>
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
       {/* Toast Stack */}
-      <div className="fixed bottom-5 right-4 sm:right-5 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] sm:w-full pointer-events-none">
+      <div className="fixed bottom-24 lg:bottom-5 right-4 sm:right-5 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] sm:w-full pointer-events-none">
         {toasts.map((t) => (
           <div
             key={t.id}

@@ -7,7 +7,9 @@ import {
   convertCurrency,
   filterAndSortServices,
   formatCurrency,
+  formatCurrencyParts,
   generateApiKey,
+  maskApiKey,
   normalizePath,
   parseMassOrderLines,
   toCustomerSafeOrder,
@@ -136,6 +138,13 @@ test('validateNewOrder enforces link, min/max quantity, drip-feed runs, and bala
 
   const atHandle = validateNewOrder(svc, '@luvsmmpanel', 1000, 500);
   assert.equal(atHandle.valid, true);
+
+  const lowMinService = { ...svc, min: 3, max: 500 };
+  assert.equal(validateNewOrder(lowMinService, 'https://instagram.com/luvsmm', 5, 500).valid, false);
+  assert.equal(validateNewOrder(lowMinService, 'https://instagram.com/luvsmm', 9, 500).valid, false);
+  assert.equal(validateNewOrder(lowMinService, 'https://instagram.com/luvsmm', 10, 500).valid, true);
+  assert.equal(validateNewOrder(svc, 'https://instagram.com/luvsmm', 0, 500).valid, false);
+  assert.equal(validateNewOrder(svc, 'https://instagram.com/luvsmm', 10.5, 500).valid, false);
 });
 
 test('parseMassOrderLines parses valid lines and flags malformed lines', () => {
@@ -734,3 +743,19 @@ test('calculateOrderProgress, toPublicService, and toCustomerSafeOrder enforce s
   assert.equal(completedSafeOrder.remains, 0);
   assert.equal(completedSafeOrder.completedQuantity, 999);
 });
+
+test('formatCurrencyParts separates ₹ glyph cleanly and maskApiKey hides secret entropy', () => {
+  const inr = formatCurrencyParts(1234.5, 'INR');
+  assert.equal(inr.symbol, '₹');
+  assert.equal(inr.number, '1,234.50');
+  assert.equal(inr.full, '₹1,234.50');
+
+  const key = generateApiKey();
+  const masked = maskApiKey(key);
+  assert.equal(masked.startsWith('psm_live_'), true);
+  assert.equal(masked.includes('•'), true);
+  const secretSuffix = key.slice('psm_live_'.length);
+  assert.equal(masked.includes(secretSuffix.slice(0, 8)), false);
+  assert.equal(masked.includes(secretSuffix.slice(-6)), false);
+});
+

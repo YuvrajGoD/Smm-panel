@@ -541,7 +541,7 @@ export const AuthorPage: React.FC = () => {
           <h1 className="text-3xl font-extrabold text-slate-900">Sarthak Singla</h1>
           <p className="text-sm font-semibold text-slate-500">Head of Indian Digital Strategy at PulseSMM</p>
           <p className="text-sm text-slate-600 leading-relaxed pt-2">
-            Over 8 years of hands-on experience helping Indian creators, e-commerce startups, and digital marketing agencies scale safely across Instagram, YouTube, Telegram, and LinkedIn. Specializes in monetization compliance, retention analytics, and wholesale reseller automation.
+            Over 8 years of hands-on experience helping Indian creators, e-commerce startups, and digital marketing agencies scale safely on Instagram. Specializes in engagement pacing, retention analytics, and wholesale reseller automation.
           </p>
         </div>
       </div>
@@ -583,12 +583,12 @@ export const RegionalPage: React.FC<{ region: 'pakistan' | 'turkey' }> = ({ regi
         <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-slate-900">
           {isPk
             ? 'Wholesale Ad & Creator Campaigns (PKR Display)'
-            : 'Global Ad & Traffic Reseller Hub'}
+            : 'Global Social Growth & Creator Reseller Hub'}
         </h1>
         <p className="text-base text-slate-600 leading-relaxed max-w-3xl">
           {isPk
             ? 'View campaign pricing converted live in PKR inside your dashboard. Wallet deposits settle in INR via FamGateway UPI QR.'
-            : 'PulseSMM connects international agencies to managed YouTube AdWords and website traffic campaigns with multi-currency display in USD, EUR, INR, and PKR.'}
+            : 'PulseSMM connects international agencies to managed Instagram organic campaigns with multi-currency display in USD, EUR, INR, and PKR.'}
         </p>
         <div className="flex flex-wrap gap-3 pt-2">
           <button

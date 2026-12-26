@@ -99,13 +99,17 @@ function buildValidatedOrderItem(params: {
   }
 
   const quantity = Number(params.quantityRaw);
+  const effectiveMin = Math.max(10, Math.ceil(Number(service.min) || 10));
   if (!Number.isFinite(quantity) || !Number.isInteger(quantity) || quantity <= 0) {
-    return { ok: false, error: 'Quantity must be a positive whole number.' };
-  }
-  if (quantity < service.min || quantity > service.max) {
     return {
       ok: false,
-      error: `Quantity for #${service.id} must be between ${service.min.toLocaleString()} and ${service.max.toLocaleString()}.`,
+      error: `Quantity for #${service.id} must be a whole number of at least ${effectiveMin.toLocaleString()}.`,
+    };
+  }
+  if (quantity < effectiveMin || quantity > service.max) {
+    return {
+      ok: false,
+      error: `Minimum order for #${service.id} is ${effectiveMin.toLocaleString()} (maximum ${service.max.toLocaleString()}).`,
     };
   }
 

@@ -1,51 +1,87 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   ArrowRight,
-  Check,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Headphones,
+  MessageCircle,
+  Play,
+  Heart,
   RefreshCw,
   ShieldCheck,
   Star,
+  ThumbsUp,
+  Wallet,
   Zap,
 } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
-import {
-  ASSETS,
-  PAYMENT_GATEWAYS,
-  TESTIMONIALS,
-  WHOLESALE_CAROUSEL_SERVICES,
-} from '../data/siteContent';
+import { PAYMENT_GATEWAYS, TESTIMONIALS } from '../data/siteContent';
+import { InstagramLogo, MoneyAmount } from './BrandIcons';
 
-const SUPPORTED_PLATFORMS = [
-  { name: 'Instagram', desc: 'Followers, likes, reel views & reach', href: '/instagram-smm-panel' },
-  { name: 'YouTube', desc: 'Views, subscribers & watch time', href: '/youtube-smm-panel' },
-  { name: 'Telegram', desc: 'Channel members, post views & reactions', href: '/telegram-smm-panel' },
-  { name: 'Facebook', desc: 'Page likes, followers & video views', href: '/facebook-smm-panel' },
-  { name: 'TikTok', desc: 'Followers, likes, views & shares', href: '/tiktok-smm-panel' },
-  { name: 'Twitter / X', desc: 'Followers, retweets & impressions', href: '/twitter-trending-services' },
-  { name: 'LinkedIn', desc: 'Company followers & post engagement', href: '/linkedin-smm-panel' },
-  { name: 'Spotify', desc: 'Streams, monthly listeners & saves', href: '/spotify-smm-panel' },
+const INSTAGRAM_CATEGORIES = [
+  {
+    name: 'Organic Views',
+    desc: 'Fast, steady Instagram video & Reel views with clean pacing.',
+    icon: Play,
+    href: '/services',
+    serviceId: 2068,
+  },
+  {
+    name: 'Organic Likes',
+    desc: 'Authentic-looking Instagram post & Reel likes from min 10.',
+    icon: Heart,
+    href: '/services',
+    serviceId: 2726,
+  },
+  {
+    name: 'Custom & Random Comments',
+    desc: 'Drive real conversation with custom or random comment packs.',
+    icon: MessageCircle,
+    href: '/services',
+    serviceId: 385,
+  },
+  {
+    name: 'Comment Likes',
+    desc: 'Boost top Instagram comments using the full comment URL.',
+    icon: ThumbsUp,
+    href: '/services',
+    serviceId: 2541,
+  },
+];
+
+const INSTAGRAM_PILLARS = [
+  {
+    icon: Zap,
+    title: 'Fast Automated Dispatch',
+    body: 'Orders route immediately after submission with live progress tracking and status updates inside your dashboard.',
+  },
+  {
+    icon: Wallet,
+    title: 'Zero-Fee INR Wallet',
+    body: 'Fund your PulseSMM wallet using FamGateway dynamic UPI QR (Paytm, PhonePe, Google Pay, and BHIM UPI) with 0% gateway fee.',
+  },
+  {
+    icon: ShieldCheck,
+    title: 'Password-Free & Safe',
+    body: 'We never ask for your Instagram password or login access. Just share a public post, Reel, or comment link.',
+  },
 ];
 
 const HOME_FAQS = [
   {
     q: 'What is PulseSMM and how does it work?',
-    a: 'PulseSMM is a centralized social media marketing panel where creators, businesses, and agencies manage followers, likes, views, watch time, and channel members from a single dashboard.',
+    a: 'PulseSMM is a focused Instagram growth panel where creators, businesses, and agencies manage views, likes, custom comments, random comments, and comment likes from a single dashboard.',
   },
   {
     q: 'Where can I view prices and place orders?',
-    a: 'Create an account or sign in to view live service rates, submit target links and quantities, fund your wallet, and track order progress in real time inside your dashboard.',
+    a: 'Create an account or sign in to view live ₹ service rates, submit target Instagram links and quantities, fund your wallet, and track order progress in real time.',
   },
   {
     q: 'Is ordering from PulseSMM safe?',
-    a: 'Yes. We never request your social media passwords or admin access. All campaigns use public links with steady, gradual pacing options.',
+    a: 'Yes. We never request your Instagram password or admin access. All campaigns use public links with steady delivery pacing.',
   },
   {
-    q: 'Which platforms are included?',
-    a: 'We support Instagram, YouTube, Telegram, Facebook, TikTok, Twitter / X, LinkedIn, Spotify, and more—all managed inside one account.',
+    q: 'Which platform is supported?',
+    a: 'PulseSMM is dedicated exclusively to Instagram growth services—keeping every order fast, reliable, and easy to track inside one clean dashboard.',
   },
   {
     q: 'Which payment methods are supported?',
@@ -53,56 +89,61 @@ const HOME_FAQS = [
   },
 ];
 
-const CLEAN_REVIEWS = TESTIMONIALS.filter(
-  (t) => t.category !== 'API Reseller' && !/api|wholesale|markup|₹/i.test(`${t.service} ${t.headline} ${t.quote}`)
-).slice(0, 3);
+const INSTAGRAM_REVIEWS = TESTIMONIALS.filter(
+  (t) =>
+    /instagram/i.test(`${t.service} ${t.headline} ${t.quote}`) &&
+    !/telegram|facebook|tiktok|twitter|linkedin|spotify|youtube|ypp/i.test(
+      `${t.service} ${t.headline} ${t.quote}`
+    )
+);
 
 export const HomePage: React.FC = () => {
-  const { navigate, user, setLoginModalOpen } = usePanel();
-  const carouselRef = useRef<HTMLDivElement>(null);
-  const [activeSlide, setActiveSlide] = useState(0);
+  const { navigate, user, currency, catalogServices, setLoginModalOpen } = usePanel();
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
+  const instagramServices = catalogServices.filter((s) => s.platform === 'Instagram').slice(0, 5);
 
-  const scrollCarousel = (idx: number) => {
-    const clamped = Math.max(0, Math.min(WHOLESALE_CAROUSEL_SERVICES.length - 1, idx));
-    setActiveSlide(clamped);
-    if (carouselRef.current) {
-      carouselRef.current.scrollTo({ left: clamped * 340, behavior: 'smooth' });
+  const openServiceOrder = (serviceId?: number) => {
+    if (user) {
+      navigate(serviceId ? `/dashboard?tab=new&service=${serviceId}` : '/dashboard?tab=new');
+    } else {
+      setLoginModalOpen(true);
     }
   };
 
   return (
     <div>
       {/* 1. Hero Split */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-12 pb-16 lg:pt-16 lg:pb-20">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-          <div className="lg:col-span-6 space-y-6">
-            <div className="inline-flex items-center gap-2 text-xs font-semibold text-violet-700">
-              <Check className="h-4 w-4" aria-hidden="true" />
-              <span>Social Media Growth Platform · All Major Networks</span>
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 pb-12 lg:pt-16 lg:pb-20">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+          <div className="lg:col-span-6 space-y-4 sm:space-y-6 flex flex-col items-center text-center lg:items-start lg:text-left">
+            <div className="anim-rise-in inline-flex items-center justify-center lg:justify-start gap-2.5 text-xs font-bold text-slate-800">
+              <InstagramLogo size={22} title="Instagram" />
+              <span>
+                Focused <span className="ig-gradient-text">Instagram Growth</span> · Automated Delivery
+              </span>
             </div>
 
-            <h1 className="text-4xl sm:text-5xl lg:text-[52px] font-extrabold leading-[1.08] tracking-tight text-slate-900">
-              PulseSMM <span className="text-violet-600">Social Media Marketing Panel</span> for Instagram, YouTube &amp; Telegram
+            <h1 className="anim-rise-in anim-stagger-1 text-3xl sm:text-5xl lg:text-[52px] font-extrabold leading-[1.1] tracking-tight text-slate-900">
+              PulseSMM Panel for <span className="ig-gradient-text">Instagram</span> Growth
             </h1>
 
-            <p className="text-base sm:text-[17px] leading-relaxed text-slate-600 max-w-xl">
-              Manage all your social campaigns from one streamlined dashboard. Sign in to view live service rates, submit orders, and track delivery in real time.
+            <p className="anim-rise-in anim-stagger-2 text-sm sm:text-[17px] leading-relaxed text-slate-600 max-w-xl mx-auto lg:mx-0">
+              Launch Instagram views, organic likes, custom comments, and comment likes from one fast dashboard with live wallet tracking and instant order updates.
             </p>
 
             {/* 4 Value Micro-Cards */}
-            <div className="grid grid-cols-2 gap-3 pt-1">
+            <div className="anim-rise-in anim-stagger-3 grid grid-cols-2 gap-3 pt-1 w-full">
               {[
                 { icon: Zap, title: 'Fast Delivery', sub: 'Automated Dispatch' },
-                { icon: RefreshCw, title: 'Refill Protection', sub: 'Non-Drop Options' },
-                { icon: Headphones, title: '24/7 Support', sub: 'Live Ticket Support' },
+                { icon: RefreshCw, title: 'Live Tracking', sub: 'Real-Time Progress' },
+                { icon: Headphones, title: '24/7 Support', sub: 'In-App Ticket Desk' },
                 { icon: ShieldCheck, title: 'Secure Payments', sub: 'FamGateway UPI QR' },
               ].map((item) => {
                 const Icon = item.icon;
                 return (
                   <div
                     key={item.title}
-                    className="rounded-xl border border-slate-200 bg-white px-3.5 py-3 flex items-center gap-2.5"
+                    className="anim-card-lift rounded-xl border border-slate-200 bg-white px-3 py-3 flex flex-col sm:flex-row items-center sm:items-center text-center sm:text-left gap-2 sm:gap-2.5"
                   >
                     <Icon className="h-4 w-4 text-violet-600 shrink-0" aria-hidden="true" />
                     <div className="min-w-0">
@@ -115,12 +156,12 @@ export const HomePage: React.FC = () => {
             </div>
 
             {/* CTAs */}
-            <div className="flex flex-wrap items-center gap-3 pt-2">
+            <div className="anim-rise-in anim-stagger-4 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-center lg:justify-start gap-3 pt-2 w-full sm:w-auto">
               {user ? (
                 <button
                   type="button"
                   onClick={() => navigate('/dashboard')}
-                  className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-bold shadow-md shadow-violet-600/20 hover:from-violet-700 hover:to-indigo-700 transition-all cursor-pointer whitespace-nowrap"
+                  className="anim-press anim-btn-shimmer w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-bold shadow-md shadow-violet-600/20 hover:from-violet-700 hover:to-indigo-700 cursor-pointer whitespace-nowrap"
                 >
                   <span>Open Dashboard</span>
                   <ArrowRight className="h-4 w-4" />
@@ -130,7 +171,7 @@ export const HomePage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => navigate('/signup')}
-                    className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-bold shadow-md shadow-violet-600/20 hover:from-violet-700 hover:to-indigo-700 transition-all cursor-pointer whitespace-nowrap"
+                    className="anim-press anim-btn-shimmer w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-bold shadow-md shadow-violet-600/20 hover:from-violet-700 hover:to-indigo-700 cursor-pointer whitespace-nowrap"
                   >
                     <span>Create Account</span>
                     <ArrowRight className="h-4 w-4" />
@@ -138,22 +179,30 @@ export const HomePage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setLoginModalOpen(true)}
-                    className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-sm font-bold hover:border-violet-300 hover:text-violet-700 transition-colors cursor-pointer whitespace-nowrap"
+                    className="anim-press w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-sm font-bold hover:border-violet-300 hover:text-violet-700 cursor-pointer whitespace-nowrap"
                   >
                     Sign In
                   </button>
                 </>
               )}
+              <button
+                type="button"
+                onClick={() => navigate('/services')}
+                className="anim-press w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-3 text-sm font-bold text-violet-700 hover:underline cursor-pointer whitespace-nowrap"
+              >
+                <InstagramLogo size={16} title="" />
+                <span>View Instagram Services</span>
+              </button>
             </div>
 
-            <div className="flex items-center gap-3 pt-1 text-sm text-slate-600">
+            <div className="anim-rise-in anim-stagger-5 flex flex-wrap items-center justify-center lg:justify-start gap-3 pt-1 text-xs sm:text-sm text-slate-600">
               <div className="flex items-center gap-1 shrink-0">
                 {['AM', 'PS', 'VS', 'SA'].map((init, idx) => (
                   <span
                     key={init}
                     className={`h-8 w-8 shrink-0 rounded-full ring-2 ring-white flex items-center justify-center text-[10px] font-bold text-white leading-none ${
                       idx === 0
-                        ? 'bg-violet-600'
+                        ? 'ig-gradient-bg'
                         : idx === 1
                           ? 'bg-indigo-600'
                           : idx === 2
@@ -166,172 +215,260 @@ export const HomePage: React.FC = () => {
                 ))}
               </div>
               <p>
-                Trusted by <strong className="text-slate-900">creators, brands &amp; agencies</strong> worldwide
+                Trusted by <strong className="text-slate-900">Instagram creators &amp; agencies</strong>
               </p>
             </div>
           </div>
 
-          <div className="lg:col-span-6">
-            <div className="rounded-3xl border border-slate-200/80 bg-white overflow-hidden shadow-xl shadow-slate-200/60">
-              <img
-                src={ASSETS.heroCreator}
-                alt="PulseSMM Dashboard preview showing order tracking and platform growth metrics"
-                referrerPolicy="no-referrer"
-                className="w-full h-auto block object-cover"
-              />
+          <div className="lg:col-span-6 anim-rise-in anim-stagger-2 w-full">
+            <div className="anim-float-subtle rounded-3xl border border-slate-200/90 bg-white shadow-2xl shadow-violet-950/10 overflow-hidden">
+              <div className="px-4 sm:px-6 py-4 bg-gradient-to-r from-slate-950 via-violet-950 to-slate-900 text-white flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
+                <div className="flex flex-col sm:flex-row items-center gap-3 min-w-0">
+                  <InstagramLogo size={36} title="Instagram" className="rounded-xl shadow-md" />
+                  <div className="min-w-0">
+                    <div className="text-sm font-extrabold truncate">PulseSMM Quick Launch</div>
+                    <div className="text-[11px] text-violet-200 truncate inline-flex items-center gap-1.5">
+                      <span className="anim-pulse-dot" aria-hidden="true" />
+                      <span>{instagramServices.length} live Instagram services ready</span>
+                    </div>
+                  </div>
+                </div>
+                {user ? (
+                  <div className="text-center sm:text-right shrink-0">
+                    <div className="text-[10px] font-semibold text-violet-200">Wallet Balance</div>
+                    <MoneyAmount
+                      amountInr={user.balanceInr}
+                      currency={currency}
+                      startFromZero
+                      durationMs={800}
+                      className="text-lg font-extrabold text-white"
+                    />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setLoginModalOpen(true)}
+                    className="anim-press px-3.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Unlock <span className="rupee-symbol">₹</span> Rates
+                  </button>
+                )}
+              </div>
+
+              <div className="p-4 sm:p-5 space-y-2.5 bg-slate-50/50">
+                {instagramServices.map((svc, idx) => (
+                  <button
+                    key={svc.id}
+                    type="button"
+                    onClick={() => openServiceOrder(svc.id)}
+                    className={`anim-rise-in anim-stagger-${Math.min(6, idx + 1)} w-full text-left rounded-2xl border border-slate-200/90 bg-white hover:border-violet-300 hover:shadow-sm px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 transition-all cursor-pointer group`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <InstagramLogo size={20} title="" />
+                      <div className="min-w-0">
+                        <div className="text-xs sm:text-sm font-bold text-slate-900 truncate group-hover:text-violet-700">
+                          {svc.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono tabular-nums truncate">
+                          #{svc.id} · Min {svc.min.toLocaleString()} · {svc.avgTime}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      {user ? (
+                        <MoneyAmount
+                          amountInr={svc.ratePer1kInr}
+                          currency={currency}
+                          className="text-sm font-extrabold text-violet-700"
+                        />
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-xs font-bold text-violet-700">
+                          <span>Order</span>
+                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              <div className="px-4 sm:px-5 py-3.5 bg-white border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-center sm:text-left">
+                <span className="text-slate-600 font-medium">Instant INR wallet deposits via UPI QR · 0% fee</span>
+                <button
+                  type="button"
+                  onClick={() => (user ? navigate('/dashboard?tab=funds') : navigate('/signup'))}
+                  className="font-bold text-violet-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {user ? '+ Add Funds' : 'Get Started →'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      {/* 2. Platform Services Carousel */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 py-12">
-        <div className="text-center max-w-2xl mx-auto mb-10">
-          <div className="text-xs font-bold text-violet-700 mb-2">All Major Networks</div>
-          <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900">
-            SMM Panel Services by Platform
-          </h2>
-          <p className="text-sm sm:text-base text-slate-600 mt-2">
-            Explore service categories across top social networks. Sign in to view pricing and submit orders.
-          </p>
-        </div>
-
-        <div
-          ref={carouselRef}
-          className="flex gap-5 overflow-x-auto no-scrollbar pb-4 scroll-smooth snap-x"
-        >
-          {WHOLESALE_CAROUSEL_SERVICES.map((svc) => (
-            <div
-              key={svc.platform}
-              className="snap-start shrink-0 w-[300px] sm:w-[320px] rounded-2xl border border-slate-200 bg-white p-6 flex flex-col justify-between gap-5 hover:border-violet-300 transition-colors"
-            >
-              <div className="space-y-3">
-                <span className="text-xs font-bold text-violet-700">{svc.platform}</span>
-                <h3 className="text-xl font-extrabold text-slate-900">
-                  {svc.title.replace('SMM Panel API', 'Growth Services')}
-                </h3>
-                <p className="text-sm text-slate-600 leading-relaxed">{svc.description}</p>
-                <ul className="space-y-2 pt-1 text-xs text-slate-700">
-                  {svc.bullets.map((b) => (
-                    <li key={b} className="flex items-start gap-2">
-                      <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
-                      <span>{b.replace(/wholesale pricing for/i, 'Options for')}</span>
-                    </li>
-                  ))}
-                </ul>
+      {/* Active Instagram Catalog Preview */}
+      {instagramServices.length > 0 && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-14">
+          <div className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-8 space-y-6">
+            <div className="flex flex-col sm:flex-row items-center sm:items-center justify-between gap-4 text-center sm:text-left">
+              <div className="flex flex-col sm:flex-row items-center gap-3.5">
+                <InstagramLogo size={42} title="Instagram" className="shadow-sm rounded-xl" />
+                <div>
+                  <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
+                    Active Instagram Services
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+                    {user
+                      ? 'Pick any service below to jump straight into your New Order form.'
+                      : 'Explore live active Instagram services. Sign in to unlock exact ₹ rates.'}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
-                onClick={() => navigate(svc.href)}
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-violet-700 hover:underline cursor-pointer"
+                onClick={() => navigate('/services')}
+                className="anim-press w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-violet-600 cursor-pointer whitespace-nowrap"
               >
-                <span>{svc.ctaLabel}</span>
+                <span>Open Full Catalog</span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
-          ))}
-        </div>
 
-        <div className="flex items-center justify-center gap-3 mt-4">
-          <button
-            type="button"
-            onClick={() => scrollCarousel(activeSlide - 1)}
-            aria-label="Previous service"
-            className="h-9 w-9 inline-flex items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 hover:border-violet-300 hover:text-violet-700 cursor-pointer"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <div className="flex items-center gap-1.5">
-            {WHOLESALE_CAROUSEL_SERVICES.map((_, idx) => (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => scrollCarousel(idx)}
-                aria-label={`Slide ${idx + 1}`}
-                className={`h-2 rounded-full transition-all cursor-pointer ${
-                  activeSlide === idx ? 'w-6 bg-violet-600' : 'w-2 bg-slate-300'
-                }`}
-              />
-            ))}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+              {instagramServices.map((svc, idx) => (
+                <button
+                  key={svc.id}
+                  type="button"
+                  onClick={() => openServiceOrder(svc.id)}
+                  className={`anim-rise-in anim-stagger-${Math.min(6, idx + 1)} anim-card-lift text-center sm:text-left rounded-2xl border border-slate-200 bg-slate-50/70 hover:bg-white hover:border-violet-300 p-4 flex flex-col justify-between gap-4 cursor-pointer`}
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-center sm:justify-between gap-2">
+                      <span className="font-mono text-[11px] font-bold text-violet-700">#{svc.id}</span>
+                      <InstagramLogo size={16} title="" />
+                    </div>
+                    <h3 className="text-sm font-bold text-slate-900 leading-snug line-clamp-2">
+                      {svc.name}
+                    </h3>
+                    <div className="text-[11px] text-slate-500 tabular-nums">
+                      Min {svc.min.toLocaleString()} · Max {svc.max.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="pt-2.5 border-t border-slate-200/70 flex items-center justify-center sm:justify-between gap-2">
+                    {user ? (
+                      <MoneyAmount
+                        amountInr={svc.ratePer1kInr}
+                        currency={currency}
+                        className="text-base font-extrabold text-violet-700"
+                      />
+                    ) : (
+                      <span className="text-xs font-bold text-slate-700">Sign in for ₹ rate</span>
+                    )}
+                    <ArrowRight className="h-3.5 w-3.5 text-violet-600 shrink-0" aria-hidden="true" />
+                  </div>
+                </button>
+              ))}
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={() => scrollCarousel(activeSlide + 1)}
-            aria-label="Next service"
-            className="h-9 w-9 inline-flex items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 hover:border-violet-300 hover:text-violet-700 cursor-pointer"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-        </div>
-      </section>
+        </section>
+      )}
 
-      {/* 4. Supported Platforms Grid */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 py-14">
+      {/* Instagram Growth Categories */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 py-12">
         <div className="text-center max-w-2xl mx-auto mb-10">
-          <h2 className="text-3xl font-extrabold tracking-tight text-slate-900">
-            Supported Platforms
+          <div className="inline-flex items-center justify-center gap-2 text-xs font-bold text-violet-700 mb-2">
+            <InstagramLogo size={16} title="Instagram" />
+            <span>Dedicated to Instagram</span>
+          </div>
+          <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-slate-900">
+            Instagram Services You Can Launch
           </h2>
           <p className="text-sm sm:text-base text-slate-600 mt-2">
-            Pick a network to explore available services. Exact pricing unlocks after login.
+            Every active campaign option is focused on clean, dependable Instagram engagement.
           </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {SUPPORTED_PLATFORMS.map((p) => (
-            <button
-              key={p.name}
-              type="button"
-              onClick={() => navigate(p.href)}
-              className="text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-violet-300 hover:shadow-sm transition-all flex flex-col justify-between gap-4 cursor-pointer group"
-            >
-              <div>
-                <h3 className="text-base font-extrabold text-slate-900 group-hover:text-violet-700">
-                  {p.name}
-                </h3>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">{p.desc}</p>
-              </div>
-              <span className="inline-flex items-center gap-1 text-xs font-bold text-violet-700">
-                <span>View Details</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </span>
-            </button>
-          ))}
+          {INSTAGRAM_CATEGORIES.map((cat) => {
+            const Icon = cat.icon;
+            return (
+              <button
+                key={cat.name}
+                type="button"
+                onClick={() => openServiceOrder(cat.serviceId)}
+                className="anim-card-lift text-center sm:text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-violet-300 flex flex-col items-center sm:items-start justify-between gap-4 cursor-pointer group"
+              >
+                <div className="space-y-3 flex flex-col items-center sm:items-start">
+                  <div className="flex items-center gap-2.5">
+                    <span className="h-10 w-10 rounded-xl ig-gradient-bg text-white inline-flex items-center justify-center shadow-sm">
+                      <Icon className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                  </div>
+                  <h3 className="text-base font-extrabold text-slate-900 group-hover:text-violet-700">
+                    {cat.name}
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">{cat.desc}</p>
+                </div>
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-violet-700">
+                  <span>{user ? 'Order Now' : 'Sign In to Order'}</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </span>
+              </button>
+            );
+          })}
         </div>
       </section>
 
-      {/* 5. Verified Reviews */}
-      {CLEAN_REVIEWS.length > 0 && (
-        <section className="border-y border-slate-200 bg-slate-50/70 py-16">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6">
-            <div className="text-center max-w-2xl mx-auto mb-10">
-              <div className="text-xs font-bold text-violet-700 mb-2">Customer Feedback</div>
-              <h2 className="text-3xl font-extrabold tracking-tight text-slate-900">
-                Trusted by Creators &amp; Agencies
-              </h2>
-            </div>
+      {/* Why PulseSMM for Instagram */}
+      <section className="border-y border-slate-200 bg-slate-50/70 py-14 sm:py-16">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 space-y-10">
+          <div className="text-center max-w-2xl mx-auto">
+            <div className="text-xs font-bold text-violet-700 mb-2">Built for Mobile &amp; Desktop</div>
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
+              Why Creators Choose PulseSMM for Instagram
+            </h2>
+          </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              {CLEAN_REVIEWS.map((review) => (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            {INSTAGRAM_PILLARS.map((pillar) => {
+              const Icon = pillar.icon;
+              return (
+                <div
+                  key={pillar.title}
+                  className="rounded-2xl border border-slate-200 bg-white p-6 flex flex-col items-center md:items-start text-center md:text-left gap-3"
+                >
+                  <span className="h-10 w-10 rounded-xl bg-violet-100 text-violet-700 inline-flex items-center justify-center">
+                    <Icon className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <h3 className="text-base font-extrabold text-slate-900">{pillar.title}</h3>
+                  <p className="text-sm text-slate-600 leading-relaxed">{pillar.body}</p>
+                </div>
+              );
+            })}
+          </div>
+
+          {INSTAGRAM_REVIEWS.length > 0 && (
+            <div className="max-w-3xl mx-auto">
+              {INSTAGRAM_REVIEWS.map((review) => (
                 <article
                   key={review.name}
-                  className="rounded-2xl border border-slate-200 bg-white p-6 flex flex-col justify-between gap-5"
+                  className="rounded-2xl border border-slate-200 bg-white p-6 flex flex-col items-center md:items-start text-center md:text-left gap-4"
                 >
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span className="inline-flex items-center gap-1 font-bold text-amber-600">
-                        <Star className="h-3.5 w-3.5 fill-amber-500 text-amber-500" aria-hidden="true" />
-                        <span>5.0 · {review.category}</span>
-                      </span>
-                      <span>{review.date}</span>
-                    </div>
-                    <h3 className="text-base font-extrabold text-slate-900">{review.headline}</h3>
-                    <p className="text-sm text-slate-600 leading-relaxed">{review.quote}</p>
+                  <div className="flex flex-wrap items-center justify-center md:justify-between w-full gap-2 text-xs text-slate-500">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-amber-600">
+                      <Star className="h-3.5 w-3.5 fill-amber-500 text-amber-500" aria-hidden="true" />
+                      <span>5.0 · Instagram Campaign Review</span>
+                    </span>
+                    <span>{review.date}</span>
                   </div>
-                  <div className="flex items-center gap-3 pt-3 border-t border-slate-100">
-                    <span className="h-9 w-9 shrink-0 rounded-full bg-violet-100 text-violet-700 text-xs font-bold flex items-center justify-center">
+                  <h3 className="text-base font-extrabold text-slate-900">{review.headline}</h3>
+                  <p className="text-sm text-slate-600 leading-relaxed">{review.quote}</p>
+                  <div className="flex items-center gap-3 pt-3 border-t border-slate-100 w-full justify-center md:justify-start">
+                    <span className="h-9 w-9 shrink-0 rounded-full ig-gradient-bg text-white text-xs font-bold flex items-center justify-center">
                       {review.initials}
                     </span>
-                    <div className="min-w-0">
+                    <div className="text-left min-w-0">
                       <div className="text-xs font-bold text-slate-900 truncate">{review.name}</div>
                       <div className="text-[11px] text-slate-500 truncate">{review.role}</div>
                     </div>
@@ -339,20 +476,24 @@ export const HomePage: React.FC = () => {
                 </article>
               ))}
             </div>
-          </div>
-        </section>
-      )}
+          )}
+        </div>
+      </section>
 
-      {/* 6. Payment Gateways Strip */}
+      {/* Payment Gateways Strip */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 py-12">
         <div className="text-center text-xs font-bold text-slate-500 mb-6">
           Supported Payment Gateways Inside Your Dashboard
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          {PAYMENT_GATEWAYS.map((gw) => (
+          {PAYMENT_GATEWAYS.map((gw, idx) => (
             <div
               key={gw.name}
-              className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-center"
+              className={`rounded-xl border border-slate-200 bg-white px-4 py-3 text-center ${
+                idx === PAYMENT_GATEWAYS.length - 1 && PAYMENT_GATEWAYS.length % 2 === 1
+                  ? 'col-span-2 sm:col-span-1'
+                  : ''
+              }`}
             >
               <div className="text-xs font-extrabold text-slate-900">{gw.name}</div>
               <div className="text-[11px] text-slate-500 mt-0.5">{gw.note}</div>
@@ -361,11 +502,11 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* 7. FAQ Hub */}
+      {/* FAQ Hub */}
       <section className="max-w-3xl mx-auto px-4 sm:px-6 py-12 space-y-6">
         <div className="text-center">
           <div className="text-xs font-bold text-violet-700 mb-2">Support Hub</div>
-          <h2 className="text-3xl font-extrabold tracking-tight text-slate-900">
+          <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
             Got Questions? We Have Answers.
           </h2>
         </div>
@@ -396,21 +537,24 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* 8. Closing CTA */}
+      {/* Closing CTA */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-20 pt-6">
-        <div className="rounded-3xl bg-gradient-to-r from-violet-700 via-purple-700 to-indigo-700 text-white p-8 sm:p-12 text-center space-y-5">
+        <div className="rounded-3xl bg-gradient-to-r from-violet-700 via-purple-700 to-indigo-700 text-white p-7 sm:p-12 text-center space-y-5">
+          <div className="inline-flex p-2 rounded-2xl bg-white/10 border border-white/20">
+            <InstagramLogo size={36} title="Instagram" className="rounded-xl" />
+          </div>
           <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight">
-            Ready to Scale Your Social Campaigns?
+            Ready to Scale Your Instagram Growth?
           </h2>
           <p className="text-sm sm:text-base text-violet-100 max-w-xl mx-auto">
-            Create your account or sign in to access your private dashboard, live pricing, and real-time order tracking.
+            Create your account or sign in to access your private dashboard, live ₹ pricing, and real-time order tracking.
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 pt-1 max-w-xs sm:max-w-none mx-auto">
             {user ? (
               <button
                 type="button"
                 onClick={() => navigate('/dashboard')}
-                className="px-6 py-3 rounded-xl bg-white text-violet-800 text-sm font-bold hover:bg-violet-50 transition-colors cursor-pointer"
+                className="w-full sm:w-auto px-6 py-3 rounded-xl bg-white text-violet-800 text-sm font-bold hover:bg-violet-50 transition-colors cursor-pointer"
               >
                 Go to Dashboard
               </button>
@@ -419,14 +563,14 @@ export const HomePage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => navigate('/signup')}
-                  className="px-6 py-3 rounded-xl bg-white text-violet-800 text-sm font-bold hover:bg-violet-50 transition-colors cursor-pointer"
+                  className="w-full sm:w-auto px-6 py-3 rounded-xl bg-white text-violet-800 text-sm font-bold hover:bg-violet-50 transition-colors cursor-pointer"
                 >
                   Create Account
                 </button>
                 <button
                   type="button"
                   onClick={() => setLoginModalOpen(true)}
-                  className="px-6 py-3 rounded-xl border border-white/40 text-white text-sm font-bold hover:bg-white/10 transition-colors cursor-pointer"
+                  className="w-full sm:w-auto px-6 py-3 rounded-xl border border-white/40 text-white text-sm font-bold hover:bg-white/10 transition-colors cursor-pointer"
                 >
                   Sign In
                 </button>

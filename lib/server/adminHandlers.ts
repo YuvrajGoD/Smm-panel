@@ -851,7 +851,7 @@ export async function handleAdmin(
       const serviceId = Number(body?.serviceId);
       const name = typeof body?.name === 'string' ? body.name.trim() : '';
       const category = typeof body?.category === 'string' ? body.category.trim() : '';
-      const platform = (typeof body?.platform === 'string' ? body.platform.trim() : 'Website Traffic') as Exclude<
+      const platform = (typeof body?.platform === 'string' ? body.platform.trim() : 'Instagram') as Exclude<
         PlatformKey,
         'All'
       >;

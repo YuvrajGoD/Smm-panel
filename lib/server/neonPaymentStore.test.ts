@@ -857,6 +857,19 @@ export function createMockPgPool(
       return { rows: [], rowCount: 0 };
     }
 
+    if (sql.includes('DELETE FROM service_catalog')) {
+      for (const [id, row] of Array.from(db.serviceCatalog.entries())) {
+        if (
+          row.platform === 'YouTube' ||
+          row.platform === 'Website Traffic' ||
+          [1526, 2071, 9001, 1137].includes(id)
+        ) {
+          db.serviceCatalog.delete(id);
+        }
+      }
+      return { rows: [], rowCount: 0 };
+    }
+
     if (sql.includes('COUNT(*)::int AS cnt FROM service_catalog')) {
       return { rows: [{ cnt: db.serviceCatalog.size }], rowCount: 1 };
     }
@@ -917,19 +930,40 @@ export function createMockPgPool(
         is_active: Boolean(is_active),
         updated_at: new Date(),
       };
+      if (sql.includes('ON CONFLICT (service_id) DO UPDATE SET') && db.serviceCatalog.has(id)) {
+        const existing = db.serviceCatalog.get(id)!;
+        Object.assign(existing, row);
+        return { rows: [{ ...existing }], rowCount: 1 };
+      }
       db.serviceCatalog.set(id, row);
       return { rows: [{ ...row }], rowCount: 1 };
     }
 
     if (sql.includes('FROM service_catalog WHERE service_id = $1')) {
-      const row = db.serviceCatalog.get(Number(values[0]));
+      const id = Number(values[0]);
+      if ([1526, 2071, 9001, 1137].includes(id)) {
+        return { rows: [], rowCount: 0 };
+      }
+      const row = db.serviceCatalog.get(id);
+      if (row && (row.platform === 'YouTube' || row.platform === 'Website Traffic')) {
+        return { rows: [], rowCount: 0 };
+      }
       return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
     }
 
     if (sql.includes('FROM service_catalog')) {
       const activeOnly = sql.includes('WHERE is_active = TRUE');
       const rows = Array.from(db.serviceCatalog.values())
-        .filter((r) => !activeOnly || (Boolean(r.is_active) && (r.service_kind === 'ad_campaign' || r.service_kind === 'traffic')))
+        .filter((r) => {
+          if (
+            r.platform === 'YouTube' ||
+            r.platform === 'Website Traffic' ||
+            [1526, 2071, 9001, 1137].includes(Number(r.service_id))
+          ) {
+            return false;
+          }
+          return !activeOnly || (Boolean(r.is_active) && (r.service_kind === 'ad_campaign' || r.service_kind === 'traffic'));
+        })
         .sort((a, b) => Number(a.service_id) - Number(b.service_id))
         .map((r) => ({ ...r }));
       return { rows, rowCount: rows.length };

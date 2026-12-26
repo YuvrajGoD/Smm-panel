@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  ChevronDown,
   Clock,
   Copy,
   Eye,
+  EyeOff,
   Globe,
   KeyRound,
   Layers,
@@ -15,6 +17,8 @@ import {
   MessageSquare,
   PlusCircle,
   RefreshCw,
+  RotateCcw,
+  ShieldCheck,
   Wallet,
   X,
 } from 'lucide-react';
@@ -22,12 +26,15 @@ import { usePanel } from '../context/PanelContext';
 import { formatCooldownLabel, useActionCooldowns } from '../hooks/useActionCooldown';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { AddFundsPanel } from './AddFundsPanel';
+import { AnimatedInteger, InstagramLogo, MoneyAmount, PlatformMark } from './BrandIcons';
 import type { CurrencyCode, OrderStatus, OrderStatusHistoryItem, SmmOrder, SupportTicket } from '../types/smm';
 import {
   calculateOrderCharge,
   calculateOrderProgress,
   CURRENCY_RATES,
   formatCurrency,
+  getEffectiveMinQuantity,
+  maskApiKey,
   parseMassOrderLines,
   validateNewOrder,
 } from '../utils/panelLogic';
@@ -95,21 +102,43 @@ export const DashboardPage: React.FC = () => {
   const rawTabParam = searchParams.get('tab') as DashTab | null;
   const initialTab: DashTab = rawTabParam && VALID_TABS.has(rawTabParam) ? rawTabParam : 'new';
   const [tab, setTab] = useState<DashTab>(initialTab);
+  const [signOutModalOpen, setSignOutModalOpen] = useState(false);
+  const panelSectionRef = useRef<HTMLElement | null>(null);
 
-  const selectTab = (nextTab: DashTab) => {
+  const scrollToPanel = () => {
+    window.requestAnimationFrame(() => {
+      panelSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  const selectTab = (nextTab: DashTab, options?: { scroll?: boolean }) => {
     setTab(nextTab);
     navigate(`/dashboard?tab=${nextTab}`, { scrollToTop: false });
+    if (options?.scroll || nextTab === 'funds' || (typeof window !== 'undefined' && window.innerWidth < 1024)) {
+      window.setTimeout(scrollToPanel, 60);
+    }
   };
 
   // New Order State
-  const initialServiceId = Number(searchParams.get('service')) || catalogServices[0]?.id || 9001;
+  const initialServiceId = Number(searchParams.get('service')) || catalogServices[0]?.id || 2068;
   const [serviceId, setServiceId] = useState(initialServiceId);
   const selectedService = useMemo(
     () => catalogServices.find((s) => s.id === serviceId) ?? catalogServices[0],
     [catalogServices, serviceId]
   );
   const [orderLink, setOrderLink] = useState(searchParams.get('link') || '');
-  const [orderQty, setOrderQty] = useState<number>(Number(searchParams.get('qty')) || selectedService?.min || 500);
+  const [orderQty, setOrderQty] = useState<number>(
+    Math.max(getEffectiveMinQuantity(selectedService), Number(searchParams.get('qty')) || getEffectiveMinQuantity(selectedService))
+  );
+  const [orderQtyRaw, setOrderQtyRaw] = useState<string>(() =>
+    String(
+      Math.max(
+        getEffectiveMinQuantity(selectedService),
+        Number(searchParams.get('qty')) || getEffectiveMinQuantity(selectedService)
+      )
+    )
+  );
+  const [qtyShakeKey, setQtyShakeKey] = useState(0);
   const [isDrip, setIsDrip] = useState(false);
   const [runs, setRuns] = useState(5);
   const [intervalMin, setIntervalMin] = useState(60);
@@ -148,10 +177,15 @@ export const DashboardPage: React.FC = () => {
   const [submittingChild, setSubmittingChild] = useState(false);
 
   const [apiKeyCopied, setApiKeyCopied] = useState(false);
+  const [apiKeyVisible, setApiKeyVisible] = useState(false);
+  const [apiKeyJustRotated, setApiKeyJustRotated] = useState(false);
+  const [rotatingApiKey, setRotatingApiKey] = useState(false);
+  const [servicePickerOpen, setServicePickerOpen] = useState(false);
+  const servicePickerRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const lastAutoSyncRef = useRef<number>(0);
   const lastDetailSyncRef = useRef<Record<number, number>>({});
-  const { getRemaining, consume } = useActionCooldowns(DASHBOARD_COOLDOWN_KEYS);
+  const { getRemaining, consume, applyServerCooldown } = useActionCooldowns(DASHBOARD_COOLDOWN_KEYS);
 
   const hasOpenOrders = useMemo(
     () => orders.some((o) => o.status !== 'Completed' && o.status !== 'Cancelled' && o.status !== 'Failed'),
@@ -167,16 +201,54 @@ export const DashboardPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (!servicePickerOpen) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      if (servicePickerRef.current && !servicePickerRef.current.contains(e.target as Node)) {
+        setServicePickerOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setServicePickerOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [servicePickerOpen]);
+
+  useEffect(() => {
+    if (!signOutModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSignOutModalOpen(false);
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [signOutModalOpen]);
+
+  useEffect(() => {
     const t = searchParams.get('tab') as DashTab | null;
-    if (t && VALID_TABS.has(t)) setTab(t);
+    if (t && VALID_TABS.has(t)) {
+      setTab(t);
+      if (t === 'funds' && user) {
+        window.setTimeout(scrollToPanel, 120);
+      }
+    }
     const sid = Number(searchParams.get('service'));
     if (sid && catalogServices.some((s) => s.id === sid)) {
       setServiceId(sid);
     } else if (catalogServices.length > 0 && !catalogServices.some((s) => s.id === serviceId)) {
+      const nextMin = getEffectiveMinQuantity(catalogServices[0]);
       setServiceId(catalogServices[0].id);
-      setOrderQty(catalogServices[0].min);
+      setOrderQty(nextMin);
+      setOrderQtyRaw(String(nextMin));
     }
-  }, [searchParams, catalogServices, serviceId]);
+  }, [searchParams, catalogServices, serviceId, user]);
 
   useEffect(() => {
     if (!detailOrder) return;
@@ -243,34 +315,59 @@ export const DashboardPage: React.FC = () => {
     };
 
     return (
-      <div className="max-w-xl mx-auto px-4 sm:px-6 py-20 text-center">
-        <div className="rounded-3xl border border-slate-200 bg-white p-10 space-y-5">
-          <span className="h-14 w-14 rounded-2xl bg-violet-100 text-violet-700 mx-auto flex items-center justify-center">
-            <Layers className="h-7 w-7" />
-          </span>
-          <h1 className="text-2xl font-extrabold text-slate-900">Sign in to access your dashboard</h1>
-          <p className="text-sm text-slate-600">
-            Sign in with Google to view your permanent wallet balance, place orders, and manage deposits securely.
-          </p>
-          {googleError && (
-            <div className="rounded-lg bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700 text-left">
-              {googleError}
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-16">
+        <div className="anim-rise-in rounded-3xl overflow-hidden shadow-2xl shadow-slate-950/15 border border-slate-200/80 grid grid-cols-1 md:grid-cols-12">
+          <div className="md:col-span-5 surface-dark-hero p-6 sm:p-8 text-white flex flex-col justify-between gap-6 text-center md:text-left">
+            <div className="space-y-4 flex flex-col items-center md:items-start">
+              <div className="inline-flex p-2.5 rounded-2xl bg-white/10 border border-white/15">
+                <InstagramLogo size={38} title="Instagram" className="rounded-xl" />
+              </div>
+              <h2 className="text-2xl font-extrabold leading-tight">
+                Your Instagram Growth Command Center
+              </h2>
+              <p className="text-xs text-slate-300 leading-relaxed max-w-xs md:max-w-none">
+                Manage wallet funds in <span className="rupee-symbol">₹</span>, launch orders across {catalogServices.length} active Instagram services, and track delivery in real time.
+              </p>
             </div>
-          )}
-          <div className="max-w-xs mx-auto space-y-3 pt-1">
-            <GoogleSignInButton
-              label="Continue with Google"
-              loading={authLoading}
-              cooldownSeconds={authGoogleCooldown}
-              onClick={handleGoogleSignIn}
-            />
-            <button
-              type="button"
-              onClick={() => navigate('/signup')}
-              className="w-full px-5 py-2.5 rounded-xl border border-slate-200 text-slate-800 text-sm font-bold hover:bg-slate-50 cursor-pointer"
-            >
-              Create Account
-            </button>
+            <div className="space-y-2 text-xs text-slate-200 text-left">
+              {catalogServices.slice(0, 3).map((s) => (
+                <div key={s.id} className="surface-glass-dark rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                  <span className="truncate font-semibold">{s.name}</span>
+                  <span className="font-mono text-[10px] text-violet-200 shrink-0">#{s.id}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="md:col-span-7 bg-white p-8 sm:p-10 flex flex-col justify-center space-y-5 text-center md:text-left">
+            <div className="space-y-2">
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
+                Sign in to your dashboard
+              </h1>
+              <p className="text-sm text-slate-600">
+                Continue with Google to unlock live <span className="rupee-symbol">₹</span> pricing, your permanent wallet balance, and order history.
+              </p>
+            </div>
+            {googleError && (
+              <div className="rounded-lg bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700 text-left">
+                {googleError}
+              </div>
+            )}
+            <div className="max-w-xs mx-auto md:mx-0 w-full space-y-3 pt-1">
+              <GoogleSignInButton
+                label="Continue with Google"
+                loading={authLoading}
+                cooldownSeconds={authGoogleCooldown}
+                onClick={handleGoogleSignIn}
+              />
+              <button
+                type="button"
+                onClick={() => navigate('/signup')}
+                className="anim-press w-full px-5 py-2.5 rounded-xl border border-slate-200 text-slate-800 text-sm font-bold hover:bg-slate-50 cursor-pointer"
+              >
+                Create Account
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -285,6 +382,14 @@ export const DashboardPage: React.FC = () => {
     e.preventDefault();
     if (!selectedService) {
       setOrderError('No active campaign services are available right now.');
+      return;
+    }
+    const minRequired = getEffectiveMinQuantity(selectedService);
+    if (!Number.isFinite(orderQty) || !Number.isInteger(orderQty) || orderQty < minRequired) {
+      setQtyShakeKey((k) => k + 1);
+      setOrderError(
+        `Minimum order for this service is ${minRequired.toLocaleString()}. Please enter ${minRequired.toLocaleString()} or more.`
+      );
       return;
     }
     const validation = validateNewOrder(selectedService, orderLink, orderQty, user.balanceInr, isDrip, runs);
@@ -502,86 +607,177 @@ export const DashboardPage: React.FC = () => {
       toast(check.message || 'Please wait before regenerating your API key again.', 'error');
       return;
     }
-    await regenerateApiKey();
+    setRotatingApiKey(true);
+    try {
+      const res = await regenerateApiKey();
+      if (!res.ok) {
+        if (res.retryAfterSeconds) {
+          applyServerCooldown('api_key_regenerate', res.retryAfterSeconds);
+        }
+        return;
+      }
+      setApiKeyVisible(false);
+      setApiKeyJustRotated(true);
+    } finally {
+      setRotatingApiKey(false);
+    }
   };
 
+  const handleReorder = (order: SmmOrder) => {
+    const exists = catalogServices.some((s) => s.id === order.serviceId);
+    if (exists) {
+      setServiceId(order.serviceId);
+    }
+    setOrderLink(order.link);
+    const reorderSvc = catalogServices.find((s) => s.id === order.serviceId) ?? catalogServices[0];
+    const safeQty = Math.max(getEffectiveMinQuantity(reorderSvc), order.quantity);
+    setOrderQty(safeQty);
+    setOrderQtyRaw(String(safeQty));
+    setIsDrip(false);
+    selectTab('new');
+    toast(`Loaded Order #${order.id} into New Order form.`, 'info');
+  };
+
+  const completedOrdersCount = orders.filter((o) => o.status === 'Completed').length;
+  const completionRate = orders.length > 0 ? Math.round((completedOrdersCount / orders.length) * 100) : null;
   const activeTicket = tickets.find((t) => t.id === activeTicketId) ?? tickets[0];
+  const effectiveMinQty = getEffectiveMinQuantity(selectedService);
+  const parsedQtyValidInt = Number.isFinite(orderQty) && Number.isInteger(orderQty) && orderQty > 0;
+  const qtyBelowMin = Boolean(selectedService && (!parsedQtyValidInt || orderQty < effectiveMinQty));
+  const qtyAboveMax = Boolean(selectedService && parsedQtyValidInt && orderQty > selectedService.max);
+  const qtyInvalid = qtyBelowMin || qtyAboveMax;
+  const projectedBalance = Math.max(0, user.balanceInr - orderCharge);
+  const insufficientForOrder = selectedService ? !qtyInvalid && orderCharge > user.balanceInr : false;
+  const setQuantityValue = (next: number) => {
+    setOrderQty(next);
+    setOrderQtyRaw(String(next));
+    if (orderError && next >= effectiveMinQty) setOrderError('');
+  };
+  const qtyPresets = selectedService
+    ? Array.from(
+        new Set(
+          [effectiveMinQty, 100, 250, 500, 1000, 2500, 5000, 10000].filter(
+            (q) => q >= effectiveMinQty && q <= selectedService.max
+          )
+        )
+      )
+        .sort((a, b) => a - b)
+        .slice(0, 6)
+    : [];
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-      {/* Top KPI Summary Bar */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-        <div className="anim-card-lift rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Wallet Balance</span>
-            {walletLoading && !serverWallet && <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-600" />}
-          </div>
-          <div data-testid="dash-balance" className="text-2xl font-extrabold text-violet-700 font-mono tabular-nums mt-1">
-            {walletLoading && !serverWallet ? 'Loading…' : formatCurrency(user.balanceInr, currency)}
-          </div>
-          <button
-            type="button"
-            onClick={() => selectTab('funds')}
-            className="text-xs font-bold text-violet-700 hover:underline mt-1 cursor-pointer"
-          >
-            + Add Funds (0% Fee)
-          </button>
-        </div>
-        <div className="anim-card-lift rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="text-xs font-semibold text-slate-500">Total Deposited</div>
-          <div data-testid="dash-total-deposited" className="text-2xl font-extrabold text-emerald-700 font-mono tabular-nums mt-1">
-            {formatCurrency(serverWallet?.totalDepositedInr ?? 0, currency, 2)}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">{serverWallet?.ledgerCount ?? 0} verified deposits</div>
-        </div>
-        <div className="anim-card-lift rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="text-xs font-semibold text-slate-500">Total Spent</div>
-          <div className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums mt-1">
-            {formatCurrency(user.spentMonthInr, currency, 2)}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">Tier: {user.tier}</div>
-        </div>
-        <div className="anim-card-lift rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="text-xs font-semibold text-slate-500">Total Orders</div>
-          <div data-testid="dash-total-orders" className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums mt-1">
-            {user.totalOrders.toLocaleString()}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">{orders.length} records loaded</div>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            {safeHttpsUrl(user.photoURL) && (
+      {/* Dark Obsidian Command Hero & KPI Bar (Wallet Balance kept, Total Deposited removed) */}
+      <div className="anim-rise-in surface-dark-hero rounded-3xl p-5 sm:p-7 text-white shadow-xl shadow-slate-950/15 space-y-6">
+        <div className="flex flex-col md:flex-row items-center justify-between gap-5 text-center md:text-left">
+          <div className="flex flex-col md:flex-row items-center gap-3.5 md:gap-4 min-w-0">
+            {safeHttpsUrl(user.photoURL) ? (
               <img
                 src={safeHttpsUrl(user.photoURL) || undefined}
                 alt={user.username}
                 referrerPolicy="no-referrer"
-                className="h-10 w-10 rounded-full object-cover border border-slate-200 shrink-0"
+                className="h-14 w-14 md:h-12 md:w-12 rounded-2xl object-cover border border-white/20 shrink-0 shadow-md"
               />
+            ) : (
+              <div className="p-2 rounded-2xl bg-white/10 border border-white/15 shrink-0">
+                <InstagramLogo size={34} title="Instagram" className="rounded-lg" />
+              </div>
             )}
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-500">Signed in with Google</div>
-              <div className="text-base font-extrabold text-slate-900 truncate mt-0.5">{user.username}</div>
-              <select
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                aria-label="Dashboard display currency"
-                className="mt-0.5 text-xs font-semibold text-violet-700 bg-transparent focus:outline-none cursor-pointer"
-              >
-                {(Object.keys(CURRENCY_RATES) as CurrencyCode[]).map((c) => (
-                  <option key={c} value={c}>{CURRENCY_RATES[c].label}</option>
-                ))}
-              </select>
+              <div className="text-xs font-semibold text-violet-200">Welcome back</div>
+              <div className="text-xl sm:text-2xl font-extrabold text-white truncate">{user.username}</div>
+              <div className="flex items-center justify-center md:justify-start gap-3 mt-0.5 text-xs text-slate-300">
+                <span>Tier: <strong className="text-white">{user.tier}</strong></span>
+                <span aria-hidden="true">·</span>
+                <select
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                  aria-label="Dashboard display currency"
+                  className="text-xs font-bold text-violet-200 bg-transparent focus:outline-none cursor-pointer [&>option]:text-slate-900"
+                >
+                  {(Object.keys(CURRENCY_RATES) as CurrencyCode[]).map((c) => (
+                    <option key={c} value={c}>{CURRENCY_RATES[c].label}</option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={logout}
-            className="h-10 w-10 rounded-xl border border-slate-200 text-slate-500 hover:text-red-600 hover:border-red-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
-            aria-label="Sign out"
-            title="Sign out"
-          >
-            <LogOut className="h-4 w-4" />
-          </button>
+
+          <div className="flex items-center justify-center md:justify-end gap-2.5 shrink-0 w-full md:w-auto">
+            <button
+              type="button"
+              onClick={() => selectTab('funds', { scroll: true })}
+              className="anim-press anim-btn-shimmer flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white text-xs sm:text-sm font-bold shadow-lg shadow-violet-900/40 hover:from-violet-400 hover:to-fuchsia-400 cursor-pointer whitespace-nowrap"
+            >
+              <Wallet className="h-4 w-4" aria-hidden="true" />
+              <span>+ Add Funds</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSignOutModalOpen(true)}
+              className="anim-press h-10 px-3.5 rounded-xl surface-glass-dark text-slate-200 hover:text-red-300 hover:border-red-400/40 inline-flex items-center justify-center gap-1.5 text-xs font-bold shrink-0 cursor-pointer"
+              aria-label="Sign out"
+              title="Sign out"
+            >
+              <LogOut className="h-4 w-4" />
+              <span className="sm:hidden">Sign out</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div className="rounded-2xl bg-gradient-to-br from-white/15 to-white/5 border border-white/20 p-5 text-center sm:text-left">
+            <div className="flex items-center justify-center sm:justify-between text-xs font-semibold text-violet-200 gap-2">
+              <span className="inline-flex items-center gap-1.5">
+                <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Wallet Balance</span>
+              </span>
+              {walletLoading && !serverWallet && <Loader2 className="h-3.5 w-3.5 animate-spin text-white" />}
+            </div>
+            <div data-testid="dash-balance" className="mt-2">
+              {walletLoading && !serverWallet ? (
+                <span className="text-2xl font-extrabold text-white">Loading…</span>
+              ) : (
+                <MoneyAmount
+                  amountInr={user.balanceInr}
+                  currency={currency}
+                  startFromZero
+                  durationMs={850}
+                  className="text-3xl leading-tight font-extrabold text-white"
+                  symbolClassName="text-violet-200"
+                />
+              )}
+            </div>
+            <div className="text-[11px] text-violet-200 mt-1.5">0% fee on UPI QR deposits</div>
+          </div>
+
+          <div className="surface-glass-dark rounded-2xl p-5 text-center sm:text-left">
+            <div className="text-xs font-semibold text-slate-300">Total Spent</div>
+            <div className="mt-2">
+              <MoneyAmount
+                amountInr={user.spentMonthInr}
+                currency={currency}
+                decimals={2}
+                startFromZero
+                durationMs={800}
+                className="text-[28px] leading-tight font-extrabold text-white"
+                symbolClassName="text-slate-300"
+              />
+            </div>
+            <div className="text-[11px] text-slate-300 mt-1.5">Active account spend</div>
+          </div>
+
+          <div className="surface-glass-dark rounded-2xl p-5 text-center sm:text-left">
+            <div className="text-xs font-semibold text-slate-300">Total Orders</div>
+            <div data-testid="dash-total-orders" className="text-[28px] leading-tight font-extrabold text-white mt-2">
+              <AnimatedInteger value={user.totalOrders} startFromZero durationMs={720} />
+            </div>
+            <div className="text-[11px] text-slate-300 mt-1.5 tabular-nums">
+              {completionRate !== null
+                ? `${completionRate}% completed (${completedOrdersCount}/${orders.length})`
+                : `${orders.length} records loaded`}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -621,7 +817,7 @@ export const DashboardPage: React.FC = () => {
       {/* Main Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Sidebar Navigation */}
-        <aside className="lg:col-span-3 rounded-2xl border border-slate-200 bg-white p-2 space-y-1">
+        <aside className="lg:col-span-3 surface-elevated rounded-3xl border border-slate-200/80 p-2.5 sm:p-3 grid grid-cols-2 gap-1.5 lg:block lg:space-y-1">
           {(
             [
               { id: 'new', label: 'New Order', icon: PlusCircle },
@@ -639,22 +835,35 @@ export const DashboardPage: React.FC = () => {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => selectTab(item.id)}
-                className={`anim-press w-full px-4 py-2.5 rounded-xl flex items-center gap-3 text-sm font-bold cursor-pointer ${
+                onClick={() => selectTab(item.id, { scroll: true })}
+                className={`anim-press w-full px-3 sm:px-4 py-2.5 sm:py-3 rounded-2xl flex items-center justify-center lg:justify-between gap-2 text-xs sm:text-sm font-bold cursor-pointer ${
+                  item.id === 'account' ? 'col-span-2 lg:col-span-1' : ''
+                } ${
                   active
-                    ? 'bg-violet-600 text-white'
-                    : 'text-slate-700 hover:bg-slate-50'
+                    ? 'bg-slate-900 text-white shadow-md shadow-slate-900/15'
+                    : 'text-slate-700 hover:bg-violet-50 hover:text-violet-700 bg-slate-50/70 lg:bg-transparent'
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
+                <span className="inline-flex items-center gap-2 sm:gap-3 truncate">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.id === 'orders' && orders.length > 0 && (
+                  <span className={`hidden lg:inline text-[11px] font-mono tabular-nums ${active ? 'text-violet-200' : 'text-slate-400'}`}>
+                    {orders.length}
+                  </span>
+                )}
               </button>
             );
           })}
         </aside>
 
         {/* Active Panel */}
-        <section className="lg:col-span-9 rounded-2xl border border-slate-200 bg-white p-6">
+        <section
+          ref={panelSectionRef}
+          id="dashboard-panel"
+          className="lg:col-span-9 scroll-mt-20 surface-elevated rounded-3xl border border-slate-200/80 p-4 sm:p-7"
+        >
           <div key={tab} className="anim-panel-enter">
           {/* NEW ORDER */}
           {tab === 'new' && (
@@ -667,10 +876,13 @@ export const DashboardPage: React.FC = () => {
               </div>
             ) : (
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-              <form onSubmit={(e) => void handlePlaceOrder(e)} className="xl:col-span-8 space-y-4">
-                <div>
-                  <h2 className="text-xl font-extrabold text-slate-900">Place New Campaign Order</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">Active advertising &amp; website traffic catalog with automatic LuvSMM dispatch.</p>
+              <form onSubmit={(e) => void handlePlaceOrder(e)} className="xl:col-span-8 space-y-5">
+                <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-3 pb-1">
+                  <PlatformMark platform={selectedService.platform} size={38} className="mt-0.5 shadow-sm" />
+                  <div>
+                    <h2 className="text-xl font-extrabold text-slate-900">Place New Instagram Order</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">Tap the service dropdown below to choose and launch.</p>
+                  </div>
                 </div>
 
                 {orderError && (
@@ -679,77 +891,317 @@ export const DashboardPage: React.FC = () => {
                   </div>
                 )}
 
-                <div>
-                  <label htmlFor="ord-service" className="block text-xs font-bold text-slate-700 mb-1.5">
-                    Service
+                <div ref={servicePickerRef} className="relative space-y-2">
+                  <label htmlFor="ord-service-trigger" className="block text-xs font-bold text-slate-700">
+                    Select Instagram Service
                   </label>
-                  <select
-                    id="ord-service"
-                    value={selectedService.id}
-                    onChange={(e) => {
-                      const nextId = Number(e.target.value);
-                      setServiceId(nextId);
-                      const nextSvc = catalogServices.find((s) => s.id === nextId);
-                      if (nextSvc) setOrderQty(nextSvc.min);
-                    }}
-                    className="w-full px-3.5 pr-9 py-2.5 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500 truncate"
+
+                  {/* Compact Mobile-First Dropdown Trigger */}
+                  <button
+                    id="ord-service-trigger"
+                    type="button"
+                    aria-haspopup="listbox"
+                    aria-expanded={servicePickerOpen}
+                    onClick={() => setServicePickerOpen((prev) => !prev)}
+                    className={`anim-press w-full text-left rounded-2xl border p-3.5 sm:p-4 flex items-center justify-between gap-3 cursor-pointer ${
+                      servicePickerOpen
+                        ? 'border-violet-500 bg-gradient-to-br from-violet-50 via-white to-fuchsia-50/40 ring-2 ring-violet-500/20 shadow-md'
+                        : 'border-slate-200 bg-white hover:border-violet-300 shadow-xs'
+                    }`}
                   >
-                    {catalogServices.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        #{s.id} · {s.platform} — {s.name} ({formatCurrency(s.ratePer1kInr, currency)}/1k)
-                      </option>
-                    ))}
-                  </select>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <PlatformMark platform={selectedService.platform} size={32} className="shadow-xs shrink-0" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[11px] font-mono font-bold text-violet-700">
+                          <span>#{selectedService.id}</span>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span className="font-sans font-semibold text-slate-500 tabular-nums">
+                            Min {selectedService.min.toLocaleString()} · {selectedService.avgTime}
+                          </span>
+                        </div>
+                        <div className="text-sm font-extrabold text-slate-900 truncate mt-0.5">
+                          {selectedService.name}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <div className="text-right">
+                        <MoneyAmount
+                          amountInr={selectedService.ratePer1kInr}
+                          currency={currency}
+                          className="text-sm sm:text-base font-extrabold text-violet-700"
+                        />
+                        <div className="text-[10px] font-semibold text-slate-500">/ 1,000</div>
+                      </div>
+                      <span
+                        className={`h-8 w-8 rounded-xl inline-flex items-center justify-center transition-colors ${
+                          servicePickerOpen ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        <ChevronDown
+                          className={`h-4 w-4 transition-transform duration-200 ${servicePickerOpen ? 'rotate-180' : ''}`}
+                          aria-hidden="true"
+                        />
+                      </span>
+                    </div>
+                  </button>
+
+                  {/* Collapsible Visual Service Card Picker (Bottom Sheet on mobile, Dropdown on desktop) */}
+                  {servicePickerOpen && (
+                    <>
+                      <div
+                        className="anim-backdrop-enter sm:hidden fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs"
+                        aria-hidden="true"
+                        onClick={() => setServicePickerOpen(false)}
+                      />
+                      <div
+                        role="listbox"
+                        aria-label="Instagram services"
+                        className="anim-sheet-up fixed inset-x-3 bottom-24 z-50 sm:anim-panel-enter sm:absolute sm:inset-x-0 sm:bottom-auto sm:top-full sm:mt-2 sm:z-30 rounded-3xl sm:rounded-2xl border border-violet-200/90 bg-white shadow-2xl shadow-slate-950/25 p-3 sm:p-2.5 space-y-2 max-h-[64vh] overflow-y-auto overscroll-contain"
+                      >
+                        <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-slate-200 sm:hidden" aria-hidden="true" />
+                        <div className="px-2 pt-0.5 pb-1 flex items-center justify-between text-[11px] font-bold text-slate-500">
+                          <span className="inline-flex items-center gap-2">
+                            <span className="anim-pulse-dot" aria-hidden="true" />
+                            <span>{catalogServices.length} Active Instagram Services</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setServicePickerOpen(false)}
+                            className="text-violet-700 hover:underline cursor-pointer px-2 py-1"
+                          >
+                            Close
+                          </button>
+                        </div>
+                        {catalogServices.map((s) => {
+                          const active = s.id === selectedService.id;
+                          const sMin = getEffectiveMinQuantity(s);
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              onClick={() => {
+                                setServiceId(s.id);
+                                setQuantityValue(sMin);
+                                setServicePickerOpen(false);
+                              }}
+                              className={`anim-press w-full text-left rounded-2xl border p-3.5 flex flex-col justify-between gap-2 cursor-pointer ${
+                                active
+                                  ? 'border-violet-500 bg-gradient-to-br from-violet-50 via-white to-fuchsia-50/40 ring-2 ring-violet-500/20 shadow-xs'
+                                  : 'border-slate-200/90 bg-slate-50/70 hover:bg-white hover:border-violet-300'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-violet-700">
+                                  <InstagramLogo size={16} title="" />
+                                  <span>#{s.id}</span>
+                                  {active && (
+                                    <span className="ml-1 inline-flex items-center justify-center h-4 w-4 rounded-full bg-violet-600 text-white">
+                                      <Check className="h-2.5 w-2.5" aria-hidden="true" />
+                                    </span>
+                                  )}
+                                </span>
+                                <MoneyAmount
+                                  amountInr={s.ratePer1kInr}
+                                  currency={currency}
+                                  countUp={false}
+                                  className="text-sm font-extrabold text-slate-900"
+                                />
+                              </div>
+                              <div className="text-xs sm:text-sm font-bold text-slate-900 leading-snug">
+                                {s.name}
+                              </div>
+                              <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                                <span>Min {sMin.toLocaleString()} · {s.avgTime}</span>
+                                <span className="font-semibold text-violet-700">
+                                  {active ? 'Selected' : 'Tap to select'}
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div>
                   <label htmlFor="ord-link" className="block text-xs font-bold text-slate-700 mb-1.5">
-                    Target Campaign Link
+                    Target Instagram Link
                   </label>
                   <input
                     id="ord-link"
-                    type="text"
+                    type="url"
                     maxLength={512}
                     value={orderLink}
                     onChange={(e) => setOrderLink(e.target.value)}
-                    placeholder="https://www.youtube.com/watch?v=... or https://yoursite.com"
-                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                    placeholder="https://www.instagram.com/reel/... or /p/..."
+                    className="w-full min-h-[44px] px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
                   />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label htmlFor="ord-qty" className="block text-xs font-bold text-slate-700 mb-1.5">
-                      Quantity ({selectedService.min.toLocaleString()} – {selectedService.max.toLocaleString()})
-                    </label>
-                    <input
-                      id="ord-qty"
-                      type="number"
-                      value={orderQty}
-                      onChange={(e) => setOrderQty(Number(e.target.value) || 0)}
-                      className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
-                    />
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label htmlFor="ord-qty" className="flex items-center justify-between text-xs font-bold text-slate-700 mb-1.5">
+                        <span>Quantity</span>
+                        <span className="text-[11px] font-semibold text-violet-700 tabular-nums">
+                          Min {effectiveMinQty.toLocaleString()} · Max {selectedService.max.toLocaleString()}
+                        </span>
+                      </label>
+                      <input
+                        id="ord-qty"
+                        type="number"
+                        inputMode="numeric"
+                        min={effectiveMinQty}
+                        max={selectedService.max}
+                        step={1}
+                        aria-invalid={qtyInvalid}
+                        aria-describedby={qtyInvalid ? 'ord-qty-error' : undefined}
+                        value={orderQtyRaw}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setOrderQtyRaw(raw);
+                          if (raw.trim() === '') {
+                            setOrderQty(0);
+                            return;
+                          }
+                          const parsed = Number(raw);
+                          setOrderQty(Number.isFinite(parsed) ? parsed : 0);
+                          if (orderError && parsed >= effectiveMinQty) setOrderError('');
+                        }}
+                        className={`w-full min-h-[44px] px-3.5 py-2.5 text-base sm:text-sm money-font font-bold rounded-xl border bg-white focus:outline-none focus:ring-2 transition-colors ${
+                          qtyInvalid
+                            ? 'border-red-400 text-red-700 bg-red-50/40 focus:ring-red-400'
+                            : 'border-slate-200 text-slate-900 focus:ring-violet-500'
+                        }`}
+                      />
+                    </div>
+                    <div className="rounded-xl bg-violet-50/80 border border-violet-200/80 px-4 py-2.5 flex flex-col justify-center">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-violet-700">Order Charge</span>
+                        <MoneyAmount
+                          amountInr={orderCharge}
+                          currency={currency}
+                          durationMs={460}
+                          className="text-xl font-extrabold text-violet-800"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] mt-0.5">
+                        <span className={insufficientForOrder ? 'text-red-700 font-semibold' : 'text-slate-500'}>
+                          {insufficientForOrder ? 'Insufficient wallet balance' : 'Balance after order'}
+                        </span>
+                        {insufficientForOrder ? (
+                          <button
+                            type="button"
+                            onClick={() => selectTab('funds', { scroll: true })}
+                            className="font-bold text-violet-700 hover:underline cursor-pointer"
+                          >
+                            Add Funds
+                          </button>
+                        ) : (
+                          <MoneyAmount
+                            amountInr={projectedBalance}
+                            currency={currency}
+                            durationMs={460}
+                            className="font-bold text-slate-700"
+                          />
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-2.5 flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-500">Order Charge</span>
-                    <span className="text-lg font-extrabold text-violet-700 font-mono tabular-nums">
-                      {formatCurrency(orderCharge, currency)}
-                    </span>
-                  </div>
+
+                  {/* Live Minimum / Maximum Requirement Banner */}
+                  {qtyBelowMin && (
+                    <div
+                      key={`min-err-${qtyShakeKey}`}
+                      id="ord-qty-error"
+                      role="alert"
+                      className="anim-shake rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-red-800"
+                    >
+                      <span className="inline-flex items-center gap-2 font-semibold">
+                        <AlertCircle className="h-4 w-4 text-red-600 shrink-0" aria-hidden="true" />
+                        <span>
+                          Minimum order required: <strong className="money-font">{effectiveMinQty.toLocaleString()}</strong>. You cannot order under {effectiveMinQty.toLocaleString()}.
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setQuantityValue(effectiveMinQty)}
+                        className="anim-press self-start sm:self-auto px-3 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold hover:bg-red-700 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Set to {effectiveMinQty.toLocaleString()}
+                      </button>
+                    </div>
+                  )}
+
+                  {qtyAboveMax && (
+                    <div
+                      id="ord-qty-error"
+                      role="alert"
+                      className="anim-panel-enter rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-red-800"
+                    >
+                      <span className="inline-flex items-center gap-2 font-semibold">
+                        <AlertCircle className="h-4 w-4 text-red-600 shrink-0" aria-hidden="true" />
+                        <span>
+                          Maximum quantity is <strong className="money-font">{selectedService.max.toLocaleString()}</strong>.
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setQuantityValue(selectedService.max)}
+                        className="anim-press self-start sm:self-auto px-3 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold hover:bg-red-700 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Set to Max
+                      </button>
+                    </div>
+                  )}
+
+                  {qtyPresets.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-semibold text-slate-500 mr-1">Quick qty:</span>
+                      {qtyPresets.map((preset) => {
+                        const label =
+                          preset === effectiveMinQty
+                            ? `Min (${preset.toLocaleString()})`
+                            : preset >= 1000
+                              ? `${preset / 1000}K`
+                              : preset.toLocaleString();
+                        const active = orderQty === preset;
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setQuantityValue(preset)}
+                            className={`anim-press px-3 py-1.5 rounded-xl text-xs font-bold border tabular-nums cursor-pointer ${
+                              active
+                                ? 'bg-violet-600 border-violet-600 text-white shadow-xs'
+                                : 'bg-white border-slate-200 text-slate-700 hover:border-violet-300 hover:text-violet-700'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
-                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer pt-1">
+                <label className="inline-flex items-center gap-2.5 text-xs font-bold text-slate-700 cursor-pointer pt-1 min-h-[36px]">
                   <input
                     type="checkbox"
                     checked={isDrip}
                     onChange={(e) => setIsDrip(e.target.checked)}
-                    className="rounded border-slate-300 text-violet-600 focus:ring-violet-500"
+                    className="h-4 w-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500"
                   />
                   <span>Enable Drip-Feed (gradual staggered delivery)</span>
                 </label>
 
                 {isDrip && (
-                  <div className="grid grid-cols-2 gap-4 rounded-xl border border-violet-100 bg-violet-50/50 p-4">
+                  <div className="anim-panel-enter grid grid-cols-2 gap-4 rounded-xl border border-violet-100 bg-violet-50/50 p-4">
                     <div>
                       <label htmlFor="drip-runs" className="block text-xs font-bold text-slate-700 mb-1">
                         Runs (2–100)
@@ -757,11 +1209,12 @@ export const DashboardPage: React.FC = () => {
                       <input
                         id="drip-runs"
                         type="number"
+                        inputMode="numeric"
                         min={2}
                         max={100}
                         value={runs}
                         onChange={(e) => setRuns(Number(e.target.value) || 2)}
-                        className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 bg-white"
+                        className="w-full min-h-[42px] px-3 py-2 text-base sm:text-sm font-mono rounded-lg border border-slate-200 bg-white"
                       />
                     </div>
                     <div>
@@ -771,10 +1224,11 @@ export const DashboardPage: React.FC = () => {
                       <input
                         id="drip-int"
                         type="number"
+                        inputMode="numeric"
                         min={5}
                         value={intervalMin}
                         onChange={(e) => setIntervalMin(Number(e.target.value) || 60)}
-                        className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 bg-white"
+                        className="w-full min-h-[42px] px-3 py-2 text-base sm:text-sm font-mono rounded-lg border border-slate-200 bg-white"
                       />
                     </div>
                   </div>
@@ -782,14 +1236,24 @@ export const DashboardPage: React.FC = () => {
 
                 <button
                   type="submit"
-                  disabled={submittingOrder || orderCooldown > 0}
-                  className="anim-press w-full py-3 rounded-xl bg-violet-600 text-white text-sm font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums inline-flex items-center justify-center gap-2"
+                  disabled={submittingOrder || orderCooldown > 0 || qtyInvalid || insufficientForOrder}
+                  className={`anim-press w-full min-h-[48px] py-3.5 rounded-2xl text-white text-sm font-bold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums inline-flex items-center justify-center gap-2 ${
+                    !qtyInvalid && !insufficientForOrder && !submittingOrder && orderCooldown === 0
+                      ? 'anim-btn-shimmer bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 shadow-lg shadow-violet-600/20'
+                      : 'bg-slate-400'
+                  }`}
                 >
                   {submittingOrder && <Loader2 className="h-4 w-4 animate-spin" />}
                   <span>
                     {submittingOrder
                       ? 'Submitting Order...'
-                      : formatCooldownLabel(`Submit Order (${formatCurrency(orderCharge, currency)})`, orderCooldown)}
+                      : qtyBelowMin
+                        ? `Minimum ${effectiveMinQty.toLocaleString()} Required`
+                        : qtyAboveMax
+                          ? `Maximum ${selectedService.max.toLocaleString()} Allowed`
+                          : insufficientForOrder
+                            ? 'Insufficient Balance — Add Funds'
+                            : formatCooldownLabel(`Submit Order (${formatCurrency(orderCharge, currency)})`, orderCooldown)}
                   </span>
                 </button>
                 {orderCooldown > 0 && (
@@ -800,10 +1264,21 @@ export const DashboardPage: React.FC = () => {
               </form>
 
               <div className="xl:col-span-4 rounded-xl border border-slate-200 bg-slate-50 p-5 space-y-3 text-xs">
-                <div className="font-bold text-slate-900 text-sm">Service Specifications</div>
+                <div className="flex items-center gap-2.5 pb-1">
+                  <InstagramLogo size={24} title="Instagram" />
+                  <div className="font-bold text-slate-900 text-sm">Service Specifications</div>
+                </div>
                 <div className="flex justify-between py-1.5 border-b border-slate-200/70">
                   <span className="text-slate-500">Service ID</span>
                   <span className="font-mono font-bold text-slate-900">#{selectedService.id}</span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-slate-200/70">
+                  <span className="text-slate-500">Rate / 1,000</span>
+                  <MoneyAmount
+                    amountInr={selectedService.ratePer1kInr}
+                    currency={currency}
+                    className="font-extrabold text-violet-700 text-sm"
+                  />
                 </div>
                 <div className="flex justify-between py-1.5 border-b border-slate-200/70">
                   <span className="text-slate-500">Start Time</span>
@@ -959,16 +1434,42 @@ export const DashboardPage: React.FC = () => {
                           <div>#{o.id}</div>
                         </td>
                         <td className="py-3 px-4 max-w-xs">
-                          <div className="font-semibold text-slate-900 truncate">{o.serviceName}</div>
-                          <div className="text-[11px] text-slate-500 truncate mt-0.5">{o.link}</div>
+                          <div className="flex items-center gap-2">
+                            <InstagramLogo size={15} title="" />
+                            <div className="font-semibold text-slate-900 truncate">{o.serviceName}</div>
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate mt-0.5 pl-[23px]">{o.link}</div>
+                          {rowProgress.progressPercent !== null && (
+                            <div className="mt-1.5 pl-[23px] flex items-center gap-2">
+                              <div className="h-1.5 flex-1 max-w-[140px] rounded-full bg-slate-100 overflow-hidden">
+                                <div
+                                  className={`anim-progress-bar h-full rounded-full ${
+                                    o.status === 'Completed'
+                                      ? 'bg-emerald-500'
+                                      : o.status === 'Failed' || o.status === 'Cancelled'
+                                        ? 'bg-red-400'
+                                        : 'bg-violet-600'
+                                  }`}
+                                  style={{ width: `${Math.max(o.status === 'Completed' ? 100 : 4, rowProgress.progressPercent)}%` }}
+                                />
+                              </div>
+                              <span className="text-[10px] font-mono font-bold text-slate-500 tabular-nums">
+                                {rowProgress.progressPercent}%
+                              </span>
+                            </div>
+                          )}
                           {o.failureReason && (
-                            <div className="text-[11px] text-red-700 mt-0.5 truncate" title={o.failureReason}>
+                            <div className="text-[11px] text-red-700 mt-0.5 pl-[23px] truncate" title={o.failureReason}>
                               {o.failureReason}
                             </div>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono font-bold text-violet-700 tabular-nums whitespace-nowrap">
-                          {formatCurrency(o.chargeInr, currency)}
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <MoneyAmount
+                            amountInr={o.chargeInr}
+                            currency={currency}
+                            className="font-extrabold text-violet-700"
+                          />
                         </td>
                         <td className="py-3 px-4 text-right font-mono text-slate-600 tabular-nums whitespace-nowrap">
                           <div>
@@ -1006,6 +1507,15 @@ export const DashboardPage: React.FC = () => {
                           >
                             <Eye className="h-3 w-3" />
                             <span>Details</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleReorder(o)}
+                            className="anim-press inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-100 text-slate-700 font-bold hover:bg-violet-100 hover:text-violet-700 cursor-pointer"
+                            title="Order again with same link and quantity"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Reorder</span>
                           </button>
                           {o.refillAllowed && !o.refillRequested && (o.status === 'Completed' || o.status === 'Partial') && (
                             <button
@@ -1259,12 +1769,35 @@ export const DashboardPage: React.FC = () => {
                 <h2 className="text-xl font-extrabold text-slate-900">API Key &amp; Account Settings</h2>
                 <p className="text-xs text-slate-500 mt-0.5">Keep your secret API key confidential—it authorizes automated orders from your balance.</p>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 space-y-3">
-                <div className="text-xs font-bold text-slate-700">Secret REST API v2 Key</div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-2 text-xs font-bold text-slate-800">
+                    <ShieldCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                    <span>Secret REST API v2 Key</span>
+                  </div>
+                  <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                    Hidden by default · Limit: 2 rotations / 60s
+                  </span>
+                </div>
+
                 <div className="flex flex-wrap items-center gap-2">
-                  <code className="flex-1 min-w-[220px] px-3.5 py-2.5 rounded-lg bg-white border border-slate-200 font-mono text-xs text-slate-900">
-                    {user.apiKey}
+                  <code
+                    key={apiKeyVisible ? 'shown' : 'hidden'}
+                    data-testid="api-key-display"
+                    className="anim-key-reveal flex-1 min-w-[220px] px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-800 font-mono text-xs text-slate-100 tracking-wide select-all overflow-x-auto"
+                  >
+                    {apiKeyVisible ? user.apiKey : maskApiKey(user.apiKey)}
                   </code>
+                  <button
+                    type="button"
+                    onClick={() => setApiKeyVisible((prev) => !prev)}
+                    aria-pressed={apiKeyVisible}
+                    aria-label={apiKeyVisible ? 'Hide API key' : 'Reveal API key'}
+                    className="anim-press inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    {apiKeyVisible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    <span>{apiKeyVisible ? 'Hide' : 'Reveal'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleCopyApiKey}
@@ -1279,17 +1812,28 @@ export const DashboardPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    disabled={apiKeyCooldown > 0}
+                    disabled={rotatingApiKey || apiKeyCooldown > 0}
                     onClick={() => void handleRegenerateApiKey()}
                     className="anim-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-violet-600 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    <span>{formatCooldownLabel('Regenerate', apiKeyCooldown)}</span>
+                    <RefreshCw className={`h-3.5 w-3.5 ${rotatingApiKey ? 'animate-spin' : ''}`} />
+                    <span>
+                      {rotatingApiKey
+                        ? 'Rotating...'
+                        : formatCooldownLabel('Regenerate', apiKeyCooldown)}
+                    </span>
                   </button>
                 </div>
+
+                {apiKeyJustRotated && (
+                  <p className="text-[11px] font-semibold text-emerald-700">
+                    New key generated and automatically masked. Click Copy to save it or Reveal to inspect it once.
+                  </p>
+                )}
+
                 {apiKeyCooldown > 0 && (
                   <p className="text-[11px] text-amber-700 tabular-nums">
-                    Key rotation cooldown active ({apiKeyCooldown}s left) to prevent accidentally breaking active integrations.
+                    Rate limit active ({apiKeyCooldown}s remaining) — key creation is capped at 2 rotations per minute to protect your integrations.
                   </p>
                 )}
               </div>
@@ -1544,6 +2088,52 @@ export const DashboardPage: React.FC = () => {
           </div>
         );
       })()}
+      {/* Sign-Out Confirmation Modal */}
+      {signOutModalOpen && (
+        <div
+          className="anim-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="signout-modal-title"
+          onClick={() => setSignOutModalOpen(false)}
+        >
+          <div
+            className="anim-modal-enter w-full max-w-sm rounded-3xl bg-white border border-slate-200 shadow-2xl p-6 text-center space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto h-12 w-12 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center border border-red-100">
+              <LogOut className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 id="signout-modal-title" className="text-lg font-extrabold text-slate-900">
+                Sign out of PulseSMM?
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                Are you sure you want to sign out of <strong className="text-slate-900">{user.username}</strong>? You can sign back in anytime.
+              </p>
+            </div>
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setSignOutModalOpen(false)}
+                className="anim-press flex-1 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-bold hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSignOutModalOpen(false);
+                  void logout();
+                }}
+                className="anim-press flex-1 px-4 py-2.5 rounded-xl bg-red-600 text-white text-sm font-bold hover:bg-red-700 cursor-pointer"
+              >
+                Yes, Sign Out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -179,7 +179,7 @@ test('[MOCKED PROVIDER] Order dispatch records provider_order_id internally, str
   const creatorVerify = async () => ({ uid: 'user_creator', email: 'creator@example.com' });
   const luvsmmCfg = { apiKey: 'luvsmm_unit_key', apiUrl: 'https://luvsmm.com/api/v2' };
 
-  // 1) Successful dispatch for YouTube AdWords #1526 (qty 10,000 => ₹840.00 customer charge)
+  // 1) Successful dispatch for Instagram Organic Views #2068 (qty 1,000 => ₹15.00 customer charge)
   const okFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
     const body = new URLSearchParams(String(init?.body ?? ''));
     if (body.get('action') === 'add') {
@@ -189,9 +189,9 @@ test('[MOCKED PROVIDER] Order dispatch records provider_order_id internally, str
       return new Response(
         JSON.stringify({
           status: 'Partial',
-          charge: '450.00',
-          start_count: '500',
-          remains: '2500',
+          charge: '12.00',
+          start_count: '100',
+          remains: '250',
           currency: 'INR',
         }),
         { status: 200 }
@@ -206,9 +206,9 @@ test('[MOCKED PROVIDER] Order dispatch records provider_order_id internally, str
       method: 'POST',
       rawBody: JSON.stringify({
         action: 'create',
-        serviceId: 1526,
-        link: 'https://www.youtube.com/watch?v=9bZkp7q19f0',
-        quantity: 10000,
+        serviceId: 2068,
+        link: 'https://www.instagram.com/reel/9bZkp7q19f0/',
+        quantity: 1000,
       }),
     }),
     createRes.res,
@@ -222,14 +222,14 @@ test('[MOCKED PROVIDER] Order dispatch records provider_order_id internally, str
   assert.equal('dispatchStatus' in customerOrder, false);
   assert.equal('providerCostInr' in customerOrder, false);
   assert.equal('profitInr' in customerOrder, false);
-  assert.equal(createRes.jsonBody.balancePaise, 200000 - 84000);
+  assert.equal(createRes.jsonBody.balancePaise, 200000 - 1500);
 
   // Admin view DOES see providerOrderId
   const adminOrder = await store.getOrderByIdForAdmin(createdOrderId);
   assert.equal(adminOrder?.providerOrderId, '551122');
   assert.equal(adminOrder?.dispatchStatus, 'dispatched');
 
-  // Sync customer orders -> 2,500 / 10,000 remains (Partial), NO auto-refund!
+  // Sync customer orders -> 250 / 1,000 remains (Partial), NO auto-refund!
   const syncRes = makeRes();
   await handleOrders(
     makeReq({ method: 'POST', rawBody: JSON.stringify({ action: 'sync' }) }),
@@ -237,12 +237,12 @@ test('[MOCKED PROVIDER] Order dispatch records provider_order_id internally, str
     { store, verifyUser: creatorVerify, fetchImpl: okFetch, luvsmmConfig: luvsmmCfg }
   );
   assert.equal(syncRes.statusCode, 200);
-  assert.equal(syncRes.jsonBody.balanceInr, 1160);
+  assert.equal(syncRes.jsonBody.balanceInr, 1985);
   const notifsAfterSync = await store.listNotifications('user_creator');
   assert.ok(notifsAfterSync.some((n) => n.kind === 'order_partial'));
   const updatedAdminOrder = await store.getOrderByIdForAdmin(createdOrderId);
-  assert.equal(updatedAdminOrder?.completedQuantity, 7500);
-  assert.equal(updatedAdminOrder?.remains, 2500);
+  assert.equal(updatedAdminOrder?.completedQuantity, 750);
+  assert.equal(updatedAdminOrder?.remains, 250);
 
   // 2) Provider rejects order -> marks Failed, NO auto-refund, sanitized message + order_failed notification
   const rejectFetch = (async () =>
@@ -254,9 +254,9 @@ test('[MOCKED PROVIDER] Order dispatch records provider_order_id internally, str
       method: 'POST',
       rawBody: JSON.stringify({
         action: 'create',
-        serviceId: 1526,
-        link: 'https://www.youtube.com/watch?v=invalidvideo',
-        quantity: 10000,
+        serviceId: 2068,
+        link: 'https://www.instagram.com/reel/invalidvideo/',
+        quantity: 1000,
       }),
     }),
     failRes.res,
@@ -264,8 +264,8 @@ test('[MOCKED PROVIDER] Order dispatch records provider_order_id internally, str
   );
   assert.equal(failRes.statusCode, 200);
   assert.equal(failRes.jsonBody.dispatchFailed, true);
-  // Balance IS debited (no auto-refund): 1160 - 840 = 320 INR (32000 paise)
-  assert.equal(failRes.jsonBody.balancePaise, 32000);
+  // Balance IS debited (no auto-refund): 1985 - 15 = 1970 INR (197000 paise)
+  assert.equal(failRes.jsonBody.balancePaise, 197000);
   const failedOrder = failRes.jsonBody.order as Record<string, unknown>;
   assert.equal(failedOrder.status, 'Failed');
   // Customer sees sanitized message (does NOT leak upstream provider name or API key term)
@@ -381,7 +381,7 @@ test('[MOCKED POOL] Server-gated Admin RBAC enforces 401/403, owner-only staff m
     await handleCatalog(makeReq({ method: 'GET' }), pubCatRes.res, { store });
     assert.equal(pubCatRes.statusCode, 200);
     const activeIds = (pubCatRes.jsonBody.services as { id: number }[]).map((s) => s.id).sort((a, b) => a - b);
-    assert.deepEqual(activeIds, [385, 1526, 2067, 2068, 2071, 2541, 2726, 9001]);
+    assert.deepEqual(activeIds, [385, 2067, 2068, 2541, 2726]);
 
     // Public Contact Us saves lead into Neon (HTTP 201)
     const contactRes = makeRes();
@@ -454,36 +454,36 @@ test('[MOCKED POOL] Server-gated Admin RBAC enforces 401/403, owner-only staff m
     );
     assert.equal(toggleLegacy.statusCode, 400);
 
-    // Admin CAN update price/markup for active service #9001 and persist it
-    const update9001 = makeRes();
+    // Admin CAN update price/markup for active service #2726 and persist it
+    const update2726 = makeRes();
     await handleAdmin(
       makeReq({
         method: 'POST',
         rawBody: JSON.stringify({
-          serviceId: 9001,
-          providerServiceId: 9001,
-          platform: 'Website Traffic',
-          category: 'Website Traffic (Organic & Referral)',
-          name: 'Website Traffic from India [Updated]',
+          serviceId: 2726,
+          providerServiceId: 2726,
+          platform: 'Instagram',
+          category: 'Instagram Likes',
+          name: '❤️ Instagram Likes Organic [Updated]',
           type: 'Default',
-          serviceKind: 'traffic',
-          providerRatePer1kInr: 10,
+          serviceKind: 'ad_campaign',
+          providerRatePer1kInr: 20,
           markupPercent: 50,
-          ratePer1kInr: 15,
-          min: 1000,
-          max: 1000000,
+          ratePer1kInr: 30,
+          min: 10,
+          max: 500000,
           isActive: true,
         }),
       }),
-      update9001.res,
+      update2726.res,
       'catalog',
       { store, verifyUser: ownerVerify }
     );
-    assert.equal(update9001.statusCode, 200);
+    assert.equal(update2726.statusCode, 200);
 
     const refreshedCatalog = await store.listCatalogServices({ activeOnly: true });
-    const svc9001 = refreshedCatalog.find((s) => s.id === 9001);
-    assert.equal(svc9001?.ratePer1kInr, 15);
+    const svc2726 = refreshedCatalog.find((s) => s.id === 2726);
+    assert.equal(svc2726?.ratePer1kInr, 30);
 
     // Admin quick_update edits plan #2068 price & LuvSMM service ID without clearing other fields
     const quick2068 = makeRes();

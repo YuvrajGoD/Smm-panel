@@ -531,24 +531,24 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
     },
     responseJson: `[
   {
-    "service": 9001,
-    "name": "Website Traffic from India [Google Search Organic Referrer]",
+    "service": 2068,
+    "name": "Instagram Organic Views",
     "type": "Default",
-    "category": "Website Traffic (Organic & Referral)",
-    "rate": "12.00",
-    "min": "1000",
+    "category": "Instagram Organic Views & Campaigns | PROVIDER",
+    "rate": "15.00",
+    "min": "100",
     "max": "1000000",
-    "refill": false,
+    "refill": true,
     "cancel": false
   },
   {
-    "service": 1526,
-    "name": "YouTube AdWords Views [Google Ads In-Stream Discovery]",
+    "service": 2726,
+    "name": "❤️ Instagram Likes Organic",
     "type": "Default",
-    "category": "YouTube Google AdWords Campaigns",
-    "rate": "50.40",
-    "min": "500",
-    "max": "5000000",
+    "category": "Instagram Likes",
+    "rate": "25.00",
+    "min": "10",
+    "max": "500000",
     "refill": true,
     "cancel": false
   }
@@ -570,10 +570,10 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
       { name: 'interval', type: 'integer', required: false, description: 'Optional Drip-Feed interval in minutes.' },
     ],
     snippets: {
-      curl: `curl -X POST https://smm-panel-beta-tan.vercel.app/api/v2 \\\n  -d "key=YOUR_API_KEY" \\\n  -d "action=add" \\\n  -d "service=9001" \\\n  -d "link=https://example.com" \\\n  -d "quantity=1000"`,
-      php: `<?php\n$post = [\n  'key' => 'YOUR_API_KEY',\n  'action' => 'add',\n  'service' => 9001,\n  'link' => 'https://example.com',\n  'quantity' => 1000\n];\n$ch = curl_init('https://smm-panel-beta-tan.vercel.app/api/v2');\ncurl_setopt($ch, CURLOPT_RETURNTRANSFER, true);\ncurl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($post));\necho curl_exec($ch);`,
-      python: `import requests\n\nresp = requests.post("https://smm-panel-beta-tan.vercel.app/api/v2", data={\n    "key": "YOUR_API_KEY",\n    "action": "add",\n    "service": 9001,\n    "link": "https://example.com",\n    "quantity": 1000\n})\nprint(resp.json())`,
-      node: `const params = new URLSearchParams({\n  key: 'YOUR_API_KEY',\n  action: 'add',\n  service: '9001',\n  link: 'https://example.com',\n  quantity: '1000'\n});\nconst res = await fetch('https://smm-panel-beta-tan.vercel.app/api/v2', { method: 'POST', body: params });\nconsole.log(await res.json());`,
+      curl: `curl -X POST https://smm-panel-beta-tan.vercel.app/api/v2 \\\n  -d "key=YOUR_API_KEY" \\\n  -d "action=add" \\\n  -d "service=2068" \\\n  -d "link=https://www.instagram.com/reel/abc/" \\\n  -d "quantity=1000"`,
+      php: `<?php\n$post = [\n  'key' => 'YOUR_API_KEY',\n  'action' => 'add',\n  'service' => 2068,\n  'link' => 'https://www.instagram.com/reel/abc/',\n  'quantity' => 1000\n];\n$ch = curl_init('https://smm-panel-beta-tan.vercel.app/api/v2');\ncurl_setopt($ch, CURLOPT_RETURNTRANSFER, true);\ncurl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($post));\necho curl_exec($ch);`,
+      python: `import requests\n\nresp = requests.post("https://smm-panel-beta-tan.vercel.app/api/v2", data={\n    "key": "YOUR_API_KEY",\n    "action": "add",\n    "service": 2068,\n    "link": "https://www.instagram.com/reel/abc/",\n    "quantity": 1000\n})\nprint(resp.json())`,
+      node: `const params = new URLSearchParams({\n  key: 'YOUR_API_KEY',\n  action: 'add',\n  service: '2068',\n  link: 'https://www.instagram.com/reel/abc/',\n  quantity: '1000'\n});\nconst res = await fetch('https://smm-panel-beta-tan.vercel.app/api/v2', { method: 'POST', body: params });\nconsole.log(await res.json());`,
     },
     responseJson: `{
   "order": 100001

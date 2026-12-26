@@ -519,3 +519,6 @@ CREATE TABLE IF NOT EXISTS business_expenses (
 
 CREATE INDEX IF NOT EXISTS idx_business_expenses_created
   ON business_expenses (created_at DESC);
+
+-- Ensure legacy YouTube and Website Traffic services are removed from catalog
+DELETE FROM service_catalog WHERE platform IN ('YouTube', 'Website Traffic') OR service_id IN (1526, 2071, 9001, 1137);

@@ -431,14 +431,14 @@ export const AddFundsPanel: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-col sm:flex-row items-center sm:items-center justify-between gap-3 text-center sm:text-left">
         <div>
           <h2 className="text-xl font-extrabold text-slate-900">Add Funds (0% Gateway Fee)</h2>
           <p className="text-xs text-slate-500 mt-0.5">
             Scan a timed FamGateway UPI QR code for automatic balance credits. Deposit ₹2,000+ for 3% bonus or ₹10,000+ for 5% bonus.
           </p>
         </div>
-        <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 shrink-0">
+        <div className="inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-emerald-700 shrink-0">
           <ShieldCheck className="h-4 w-4" aria-hidden="true" />
           <span>256-bit Secured</span>
         </div>

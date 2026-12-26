@@ -6,13 +6,6 @@ import { formatCurrency } from '../utils/panelLogic';
 
 const PLATFORM_SWITCH_LINKS = [
   { label: 'Instagram', href: '/instagram-smm-panel' },
-  { label: 'YouTube', href: '/youtube-smm-panel' },
-  { label: 'Telegram', href: '/telegram-smm-panel' },
-  { label: 'Facebook', href: '/facebook-smm-panel' },
-  { label: 'TikTok', href: '/tiktok-smm-panel' },
-  { label: 'Twitter / X', href: '/twitter-trending-services' },
-  { label: 'LinkedIn', href: '/linkedin-smm-panel' },
-  { label: 'Spotify', href: '/spotify-smm-panel' },
 ];
 
 export const PlatformLandingPage: React.FC<{ config: PlatformPageConfig }> = ({ config }) => {
@@ -204,14 +197,14 @@ export const PlatformLandingPage: React.FC<{ config: PlatformPageConfig }> = ({ 
                 No {config.platform} services are active in the current catalog
               </p>
               <p className="text-xs text-slate-600 max-w-lg mx-auto">
-                Only approved advertising and website traffic campaigns are open for ordering. Browse active YouTube AdWords and Website Traffic services below.
+                Only approved Instagram organic engagement services are open for ordering. Browse active catalog services below.
               </p>
               <button
                 type="button"
                 onClick={() => navigate('/services')}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer"
               >
-                <span>Browse Active Ad &amp; Traffic Services</span>
+                <span>Browse Active Services</span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>

@@ -183,8 +183,8 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
       method: 'POST',
       rawBody: JSON.stringify({
         action: 'create',
-        serviceId: 9001,
-        link: 'https://smm-panel-beta-tan.vercel.app/services',
+        serviceId: 2068,
+        link: 'https://www.instagram.com/reel/abc123xyz/',
         quantity: 1000,
         chargeInr: 0.01,
       }),
@@ -194,9 +194,9 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
   );
   assert.equal(createRes.statusCode, 200);
   const createdOrder = createRes.jsonBody.order as { id: number; chargeInr: number };
-  assert.equal(createdOrder.chargeInr, 12);
-  assert.equal(createRes.jsonBody.balancePaise, 248800);
-  assert.equal(createRes.jsonBody.spentInr, 12);
+  assert.equal(createdOrder.chargeInr, 15);
+  assert.equal(createRes.jsonBody.balancePaise, 248500);
+  assert.equal(createRes.jsonBody.spentInr, 15);
   assert.equal(createRes.jsonBody.totalOrders, 1);
 
   // Simulate page reload / serverless cold start with a fresh NeonPaymentStore pointing at same DB
@@ -218,8 +218,8 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
   );
   assert.equal(c1.statusCode, 400);
   const finalWallet = await freshStore.getWalletSummary('user_alice');
-  assert.equal(finalWallet.balancePaise, 248800);
-  assert.equal(finalWallet.spentPaise, 1200);
+  assert.equal(finalWallet.balancePaise, 248500);
+  assert.equal(finalWallet.spentPaise, 1500);
   assert.equal(finalWallet.totalDepositedPaise, 250000);
   assert.ok(finalWallet.transactions.length >= 1);
 
@@ -237,21 +237,21 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
   assert.equal('profitInr' in detOrder, false);
   assert.ok((detailsRes.jsonBody.history as unknown[]).length >= 1);
 
-  // Over-budget mass order -> 402 without modifying wallet (1,000,000 x ₹12/1k = ₹12,000 > ₹2,488)
+  // Over-budget mass order -> 402 without modifying wallet (1,000,000 x ₹15/1k = ₹15,000 > ₹2,485)
   const brokeRes = makeRes();
   await handleOrders(
     makeReq({
       method: 'POST',
       rawBody: JSON.stringify({
         action: 'mass',
-        items: [{ serviceId: 9001, link: 'https://smm-panel-beta-tan.vercel.app/a', quantity: 1000000 }],
+        items: [{ serviceId: 2068, link: 'https://www.instagram.com/reel/a/', quantity: 1000000 }],
       }),
     }),
     brokeRes.res,
     { store: freshStore, verifyUser: aliceVerify }
   );
   assert.equal(brokeRes.statusCode, 402);
-  assert.equal((await freshStore.getWalletSummary('user_alice')).balancePaise, 248800);
+  assert.equal((await freshStore.getWalletSummary('user_alice')).balancePaise, 248500);
 });
 
 test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlencoded workflow succeed end-to-end', async () => {
@@ -306,12 +306,12 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
   assert.equal(balRes.jsonBody.balance, '2500.00');
   assert.equal(balRes.jsonBody.currency, 'INR');
 
-  // API v2 add order (#9001 x 1000 = ₹12.00)
+  // API v2 add order (#2068 x 1000 = ₹15.00)
   const addRes = makeRes();
   await handleApiV2(
     makeReq({
       method: 'POST',
-      rawBody: `key=${apiKey}&action=add&service=9001&link=${encodeURIComponent('https://smm-panel-beta-tan.vercel.app')}&quantity=1000`,
+      rawBody: `key=${apiKey}&action=add&service=2068&link=${encodeURIComponent('https://www.instagram.com/reel/abc/')}&quantity=1000`,
     }),
     addRes.res,
     { store }
@@ -331,7 +331,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
     { store }
   );
   assert.equal(stRes.statusCode, 200);
-  assert.equal(stRes.jsonBody.charge, '12.00');
+  assert.equal(stRes.jsonBody.charge, '15.00');
   assert.equal(stRes.jsonBody.status, 'Pending');
 
   // Tickets create + reply
@@ -376,7 +376,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
     { store, verifyUser: aliceVerify }
   );
   assert.equal(cpRes.statusCode, 200);
-  assert.equal(cpRes.jsonBody.balanceInr, 388);
+  assert.equal(cpRes.jsonBody.balanceInr, 385);
 
   // Duplicate domain by another funded user -> 409 domain_taken
   await store.saveSession(makeSession({ sessionId: 'QRCOM0002', uid: 'user_bob', externalOrderId: 'FG_COM_2' }));
@@ -451,7 +451,7 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
       assert.equal('providerCurrency' in s, false);
     }
 
-    // 2) Fund Alice ₹2,000 (+₹60 bonus = ₹2,060 balance) and place 1 order (₹12)
+    // 2) Fund Alice ₹2,000 (+₹60 bonus = ₹2,060 balance) and place 1 order (₹15)
     await store.saveSession(makeSession({ sessionId: 'QRFIN0001', externalOrderId: 'FG_FIN_1', amountInr: 2000, amountPaise: 200000, bonusRate: 3, bonusInr: 60, bonusPaise: 6000, totalCreditInr: 2060, totalCreditPaise: 206000, payableAmountInr: 2000, payableAmountPaise: 200000 }));
     await store.applyServerVerifiedCreditAtomic({
       sessionId: 'QRFIN0001',
@@ -466,7 +466,7 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
     await handleOrders(
       makeReq({
         method: 'POST',
-        rawBody: JSON.stringify({ action: 'create', serviceId: 1526, link: 'https://www.youtube.com/watch?v=9bZkp7q19f0', quantity: 10000 }),
+        rawBody: JSON.stringify({ action: 'create', serviceId: 2068, link: 'https://www.instagram.com/reel/abc/', quantity: 1000 }),
       }),
       ordRes.res,
       {

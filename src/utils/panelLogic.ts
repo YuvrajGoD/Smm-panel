@@ -40,6 +40,30 @@ export function formatCurrency(amountInr: number, currency: CurrencyCode, decima
   return `${cfg.symbol}${formatted}`;
 }
 
+export function formatCurrencyParts(
+  amountInr: number,
+  currency: CurrencyCode,
+  decimals?: number
+): { symbol: string; number: string; full: string } {
+  const cfg = CURRENCY_RATES[currency];
+  const converted = convertCurrency(amountInr, currency);
+  const precision =
+    decimals !== undefined
+      ? decimals
+      : converted < 1 && converted > 0
+        ? currency === 'INR'
+          ? 2
+          : 4
+        : 2;
+
+  const formatted = converted.toLocaleString(currency === 'INR' ? 'en-IN' : 'en-US', {
+    minimumFractionDigits: precision,
+    maximumFractionDigits: precision,
+  });
+
+  return { symbol: cfg.symbol, number: formatted, full: `${cfg.symbol}${formatted}` };
+}
+
 export function calculateOrderCharge(ratePer1kInr: number, quantity: number, runs = 1): number {
   if (!Number.isFinite(ratePer1kInr) || !Number.isFinite(quantity) || quantity <= 0) {
     return 0;
@@ -237,6 +261,14 @@ export interface ValidationResult {
   chargeInr?: number;
 }
 
+export const MIN_ORDER_FLOOR = 10;
+
+export function getEffectiveMinQuantity(service: Pick<SmmService, 'min'> | undefined): number {
+  const raw = Number(service?.min ?? MIN_ORDER_FLOOR);
+  if (!Number.isFinite(raw) || raw < MIN_ORDER_FLOOR) return MIN_ORDER_FLOOR;
+  return Math.ceil(raw);
+}
+
 export function validateNewOrder(
   service: SmmService | undefined,
   link: string,
@@ -260,11 +292,18 @@ export function validateNewOrder(
     return { valid: false, error: 'Link must start with https://, http://, or @username.' };
   }
 
+  const effectiveMin = getEffectiveMinQuantity(service);
   if (!Number.isFinite(quantity) || !Number.isInteger(quantity) || quantity <= 0) {
-    return { valid: false, error: 'Quantity must be a positive whole number.' };
+    return {
+      valid: false,
+      error: `Quantity must be a whole number of at least ${effectiveMin.toLocaleString()}.`,
+    };
   }
-  if (quantity < service.min) {
-    return { valid: false, error: `Minimum quantity for this service is ${service.min.toLocaleString()}.` };
+  if (quantity < effectiveMin) {
+    return {
+      valid: false,
+      error: `Minimum order for this service is ${effectiveMin.toLocaleString()}. Please enter ${effectiveMin.toLocaleString()} or more.`,
+    };
   }
   if (quantity > service.max) {
     return { valid: false, error: `Maximum quantity for this service is ${service.max.toLocaleString()}.` };
@@ -350,7 +389,8 @@ export function parseMassOrderLines(
       };
     }
 
-    if (!Number.isInteger(quantity) || quantity < svc.min || quantity > svc.max) {
+    const effectiveMin = getEffectiveMinQuantity(svc);
+    if (!Number.isInteger(quantity) || quantity < effectiveMin || quantity > svc.max) {
       return {
         lineNumber: idx + 1,
         serviceId,
@@ -358,7 +398,7 @@ export function parseMassOrderLines(
         quantity,
         chargeInr: 0,
         serviceName: svc.name,
-        error: `Quantity must be between ${svc.min.toLocaleString()} and ${svc.max.toLocaleString()}.`,
+        error: `Minimum order is ${effectiveMin.toLocaleString()} (max ${svc.max.toLocaleString()}).`,
       };
     }
 
@@ -420,6 +460,15 @@ export function generateApiKey(): string {
   globalThis.crypto.getRandomValues(bytes);
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   return `psm_live_${hex}`;
+}
+
+export function maskApiKey(apiKey: string): string {
+  const trimmed = (apiKey || '').trim();
+  if (!trimmed) return '••••••••••••••••••••••••••••••••';
+  if (trimmed.startsWith('psm_live_')) {
+    return `psm_live_${'•'.repeat(24)}`;
+  }
+  return '•'.repeat(Math.max(16, Math.min(32, trimmed.length)));
 }
 
 export function normalizePath(path: string): string {

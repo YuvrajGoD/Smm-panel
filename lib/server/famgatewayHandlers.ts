@@ -728,9 +728,17 @@ export async function handleWalletSummary(
       sendJson(res, 403, { error: 'Cross-origin request blocked.' });
       return;
     }
+    if (!enforceRateLimit(req, res, 'api_key_sync_ip', 6, 60_000)) return;
+    if (!enforceRateLimit(req, res, 'api_key_sync_user', 4, 60_000, user.uid)) return;
+
     const body = await readJsonBody(req);
     if (!body || typeof body.apiKey !== 'string') {
       sendJson(res, 400, { error: 'Missing apiKey parameter.' });
+      return;
+    }
+    const isRotate = body.action === 'rotate';
+    if (isRotate && !enforceRateLimit(req, res, 'api_key_rotate_user', 2, 60_000, user.uid)) {
+      auditLog('api_key_rotate_rate_limited', { uid: user.uid });
       return;
     }
     const cleanKey = body.apiKey.trim();
@@ -740,6 +748,9 @@ export async function handleWalletSummary(
     }
     try {
       await store.syncUserApiKey(user.uid, cleanKey, user.email);
+      if (isRotate) {
+        auditLog('api_key_rotated', { uid: user.uid });
+      }
       sendJson(res, 200, { ok: true });
     } catch {
       auditLog('database_write_failed', { route: 'wallet_summary_sync_key' });

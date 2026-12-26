@@ -290,7 +290,7 @@ interface PanelContextValue {
   ) => Promise<{ ok: boolean; count?: number; failedCount?: number; error?: string }>;
   requestRefill: (orderId: number) => Promise<void>;
   cancelOrder: (orderId: number) => Promise<void>;
-  regenerateApiKey: () => Promise<void>;
+  regenerateApiKey: () => Promise<{ ok: boolean; error?: string; retryAfterSeconds?: number }>;
   createTicket: (
     subject: string,
     category: SupportTicket['category'],
@@ -333,6 +333,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [serverWallet, setServerWallet] = useState<ServerWalletSummary | null>(null);
   const lastSyncRef = useRef<number>(0);
+  const lastSyncedApiKeyRef = useRef<string>('');
 
   const setCurrency = useCallback((nextCurrency: CurrencyCode) => {
     setCurrencyState(nextCurrency);
@@ -351,22 +352,52 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }, 3600);
   }, []);
 
-  const syncApiKeyToServer = useCallback(async (fbUser: FirebaseUser, apiKey: string) => {
-    if (!fbUser.emailVerified || !apiKey) return;
-    try {
-      const idToken = await fbUser.getIdToken();
-      await fetch('/api/wallet/summary', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ apiKey }),
-      });
-    } catch {
-      // Ignore background key sync error
-    }
-  }, []);
+  const syncApiKeyToServer = useCallback(
+    async (
+      fbUser: FirebaseUser,
+      apiKey: string,
+      action: 'sync' | 'rotate' = 'sync'
+    ): Promise<{ ok: boolean; status?: number; retryAfterSeconds?: number; error?: string }> => {
+      if (!fbUser.emailVerified || !apiKey) return { ok: true };
+      const cacheKey = `${fbUser.uid}:${apiKey}`;
+      if (action === 'sync' && lastSyncedApiKeyRef.current === cacheKey) {
+        return { ok: true };
+      }
+      try {
+        const idToken = await fbUser.getIdToken();
+        const res = await fetch('/api/wallet/summary', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify(action === 'rotate' ? { apiKey, action: 'rotate' } : { apiKey }),
+        });
+        if (!res.ok) {
+          const retryHeader = res.headers.get('retry-after');
+          const parsedRetry = retryHeader ? Math.max(1, Math.ceil(Number(retryHeader) || 60)) : 60;
+          let errMsg = res.status === 429 ? 'Rate limit reached. Please wait before rotating your API key again.' : 'Could not sync API key right now.';
+          try {
+            const payload = (await res.json()) as { error?: string };
+            if (payload?.error) errMsg = payload.error;
+          } catch {
+            // Keep default message
+          }
+          return {
+            ok: false,
+            status: res.status,
+            retryAfterSeconds: res.status === 429 ? parsedRetry : undefined,
+            error: errMsg,
+          };
+        }
+        lastSyncedApiKeyRef.current = cacheKey;
+        return { ok: true, status: res.status };
+      } catch {
+        return { ok: false, error: 'Network error while syncing API key.' };
+      }
+    },
+    []
+  );
 
   const refreshCatalog = useCallback(async () => {
     setCatalogLoading(true);
@@ -886,11 +917,24 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [toast]
   );
 
-  const regenerateApiKey = useCallback(async () => {
+  const regenerateApiKey = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+    retryAfterSeconds?: number;
+  }> => {
     const newKey = clampStr(generateApiKey(), 128);
-    setProfileUser((prev) => (prev ? { ...prev, apiKey: newKey } : null));
     const fbUser = auth.currentUser;
     if (fbUser && fbUser.emailVerified) {
+      const syncRes = await syncApiKeyToServer(fbUser, newKey, 'rotate');
+      if (!syncRes.ok) {
+        const message = syncRes.error || 'Could not rotate API key right now.';
+        toast(message, 'error');
+        return {
+          ok: false,
+          error: message,
+          retryAfterSeconds: syncRes.retryAfterSeconds,
+        };
+      }
       const path = `users/${fbUser.uid}`;
       void updateDoc(doc(db, 'users', fbUser.uid), {
         apiKey: newKey,
@@ -903,9 +947,10 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           // Already logged
         }
       });
-      await syncApiKeyToServer(fbUser, newKey);
     }
-    toast('New REST API v2 key generated & synced.');
+    setProfileUser((prev) => (prev ? { ...prev, apiKey: newKey } : null));
+    toast('New REST API v2 key created and hidden for safety.');
+    return { ok: true };
   }, [syncApiKeyToServer, toast]);
 
   const createTicket = useCallback(

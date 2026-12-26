@@ -1439,9 +1439,14 @@ export class NeonPaymentStore implements PaymentStore {
 
   private async ensureCatalogSeeded(): Promise<void> {
     if (this.catalogSeeded) return;
-    const countRes = await this.pool.query(`SELECT COUNT(*)::int AS cnt FROM service_catalog`);
-    const count = Number(countRes.rows[0]?.cnt ?? 0);
-    const toSeed = count === 0 ? SMM_SERVICES : SMM_SERVICES.filter(isCatalogServiceOrderable);
+    try {
+      await this.pool.query(
+        `DELETE FROM service_catalog WHERE platform IN ('YouTube', 'Website Traffic') OR service_id IN (1526, 2071, 9001, 1137)`
+      );
+    } catch {
+      // ignore
+    }
+    const toSeed = SMM_SERVICES;
     for (const svc of toSeed) {
       const providerRatePaise = Math.round((svc.providerRatePer1kInr ?? svc.ratePer1kInr) * 100);
       const customerRatePaise = Math.round(svc.ratePer1kInr * 100);
@@ -1457,7 +1462,30 @@ export class NeonPaymentStore implements PaymentStore {
           $13, $14, $15, $16, $17,
           $18, $19, $20, $21, $22, $23, NOW()
         )
-        ON CONFLICT (service_id) DO NOTHING`,
+        ON CONFLICT (service_id) DO UPDATE SET
+          provider_service_id = EXCLUDED.provider_service_id,
+          provider_name = EXCLUDED.provider_name,
+          provider_currency = EXCLUDED.provider_currency,
+          platform = EXCLUDED.platform,
+          category = EXCLUDED.category,
+          name = EXCLUDED.name,
+          service_type = EXCLUDED.service_type,
+          service_kind = EXCLUDED.service_kind,
+          provider_rate_per_1k_paise = EXCLUDED.provider_rate_per_1k_paise,
+          customer_rate_per_1k_paise = EXCLUDED.customer_rate_per_1k_paise,
+          markup_percent = EXCLUDED.markup_percent,
+          min_qty = EXCLUDED.min_qty,
+          max_qty = EXCLUDED.max_qty,
+          avg_time = EXCLUDED.avg_time,
+          start_time = EXCLUDED.start_time,
+          speed = EXCLUDED.speed,
+          refill_allowed = EXCLUDED.refill_allowed,
+          refill_label = EXCLUDED.refill_label,
+          cancel_allowed = EXCLUDED.cancel_allowed,
+          drop_rate = EXCLUDED.drop_rate,
+          description = EXCLUDED.description,
+          is_active = EXCLUDED.is_active,
+          updated_at = NOW()`,
         [
           svc.id,
           svc.providerServiceId ?? null,
@@ -1493,17 +1521,22 @@ export class NeonPaymentStore implements PaymentStore {
     const res = options?.activeOnly
       ? await this.pool.query(
           `SELECT * FROM service_catalog
-           WHERE is_active = TRUE AND service_kind IN ('ad_campaign', 'traffic')
+           WHERE is_active = TRUE AND service_kind IN ('ad_campaign', 'traffic') AND platform NOT IN ('YouTube', 'Website Traffic') AND service_id NOT IN (1526, 2071, 9001, 1137)
            ORDER BY service_id ASC`
         )
-      : await this.pool.query(`SELECT * FROM service_catalog ORDER BY service_id ASC`);
+      : await this.pool.query(
+          `SELECT * FROM service_catalog
+           WHERE platform NOT IN ('YouTube', 'Website Traffic') AND service_id NOT IN (1526, 2071, 9001, 1137)
+           ORDER BY service_id ASC`
+        );
     return res.rows.map(mapCatalogRow);
   }
 
   async getCatalogService(serviceId: number): Promise<SmmService | null> {
+    if ([1526, 2071, 9001, 1137].includes(serviceId)) return null;
     await this.ensureCatalogSeeded();
     const res = await this.pool.query(
-      `SELECT * FROM service_catalog WHERE service_id = $1 LIMIT 1`,
+      `SELECT * FROM service_catalog WHERE service_id = $1 AND platform NOT IN ('YouTube', 'Website Traffic') LIMIT 1`,
       [serviceId]
     );
     return res.rows[0] ? mapCatalogRow(res.rows[0]) : null;

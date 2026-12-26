@@ -121,8 +121,6 @@ const ADMIN_TABS: { id: AdminTab; label: string; icon: React.FC<{ className?: st
 ];
 
 const PLATFORM_OPTIONS: Exclude<PlatformKey, 'All'>[] = [
-  'Website Traffic',
-  'YouTube',
   'Instagram',
   'Telegram',
   'Facebook',
@@ -277,8 +275,8 @@ export const AdminDashboardPage: React.FC = () => {
   const [catProviderId, setCatProviderId] = useState('');
   const [catProviderName, setCatProviderName] = useState('luvsmm');
   const [catProviderCurrency, setCatProviderCurrency] = useState<ProviderCurrency>('USD');
-  const [catPlatform, setCatPlatform] = useState<Exclude<PlatformKey, 'All'>>('YouTube');
-  const [catCategory, setCatCategory] = useState('YouTube Video Discovery Campaigns');
+  const [catPlatform, setCatPlatform] = useState<Exclude<PlatformKey, 'All'>>('Instagram');
+  const [catCategory, setCatCategory] = useState('Instagram Comments & Engagement');
   const [catName, setCatName] = useState('');
   const [catType, setCatType] = useState<'Default' | 'Custom Comments' | 'Drip-feed'>('Default');
   const [catKind, setCatKind] = useState<ServiceKind>('ad_campaign');
@@ -2579,7 +2577,7 @@ export const AdminDashboardPage: React.FC = () => {
                               setCatServiceId(val.trim());
                             }
                           }}
-                          placeholder="e.g. 1137 or 1526"
+                          placeholder="e.g. 2068 or 2726"
                           className="w-full px-2.5 py-1.5 rounded-lg border border-violet-300 bg-white font-mono font-semibold"
                         />
                       </label>

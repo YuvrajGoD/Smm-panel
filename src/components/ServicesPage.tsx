@@ -1,11 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowRight,
   ChevronDown,
   ChevronUp,
+  Clock,
   Copy,
+  LayoutGrid,
+  List,
   Lock,
   RotateCcw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
@@ -14,10 +19,10 @@ import type { CurrencyCode, PlatformKey, SmmService } from '../types/smm';
 import {
   CURRENCY_RATES,
   filterAndSortServices,
-  formatCurrency,
   groupServicesByCategory,
   type ServiceSortKey,
 } from '../utils/panelLogic';
+import { InstagramLogo, MoneyAmount, PlatformMark } from './BrandIcons';
 
 export const ServicesPage: React.FC = () => {
   const { user, currency, setCurrency, navigate, setLoginModalOpen, toast, catalogServices } = usePanel();
@@ -30,6 +35,7 @@ export const ServicesPage: React.FC = () => {
   const [showFilters, setShowFilters] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [activeService, setActiveService] = useState<SmmService | null>(null);
+  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
 
   const availablePlatforms = useMemo<PlatformKey[]>(() => {
     const distinct = Array.from(new Set(catalogServices.map((s) => s.platform)));
@@ -90,30 +96,35 @@ export const ServicesPage: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-6">
-      {/* Header Banner */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-        <div>
-          <h1 className="text-3xl font-extrabold tracking-tight text-slate-900">
-            Services Catalog
-          </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            {user
-              ? 'Browse live rates and select any service to order from your dashboard.'
-              : 'Browse available service categories. Sign in to view exact rates and place orders.'}
-          </p>
+      {/* Dark Obsidian Hero Banner */}
+      <div className="anim-rise-in surface-dark-hero rounded-3xl p-6 sm:p-8 text-white shadow-xl shadow-slate-950/15 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+        <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-4">
+          <div className="p-2 rounded-2xl bg-white/10 border border-white/15 shadow-lg shrink-0">
+            <InstagramLogo size={44} title="Instagram" className="rounded-xl" />
+          </div>
+          <div>
+            <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white">
+              Instagram Services Catalog
+            </h1>
+            <p className="text-sm text-slate-300 mt-1.5 max-w-xl mx-auto sm:mx-0">
+              {user
+                ? 'Browse live ₹ rates and launch any Instagram service directly into your order workspace.'
+                : 'Explore verified Instagram service categories. Sign in to unlock exact ₹ rates and place orders.'}
+            </p>
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 shrink-0">
+        <div className={`grid gap-3 shrink-0 w-full lg:w-auto ${user ? 'grid-cols-3' : 'grid-cols-2'}`}>
           {user && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
-              <label htmlFor="services-currency" className="block text-[11px] font-semibold text-slate-500">
+            <div className="surface-glass-dark rounded-2xl px-3 sm:px-4 py-3 text-center lg:text-left">
+              <label htmlFor="services-currency" className="block text-[11px] font-semibold text-violet-200">
                 Currency
               </label>
               <select
                 id="services-currency"
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                className="mt-0.5 bg-transparent text-sm font-bold text-slate-900 focus:outline-none cursor-pointer"
+                className="mt-0.5 bg-transparent text-xs sm:text-sm font-bold text-white focus:outline-none cursor-pointer [&>option]:text-slate-900"
               >
                 {(Object.keys(CURRENCY_RATES) as CurrencyCode[]).map((c) => (
                   <option key={c} value={c}>
@@ -123,15 +134,15 @@ export const ServicesPage: React.FC = () => {
               </select>
             </div>
           )}
-          <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5">
-            <div className="text-[11px] font-semibold text-slate-500">Services</div>
-            <div className="text-sm font-bold text-slate-900 font-mono tabular-nums mt-0.5">
+          <div className="surface-glass-dark rounded-2xl px-3 sm:px-4 py-3 text-center lg:text-left">
+            <div className="text-[11px] font-semibold text-violet-200">Services</div>
+            <div className="text-sm sm:text-base font-extrabold text-white money-font tabular-nums mt-0.5">
               {catalogServices.length} Active
             </div>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5">
-            <div className="text-[11px] font-semibold text-slate-500">Categories</div>
-            <div className="text-sm font-bold text-slate-900 font-mono tabular-nums mt-0.5">
+          <div className="surface-glass-dark rounded-2xl px-3 sm:px-4 py-3 text-center lg:text-left">
+            <div className="text-[11px] font-semibold text-violet-200">Categories</div>
+            <div className="text-sm sm:text-base font-extrabold text-white money-font tabular-nums mt-0.5">
               {new Set(catalogServices.map((s) => s.category)).size} Active
             </div>
           </div>
@@ -139,31 +150,60 @@ export const ServicesPage: React.FC = () => {
       </div>
 
       {/* Filters Panel */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
-        <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
-          <span>Active Ad &amp; Traffic Services</span>
-          <span>{platform === 'All' ? 'All Platforms' : platform}</span>
-        </div>
-
-        <div className="flex items-center gap-2 overflow-x-auto sm:flex-wrap no-scrollbar pb-1">
-          {availablePlatforms.map((p) => (
+      <div className="anim-rise-in anim-stagger-1 surface-elevated rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-semibold text-slate-600">
+          <div className="inline-flex items-center gap-2">
+            <InstagramLogo size={18} title="Instagram" />
+            <span className="font-bold text-slate-800">Active Instagram Services</span>
+          </div>
+          <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
             <button
-              key={p}
               type="button"
-              onClick={() => {
-                setPlatform(p);
-                setCategory('All Categories');
-              }}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                platform === p
-                  ? 'bg-violet-600 text-white'
-                  : 'bg-white border border-slate-200 text-slate-700 hover:border-violet-300'
+              onClick={() => setViewMode('cards')}
+              aria-pressed={viewMode === 'cards'}
+              className={`anim-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
+                viewMode === 'cards' ? 'bg-white text-violet-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {p === 'All' ? 'All Platforms' : p}
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span>Cards</span>
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              aria-pressed={viewMode === 'table'}
+              className={`anim-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
+                viewMode === 'table' ? 'bg-white text-violet-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <List className="h-3.5 w-3.5" />
+              <span>Table</span>
+            </button>
+          </div>
         </div>
+
+        {availablePlatforms.length > 2 && (
+          <div className="flex items-center justify-center sm:justify-start gap-2 overflow-x-auto sm:flex-wrap no-scrollbar pb-1">
+            {availablePlatforms.map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => {
+                  setPlatform(p);
+                  setCategory('All Categories');
+                }}
+                className={`anim-press inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+                  platform === p
+                    ? 'bg-violet-600 text-white'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:border-violet-300'
+                }`}
+              >
+                {p !== 'All' && <PlatformMark platform={p} size={16} />}
+                <span>{p === 'All' ? 'All Platforms' : p}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
           <div className="md:col-span-5 relative">
@@ -186,7 +226,7 @@ export const ServicesPage: React.FC = () => {
               className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
             >
               {availableCategories.map((c) => (
-                <option key={c} value={c}>{c}</option>
+                <option key={c} value={c}>{c.replace(/\s*\|\s*PROVIDER/gi, '')}</option>
               ))}
             </select>
           </div>
@@ -254,12 +294,12 @@ export const ServicesPage: React.FC = () => {
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs text-slate-500">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs text-slate-500 text-center sm:text-left">
           <span>
             Showing <strong className="text-slate-900 tabular-nums">{filtered.length}</strong> services across{' '}
             <strong className="text-slate-900 tabular-nums">{grouped.length}</strong> categories
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-center gap-2">
             <button
               type="button"
               onClick={() => setAllCollapsed(false)}
@@ -293,19 +333,24 @@ export const ServicesPage: React.FC = () => {
         </div>
       ) : (
         <div className="space-y-5">
-          {grouped.map((group) => {
+          {grouped.map((group, gIdx) => {
             const isCollapsed = !!collapsed[group.category];
             return (
-              <div key={group.category} className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+              <div
+                key={group.category}
+                className={`anim-rise-in anim-stagger-${Math.min(6, gIdx + 1)} surface-elevated rounded-3xl border border-slate-200/80 overflow-hidden`}
+              >
                 <button
                   type="button"
                   onClick={() => toggleCategory(group.category)}
                   aria-expanded={!isCollapsed}
-                  className="w-full px-5 py-3.5 bg-gradient-to-r from-violet-50 to-slate-50 border-b border-slate-200 flex items-center justify-between gap-4 text-left cursor-pointer"
+                  className="w-full px-6 py-4 bg-gradient-to-r from-violet-600/[0.08] via-fuchsia-500/[0.04] to-slate-50 border-b border-slate-200/80 flex items-center justify-between gap-4 text-left cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <span className="h-2.5 w-2.5 rounded-full bg-violet-600 shrink-0" />
-                    <span className="text-sm font-extrabold text-slate-900 truncate">{group.category}</span>
+                    <PlatformMark platform={group.platform} size={26} className="shadow-xs" />
+                    <span className="text-base font-extrabold text-slate-900 truncate">
+                      {group.category.replace(/\s*\|\s*PROVIDER/gi, '')}
+                    </span>
                   </div>
                   <div className="flex items-center gap-2 text-xs font-bold text-violet-700 shrink-0">
                     <span className="tabular-nums">
@@ -315,11 +360,103 @@ export const ServicesPage: React.FC = () => {
                   </div>
                 </button>
 
-                {!isCollapsed && (
+                {!isCollapsed && viewMode === 'cards' && (
+                  <div className="p-5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 bg-slate-50/70">
+                    {group.items.map((svc) => (
+                      <article
+                        key={svc.id}
+                        className="anim-card-lift rounded-2xl border border-slate-200/90 bg-white p-5 flex flex-col justify-between gap-4 hover:border-violet-300"
+                      >
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => copyId(svc.id)}
+                              className="inline-flex items-center gap-1 font-mono text-xs font-bold text-violet-700 hover:underline cursor-pointer"
+                              title="Copy Service ID"
+                            >
+                              <span>#{svc.id}</span>
+                              <Copy className="h-3 w-3 opacity-60" />
+                            </button>
+                            <PlatformMark platform={svc.platform} size={20} />
+                          </div>
+
+                          <h3 className="text-sm font-extrabold text-slate-900 leading-snug">
+                            {svc.name}
+                          </h3>
+
+                          <div className="grid grid-cols-2 gap-2 text-[11px] bg-slate-50 rounded-xl p-3 border border-slate-100">
+                            <div>
+                              <div className="text-slate-500">Min / Max</div>
+                              <div className="font-mono font-bold text-slate-900 tabular-nums mt-0.5">
+                                {svc.min.toLocaleString()} – {svc.max.toLocaleString()}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-slate-500 inline-flex items-center gap-1">
+                                <Clock className="h-3 w-3" aria-hidden="true" />
+                                <span>Avg Time</span>
+                              </div>
+                              <div className="font-bold text-slate-900 mt-0.5">{svc.avgTime}</div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between text-xs text-slate-500">
+                            <span className="inline-flex items-center gap-1">
+                              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                              <span>{svc.refillLabel}</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setActiveService(svc)}
+                              className="font-bold text-violet-700 hover:underline cursor-pointer"
+                            >
+                              Details
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="pt-3.5 border-t border-slate-100 flex items-center justify-between gap-3">
+                          <div>
+                            {user ? (
+                              <div>
+                                <div className="text-[10px] font-semibold text-slate-500">Rate / 1,000</div>
+                                <MoneyAmount
+                                  amountInr={svc.ratePer1kInr}
+                                  currency={currency}
+                                  className="text-lg font-extrabold text-violet-700"
+                                />
+                              </div>
+                            ) : (
+                              <span className="text-xs font-bold text-slate-500 inline-flex items-center gap-1">
+                                <Lock className="h-3 w-3" aria-hidden="true" />
+                                <span>Sign in for <span className="rupee-symbol">₹</span> rate</span>
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleOrderClick(svc.id)}
+                            className={`anim-press inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap ${
+                              user
+                                ? 'bg-slate-900 text-white hover:bg-violet-600'
+                                : 'bg-violet-600 text-white hover:bg-violet-700'
+                            }`}
+                          >
+                            <span>{user ? 'Order Now' : 'Sign In'}</span>
+                            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+
+                {!isCollapsed && viewMode === 'table' && (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-sm">
                       <thead>
-                        <tr className="text-[11px] font-bold text-slate-500 border-b border-slate-100 bg-slate-50/40">
+                        <tr className="text-[11px] font-bold text-slate-500 border-b border-slate-100 bg-slate-50/70">
                           <th className="py-3 px-5 w-24">ID</th>
                           <th className="py-3 px-5">Service Name</th>
                           {user && <th className="py-3 px-5 w-32 text-right">Rate / 1k</th>}
@@ -330,7 +467,7 @@ export const ServicesPage: React.FC = () => {
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {group.items.map((svc) => (
-                          <tr key={svc.id} className="hover:bg-violet-50/30 transition-colors">
+                          <tr key={svc.id} className="hover:bg-violet-50/40 transition-colors">
                             <td className="py-3.5 px-5 font-mono text-xs font-bold text-violet-700 tabular-nums">
                               <button
                                 type="button"
@@ -359,8 +496,12 @@ export const ServicesPage: React.FC = () => {
                               </div>
                             </td>
                             {user && (
-                              <td className="py-3.5 px-5 text-right font-mono font-bold text-violet-700 tabular-nums whitespace-nowrap">
-                                {formatCurrency(svc.ratePer1kInr, currency)}
+                              <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                                <MoneyAmount
+                                  amountInr={svc.ratePer1kInr}
+                                  currency={currency}
+                                  className="text-base font-extrabold text-violet-700"
+                                />
                               </td>
                             )}
                             <td className="py-3.5 px-5 text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
@@ -373,7 +514,7 @@ export const ServicesPage: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => handleOrderClick(svc.id)}
-                                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                                className={`anim-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
                                   user
                                     ? 'bg-violet-600 text-white hover:bg-violet-700'
                                     : 'border border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100'
@@ -398,20 +539,23 @@ export const ServicesPage: React.FC = () => {
       {/* Service Description Modal */}
       {activeService && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          className="anim-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="svc-modal-title"
         >
-          <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+          <div className="anim-modal-enter w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-start justify-between gap-4">
-              <div>
-                <div className="text-xs font-mono font-bold text-violet-700">
-                  Service #{activeService.id} · {activeService.platform}
+              <div className="flex items-start gap-3">
+                <PlatformMark platform={activeService.platform} size={32} className="mt-0.5" />
+                <div>
+                  <div className="text-xs font-mono font-bold text-violet-700">
+                    Service #{activeService.id} · {activeService.platform}
+                  </div>
+                  <h3 id="svc-modal-title" className="text-lg font-extrabold text-slate-900 mt-0.5">
+                    {activeService.name}
+                  </h3>
                 </div>
-                <h3 id="svc-modal-title" className="text-lg font-extrabold text-slate-900 mt-0.5">
-                  {activeService.name}
-                </h3>
               </div>
               <button
                 type="button"
@@ -427,8 +571,16 @@ export const ServicesPage: React.FC = () => {
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div className="rounded-xl bg-slate-50 p-3">
                   <div className="text-slate-500">Rate / 1,000</div>
-                  <div className="font-mono font-bold text-violet-700 text-sm mt-0.5 tabular-nums">
-                    {user ? formatCurrency(activeService.ratePer1kInr, currency) : 'Sign in to view'}
+                  <div className="mt-0.5">
+                    {user ? (
+                      <MoneyAmount
+                        amountInr={activeService.ratePer1kInr}
+                        currency={currency}
+                        className="text-base font-extrabold text-violet-700"
+                      />
+                    ) : (
+                      <span className="font-bold text-slate-700 text-sm">Sign in to view</span>
+                    )}
                   </div>
                 </div>
                 <div className="rounded-xl bg-slate-50 p-3">
