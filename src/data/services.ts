@@ -211,8 +211,9 @@ const RAW_SMM_SERVICES: SmmService[] = [
     name: 'Instagram Organic Views',
     type: 'Default',
     ratePer1kInr: 40.0,
-    min: 100,
+    min: 1000,
     max: 1000000,
+    batchMinQuantity: 100,
     avgTime: '1 - 6 hours',
     startTime: '0 - 30 mins',
     speed: '50K / Day',
@@ -728,6 +729,11 @@ export const SMM_SERVICES: SmmService[] = RAW_SMM_SERVICES.map((svc) => {
   const markupPercent = svc.markupPercent ?? 25;
   const providerRate =
     svc.providerRatePer1kInr ?? Math.round((svc.ratePer1kInr / (1 + markupPercent / 100)) * 100) / 100;
+  const curveMinQty =
+    svc.curveMinQty ??
+    (typeof svc.batchMinQuantity === 'number' && svc.batchMinQuantity > 0
+      ? Math.max(1, Math.min(svc.min, Math.floor(svc.batchMinQuantity)))
+      : undefined);
   return {
     ...svc,
     cancel: false,
@@ -738,6 +744,7 @@ export const SMM_SERVICES: SmmService[] = RAW_SMM_SERVICES.map((svc) => {
     providerServiceId: svc.providerServiceId !== undefined ? svc.providerServiceId : isLegit ? svc.id : null,
     providerRatePer1kInr: providerRate,
     markupPercent,
+    ...(curveMinQty !== undefined ? { curveMinQty } : {}),
   };
 });
 

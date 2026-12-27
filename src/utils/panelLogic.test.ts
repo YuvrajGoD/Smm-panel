@@ -110,7 +110,7 @@ test('calculateMinimumOrderCost matches exact formula across all 5 active Instag
   const expected: Record<number, { rate: number; min: number; minCost: number }> = {
     385: { rate: 600, min: 10, minCost: 6 },
     2067: { rate: 400, min: 50, minCost: 20 },
-    2068: { rate: 40, min: 100, minCost: 4 },
+    2068: { rate: 40, min: 1000, minCost: 40 },
     2541: { rate: 700, min: 20, minCost: 14 },
     2726: { rate: 1000, min: 10, minCost: 10 },
     4036: { rate: 800, min: 5, minCost: 4 },
@@ -123,6 +123,10 @@ test('calculateMinimumOrderCost matches exact formula across all 5 active Instag
     assert.equal(svc.min, exp.min);
     assert.equal(calculateMinimumOrderCost(svc.ratePer1kInr, svc.min), exp.minCost);
   }
+  const viewsSvc = active.find((s) => s.id === 2068)!;
+  assert.equal(toPublicService(viewsSvc).curveMinQty, 100);
+  assert.equal(validateNewOrder(viewsSvc, 'https://instagram.com/reel/abc', 999, 500).valid, false);
+  assert.equal(validateNewOrder(viewsSvc, 'https://instagram.com/reel/abc', 1000, 500).valid, true);
   assert.equal(calculateMinimumOrderCost(400, 100), 40);
   assert.equal(calculateMinimumOrderCost(0, 100), 0);
   assert.equal(calculateMinimumOrderCost(400, 0), 0);

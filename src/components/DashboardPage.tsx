@@ -308,8 +308,17 @@ export const DashboardPage: React.FC = () => {
       setTab(t);
     }
     const sid = Number(searchParams.get('service'));
+    const hasQtyParam = Boolean(searchParams.get('qty'));
     if (sid && catalogServices.some((s) => s.id === sid)) {
-      setServiceId(sid);
+      if (sid !== serviceId) {
+        setServiceId(sid);
+        if (!hasQtyParam) {
+          const targetSvc = catalogServices.find((s) => s.id === sid);
+          const nextMin = getEffectiveMinQuantity(targetSvc);
+          setOrderQty(nextMin);
+          setOrderQtyRaw(String(nextMin));
+        }
+      }
     } else if (catalogServices.length > 0 && !catalogServices.some((s) => s.id === serviceId)) {
       const nextMin = getEffectiveMinQuantity(catalogServices[0]);
       setServiceId(catalogServices[0].id);
@@ -2327,6 +2336,19 @@ export const DashboardPage: React.FC = () => {
                       <div className="text-slate-500 mt-0.5">Estimated completion time unavailable.</div>
                     )}
                   </div>
+                  {detailOrder.deliveryCurve && (
+                    <div className="rounded-xl bg-violet-50 border border-violet-100 p-3 col-span-2 sm:col-span-3 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-violet-700 font-semibold">Delivery Chart</div>
+                        <div className="font-bold text-slate-900 mt-0.5">
+                          {getDeliveryCurveProfile(detailOrder.deliveryCurve).label}
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-semibold text-violet-700 tabular-nums">
+                        {getDeliveryCurveProfile(detailOrder.deliveryCurve).durationLabel}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Sync / Failure Notice */}

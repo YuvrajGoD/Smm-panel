@@ -309,6 +309,22 @@ test('LuvSMM Invalid API key errors are redacted for customers, actionable for a
     const addOkFetch = (async () =>
       new Response(JSON.stringify({ order: 998877 }), { status: 200 })) as typeof fetch;
 
+    const belowMinRes = makeRes();
+    await handleOrders(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          action: 'create',
+          serviceId: 2068,
+          link: 'https://www.instagram.com/reel/Dg5Q0k_hZqY/',
+          quantity: 500,
+        }),
+      }),
+      belowMinRes.res,
+      { store, verifyUser: userVerify, fetchImpl: addOkFetch, luvsmmConfig: cfg }
+    );
+    assert.equal(belowMinRes.statusCode, 400);
+
     const createRes = makeRes();
     await handleOrders(
       makeReq({
@@ -317,7 +333,7 @@ test('LuvSMM Invalid API key errors are redacted for customers, actionable for a
           action: 'create',
           serviceId: 2068,
           link: 'https://www.instagram.com/reel/Dg5Q0k_hZqY/',
-          quantity: 100,
+          quantity: 1000,
         }),
       }),
       createRes.res,

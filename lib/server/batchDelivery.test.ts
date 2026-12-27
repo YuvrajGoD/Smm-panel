@@ -585,3 +585,80 @@ test('1k storefront minimum splits cleanly using batchMinQuantity and direct cur
   const directOrderId = Number((directRes.jsonBody.order as Record<string, unknown>).id);
   assert.equal((await store.listOrderBatches(directOrderId)).length, 0);
 });
+
+test('live catalog #2068 Instagram Organic Views enforces 1,000 minimum and splits 1k orders via batchMinQuantity=100', async () => {
+  const store = new EphemeralSerializedStore();
+  const session = makeSession(500);
+  await store.saveSession(session);
+  await store.applyServerVerifiedCreditAtomic({
+    sessionId: session.sessionId,
+    gatewayOrderId: session.externalOrderId!,
+    transactionReference: 'UTR_2068_1K',
+    verifiedAmountPaise: session.amountPaise,
+    currency: 'INR',
+    source: 'webhook',
+  });
+
+  const svc2068 = await store.getCatalogService(2068);
+  assert.ok(svc2068);
+  assert.equal(svc2068.min, 1000);
+  assert.equal(svc2068.batchMinQuantity, 100);
+
+  let nextProvId = 9000;
+  const fakeFetch: typeof fetch = async (_url, init) => {
+    const params = new URLSearchParams(String(init?.body ?? ''));
+    if (params.get('action') === 'add') {
+      return new Response(JSON.stringify({ order: String(++nextProvId) }), { status: 200 });
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  };
+  const luvsmmCfg = { apiKey: 'fake-key', apiUrl: 'https://provider.example/api/v2' };
+
+  const tooSmallRes = makeRes();
+  await handleOrders(
+    makeReq({
+      method: 'POST',
+      body: {
+        action: 'create',
+        serviceId: 2068,
+        link: 'https://instagram.com/reel/min-check',
+        quantity: 999,
+      },
+    }),
+    tooSmallRes.res,
+    {
+      store,
+      verifyUser: async () => ({ uid: 'user_batch_1', email: 'batch@example.com' }),
+      fetchImpl: fakeFetch,
+      luvsmmConfig: luvsmmCfg,
+    }
+  );
+  assert.equal(tooSmallRes.statusCode, 400);
+  assert.match(String(tooSmallRes.jsonBody.error ?? ''), /1,000/);
+
+  const okRes = makeRes();
+  await handleOrders(
+    makeReq({
+      method: 'POST',
+      body: {
+        action: 'create',
+        serviceId: 2068,
+        link: 'https://instagram.com/reel/min-1k-ok',
+        quantity: 1000,
+        deliveryCurve: 'natural',
+      },
+    }),
+    okRes.res,
+    {
+      store,
+      verifyUser: async () => ({ uid: 'user_batch_1', email: 'batch@example.com' }),
+      fetchImpl: fakeFetch,
+      luvsmmConfig: luvsmmCfg,
+    }
+  );
+  assert.equal(okRes.statusCode, 200);
+  const orderId = Number((okRes.jsonBody.order as Record<string, unknown>).id);
+  const batches = await store.listOrderBatches(orderId);
+  assert.equal(batches.length, 5);
+  assert.equal(batches.reduce((sum, b) => sum + b.quantity, 0), 1000);
+});

@@ -1684,6 +1684,32 @@ export class NeonPaymentStore implements PaymentStore {
             Boolean(svc.isActive),
           ]
         );
+        if (svc.batchMinQuantity && svc.batchMinQuantity > 0) {
+          const batchMin = Math.max(1, Math.min(svc.min, Math.floor(svc.batchMinQuantity)));
+          try {
+            await this.pool.query(
+              `UPDATE service_catalog
+               SET batch_min_quantity = COALESCE(batch_min_quantity, $2)
+               WHERE service_id = $1`,
+              [svc.id, batchMin]
+            );
+          } catch (err) {
+            const code = (err as { code?: string })?.code;
+            if (code === '42703') {
+              try {
+                await this.ensureBatchSchema();
+                await this.pool.query(
+                  `UPDATE service_catalog
+                   SET batch_min_quantity = COALESCE(batch_min_quantity, $2)
+                   WHERE service_id = $1`,
+                  [svc.id, batchMin]
+                );
+              } catch {
+                // Ignore if schema migration cannot run
+              }
+            }
+          }
+        }
       }
       this.catalogSeeded = true;
     })().finally(() => {

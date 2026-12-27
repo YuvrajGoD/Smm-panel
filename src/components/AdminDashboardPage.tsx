@@ -63,7 +63,7 @@ import type {
   SmmService,
   SupportTicket,
 } from '../types/smm';
-import { createSeededRng, planOrderBatches } from '../utils/batchPlanner';
+import { createSeededRng, getDeliveryCurveProfile, planOrderBatches } from '../utils/batchPlanner';
 
 type AdminTab =
   | 'overview'
@@ -2584,6 +2584,11 @@ export const AdminDashboardPage: React.FC = () => {
                               <span className={`inline-block px-2 py-0.5 rounded border font-semibold ${orderStatusStyle(o.status)}`}>
                                 {o.status}
                               </span>
+                              {o.deliveryCurve && (
+                                <div className="mt-1 text-[10px] font-semibold text-violet-700 whitespace-nowrap">
+                                  Chart: {getDeliveryCurveProfile(o.deliveryCurve).shortLabel}
+                                </div>
+                              )}
                               {o.batchSummary && o.batchSummary.totalBatches > 0 && (
                                 <button
                                   type="button"
@@ -4199,9 +4204,26 @@ export const AdminDashboardPage: React.FC = () => {
                         </span>
                       </div>
 
+                      <div className="grid sm:grid-cols-2 gap-3 items-start pt-1 border-t border-violet-200/70">
+                        <label className="space-y-1">
+                          <span className="font-semibold text-slate-700">Provider Min / Wave (for Delivery Charts)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            value={catBatchMinQuantity}
+                            onChange={(e) => setCatBatchMinQuantity(e.target.value)}
+                            placeholder={`Default: ${catMin || '100'}`}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
+                          />
+                        </label>
+                        <p className="text-[10px] text-slate-600 sm:pt-5">
+                          If your storefront minimum is 1,000 views but your upstream provider accepts smaller orders (e.g. 50 or 100), set <strong>Provider Min / Wave</strong> to that smaller number so 1,000-view orders split across all 6 customer delivery charts.
+                        </p>
+                      </div>
+
                       {catAutoBatchEnabled && (
                         <>
-                          <div className="grid sm:grid-cols-4 gap-3">
+                          <div className="grid sm:grid-cols-3 gap-3">
                             <label className="space-y-1">
                               <span className="font-semibold text-slate-700">Batch Size</span>
                               <input
@@ -4237,21 +4259,7 @@ export const AdminDashboardPage: React.FC = () => {
                                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
                               />
                             </label>
-                            <label className="space-y-1">
-                              <span className="font-semibold text-slate-700">Provider Min / Wave</span>
-                              <input
-                                type="number"
-                                min={1}
-                                value={catBatchMinQuantity}
-                                onChange={(e) => setCatBatchMinQuantity(e.target.value)}
-                                placeholder={`Default: ${catMin || '100'}`}
-                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
-                              />
-                            </label>
                           </div>
-                          <p className="text-[10px] text-slate-600">
-                            If your storefront minimum is 1,000 views but your upstream provider accepts smaller orders (e.g. 50 or 100), set <strong>Provider Min / Wave</strong> to that smaller number so 1,000-view orders split across all 6 customer delivery charts.
-                          </p>
                           {(() => {
                             const sizeNum = Math.max(1, Math.floor(Number(catBatchSize) || 0));
                             const intervalNum = Math.max(1, Math.min(1440, Math.floor(Number(catBatchInterval) || 15)));
