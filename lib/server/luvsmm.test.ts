@@ -532,3 +532,93 @@ test('[MOCKED POOL] Server-gated Admin RBAC enforces 401/403, owner-only staff m
     else process.env.ADMIN_OWNER_EMAIL = prevOwner;
   }
 });
+
+test('sync never reports fake 100% delivered when upstream returns Pending/In Progress with empty or zero remains', async () => {
+  clearRateLimitsForTests();
+  const { pool } = createMockPgPool();
+  const store = new NeonPaymentStore(pool);
+
+  await store.saveSession(fundedSession('user_likes_real', 500));
+  await store.applyServerVerifiedCreditAtomic({
+    sessionId: 'QR_user_likes_real',
+    gatewayOrderId: 'FG_user_likes_real',
+    transactionReference: 'UTR_LIKES_REAL_01',
+    verifiedAmountPaise: 50000,
+    currency: 'INR',
+    source: 'webhook',
+  });
+
+  // 1) Client parser should emit remains: null (never 0) when upstream omits or sends empty/null remains
+  const statusCheck = await fetchLuvSmmOrderStatus({
+    apiKey: 'test_luvsmm_secret_123',
+    providerOrderIds: ['881001', '881002', '881003'],
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          '881001': { status: 'In progress', charge: '0.00', start_count: '12', remains: '' },
+          '881002': { status: 'Pending', charge: '0.00', start_count: '0' },
+          '881003': { status: 'Processing', charge: '0.00', start_count: '0', remains: null },
+        }),
+        { status: 200 }
+      )) as typeof fetch,
+  });
+  assert.equal(statusCheck.ok, true);
+  if (statusCheck.ok) {
+    assert.equal(statusCheck.items['881001'].remains, null);
+    assert.equal(statusCheck.items['881002'].remains, null);
+    assert.equal(statusCheck.items['881003'].remains, null);
+  }
+
+  // 2) Place a 10-like order (#2726) and sync against upstream returning "Pending" with remains="" or "0"
+  const placeRes = makeRes();
+  await handleOrders(
+    makeReq({
+      method: 'POST',
+      rawBody: JSON.stringify({
+        action: 'create',
+        serviceId: 2726,
+        link: 'https://www.instagram.com/p/realcheck/',
+        quantity: 10,
+      }),
+    }),
+    placeRes.res,
+    {
+      store,
+      verifyUser: async () => ({ uid: 'user_likes_real', email: 'likes@example.com' }),
+      luvsmmConfig: { apiKey: 'k', apiUrl: 'https://luvsmm.com/api/v2' },
+      fetchImpl: (async () => new Response(JSON.stringify({ order: 992201 }), { status: 200 })) as typeof fetch,
+    }
+  );
+  assert.equal(placeRes.statusCode, 200);
+  const placedOrder = placeRes.jsonBody.order as Record<string, unknown>;
+  assert.equal(placedOrder.status, 'In Progress');
+  assert.equal(placedOrder.remains, 10);
+  assert.equal(placedOrder.completedQuantity, 0);
+
+  // Provider reports In Progress with remains="0" (bogus placeholder zero before actual delivery)
+  const syncRes = makeRes();
+  await handleOrders(
+    makeReq({
+      method: 'POST',
+      rawBody: JSON.stringify({ action: 'sync', orderId: Number(placedOrder.id) }),
+    }),
+    syncRes.res,
+    {
+      store,
+      verifyUser: async () => ({ uid: 'user_likes_real', email: 'likes@example.com' }),
+      luvsmmConfig: { apiKey: 'k', apiUrl: 'https://luvsmm.com/api/v2' },
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({ status: 'In progress', charge: '0', start_count: '50', remains: '0', currency: 'INR' }),
+          { status: 200 }
+        )) as typeof fetch,
+    }
+  );
+  assert.equal(syncRes.statusCode, 200);
+  const syncedOrders = syncRes.jsonBody.orders as Array<Record<string, unknown>>;
+  const afterSync = syncedOrders.find((o) => Number(o.id) === Number(placedOrder.id))!;
+  assert.equal(afterSync.status, 'In Progress');
+  assert.equal(afterSync.remains, 10);
+  assert.equal(afterSync.completedQuantity, 0);
+});
+

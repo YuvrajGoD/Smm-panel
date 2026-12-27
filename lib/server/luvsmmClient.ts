@@ -23,7 +23,7 @@ export interface LuvSmmStatusItem {
   exchangeRateToInr: number;
   chargePaise: number | null;
   startCount: number;
-  remains: number;
+  remains: number | null;
   currency: string;
 }
 
@@ -321,7 +321,14 @@ export async function fetchLuvSmmOrderStatus(params: {
     if (typeof obj.error === 'string' && obj.error.trim()) return;
     const rawStatus = typeof obj.status === 'string' ? obj.status : 'Pending';
     const currency = typeof obj.currency === 'string' ? obj.currency.toUpperCase() : 'INR';
-    const remainsNum = Number(obj.remains);
+    const remainsRaw = obj.remains;
+    const remainsStr =
+      typeof remainsRaw === 'number'
+        ? String(remainsRaw)
+        : typeof remainsRaw === 'string'
+          ? remainsRaw.trim()
+          : '';
+    const remainsNum = remainsStr !== '' ? Number(remainsStr) : NaN;
     const startNum = Number(obj.start_count);
     const chargeNum = Number(String(obj.charge ?? '').trim());
     const exchangeRateToInr = getExchangeRateToInr(currency);
@@ -334,7 +341,12 @@ export async function fetchLuvSmmOrderStatus(params: {
       exchangeRateToInr,
       chargePaise: convertProviderChargeToPaise(obj.charge, currency, exchangeRateToInr),
       startCount: Number.isFinite(startNum) && startNum >= 0 ? Math.floor(startNum) : 0,
-      remains: normalizedStatus === 'Completed' ? 0 : Number.isFinite(remainsNum) && remainsNum >= 0 ? Math.floor(remainsNum) : 0,
+      remains:
+        normalizedStatus === 'Completed'
+          ? 0
+          : Number.isFinite(remainsNum) && remainsNum >= 0
+            ? Math.floor(remainsNum)
+            : null,
       currency,
     };
   };

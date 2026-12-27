@@ -495,7 +495,17 @@ export async function syncBatchedOrdersProgress(params: {
             : item.status === 'Failed'
               ? 'failed'
               : 'dispatched';
-    const remains = batchStatus === 'completed' ? 0 : Math.min(batch.quantity, Math.max(0, item.remains));
+    const fallbackRemains =
+      batch.remains > 0 && batch.remains <= batch.quantity ? batch.remains : batch.quantity;
+    let remains: number;
+    if (batchStatus === 'completed') {
+      remains = 0;
+    } else if (item.remains === null || !Number.isFinite(item.remains)) {
+      remains = fallbackRemains;
+    } else {
+      const clamped = Math.min(batch.quantity, Math.max(0, Math.floor(item.remains)));
+      remains = batchStatus !== 'partial' && clamped === 0 ? fallbackRemains : clamped;
+    }
     const completedQty = batchStatus === 'completed' ? batch.quantity : Math.max(0, batch.quantity - remains);
     await params.store.updateOrderBatchSyncResult({
       batchId: batch.batchId,

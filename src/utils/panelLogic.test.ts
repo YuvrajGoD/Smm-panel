@@ -803,6 +803,33 @@ test('calculateOrderProgress, toPublicService, and toCustomerSafeOrder enforce s
   });
   assert.equal(completedSafeOrder.remains, 0);
   assert.equal(completedSafeOrder.completedQuantity, 999);
+
+  // Incomplete order with bogus remains: 0 must NEVER claim 100% delivered
+  const bogusZeroProgress = calculateOrderProgress({ quantity: 100, remains: 0, status: 'In Progress' });
+  assert.equal(bogusZeroProgress.reliable, false);
+  assert.equal(bogusZeroProgress.progressPercent, null);
+  assert.equal(bogusZeroProgress.completedQuantity, null);
+  assert.equal(bogusZeroProgress.remainingQuantity, 100);
+
+  const healedIncomplete = toCustomerSafeOrder({
+    id: 100002,
+    serviceId: 2726,
+    serviceName: 'Instagram Likes Organic',
+    platform: 'Instagram',
+    link: 'https://instagram.com/p/abc',
+    quantity: 50,
+    chargeInr: 50,
+    startCount: 0,
+    remains: 0,
+    completedQuantity: 50,
+    status: 'In Progress',
+    createdAt: '2026-12-27 08:50',
+    refillRequested: false,
+    refillAllowed: true,
+    cancelAllowed: false,
+  });
+  assert.equal(healedIncomplete.remains, 50);
+  assert.equal(healedIncomplete.completedQuantity, 0);
 });
 
 test('formatCurrencyParts separates ₹ glyph cleanly and maskApiKey hides secret entropy', () => {

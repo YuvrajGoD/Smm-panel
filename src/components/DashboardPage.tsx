@@ -1665,7 +1665,7 @@ export const DashboardPage: React.FC = () => {
                         </div>
                       </div>
 
-                      {rowProgress.progressPercent !== null && (
+                      {rowProgress.progressPercent !== null ? (
                         <div className="flex items-center gap-2">
                           <div className="h-2 flex-1 rounded-full bg-slate-100 overflow-hidden">
                             <div
@@ -1676,12 +1676,16 @@ export const DashboardPage: React.FC = () => {
                                     ? 'bg-red-400'
                                     : 'bg-violet-600'
                               }`}
-                              style={{ width: `${Math.max(o.status === 'Completed' ? 100 : 4, rowProgress.progressPercent)}%` }}
+                              style={{ width: `${rowProgress.progressPercent}%` }}
                             />
                           </div>
                           <span className="text-[11px] font-mono font-bold text-slate-600 tabular-nums shrink-0">
                             {rowProgress.progressPercent}%
                           </span>
+                        </div>
+                      ) : (
+                        <div className="text-[11px] font-medium text-slate-500">
+                          Awaiting live provider sync
                         </div>
                       )}
 
@@ -1780,7 +1784,7 @@ export const DashboardPage: React.FC = () => {
                               </span>
                             )}
                           </div>
-                          {rowProgress.progressPercent !== null && (
+                          {rowProgress.progressPercent !== null ? (
                             <div className="mt-1.5 pl-[23px] flex items-center gap-2">
                               <div className="h-1.5 flex-1 max-w-[140px] rounded-full bg-slate-100 overflow-hidden">
                                 <div
@@ -1791,12 +1795,16 @@ export const DashboardPage: React.FC = () => {
                                         ? 'bg-red-400'
                                         : 'bg-violet-600'
                                   }`}
-                                  style={{ width: `${Math.max(o.status === 'Completed' ? 100 : 4, rowProgress.progressPercent)}%` }}
+                                  style={{ width: `${rowProgress.progressPercent}%` }}
                                 />
                               </div>
                               <span className="text-[10px] font-mono font-bold text-slate-500 tabular-nums">
                                 {rowProgress.progressPercent}%
                               </span>
+                            </div>
+                          ) : (
+                            <div className="mt-1 pl-[23px] text-[10px] font-medium text-slate-400">
+                              Awaiting live provider sync
                             </div>
                           )}
                           {o.failureReason && (
@@ -1817,9 +1825,11 @@ export const DashboardPage: React.FC = () => {
                           <div>
                             {o.quantity.toLocaleString()} / {rowProgress.remainingQuantity.toLocaleString()}
                           </div>
-                          {rowProgress.completedQuantity !== null && rowProgress.completedQuantity > 0 && (
+                          {rowProgress.reliable && rowProgress.completedQuantity !== null && rowProgress.completedQuantity > 0 && (
                             <div className="text-[10px] font-sans text-emerald-700">
-                              {rowProgress.completedQuantity.toLocaleString()} delivered
+                              {o.status === 'Completed'
+                                ? `${rowProgress.completedQuantity.toLocaleString()} completed`
+                                : `${rowProgress.completedQuantity.toLocaleString()} sent so far`}
                             </div>
                           )}
                         </td>
@@ -2212,10 +2222,7 @@ export const DashboardPage: React.FC = () => {
           status: detailOrder.status,
           dispatchStatus: detailOrder.dispatchStatus,
         });
-        const completedQty =
-          detailOrder.status === 'Completed'
-            ? detailOrder.quantity
-            : progress.completedQuantity ?? detailOrder.completedQuantity ?? 0;
+        const completedQty = progress.completedQuantity;
         const remainingQty = progress.remainingQuantity;
         const pct = progress.progressPercent;
         return (
@@ -2267,7 +2274,11 @@ export const DashboardPage: React.FC = () => {
                       {detailOrder.status}
                     </span>
                     <span className="font-mono font-bold text-slate-900 tabular-nums">
-                      {pct !== null ? `${pct}% Delivered` : 'Pending upstream update'}
+                      {pct !== null
+                        ? detailOrder.status === 'Completed'
+                          ? '100% Provider Completed'
+                          : `${pct}% Progress`
+                        : 'Awaiting live provider update'}
                     </span>
                   </div>
                   <div className="h-2.5 w-full rounded-full bg-slate-200 overflow-hidden">
@@ -2288,14 +2299,23 @@ export const DashboardPage: React.FC = () => {
                       <div className="font-bold text-slate-900 tabular-nums">{detailOrder.quantity.toLocaleString()}</div>
                     </div>
                     <div className="rounded-lg bg-white border border-slate-200 p-2">
-                      <div className="text-[10px] font-sans text-slate-500">Completed</div>
-                      <div className="font-bold text-emerald-700 tabular-nums">{completedQty.toLocaleString()}</div>
+                      <div className="text-[10px] font-sans text-slate-500">
+                        {detailOrder.status === 'Completed' ? 'Reported Complete' : 'Completed'}
+                      </div>
+                      <div className="font-bold text-emerald-700 tabular-nums">
+                        {completedQty !== null ? completedQty.toLocaleString() : '—'}
+                      </div>
                     </div>
                     <div className="rounded-lg bg-white border border-slate-200 p-2">
                       <div className="text-[10px] font-sans text-slate-500">Remaining</div>
                       <div className="font-bold text-slate-900 tabular-nums">{remainingQty.toLocaleString()}</div>
                     </div>
                   </div>
+                  {detailOrder.status === 'Completed' && (
+                    <p className="text-[11px] text-slate-600 pt-1">
+                      Upstream marked this order complete. If counts have not updated on Instagram yet, please allow a few minutes or tap Get Help below.
+                    </p>
+                  )}
                 </div>
 
                 {/* Key Info Grid */}

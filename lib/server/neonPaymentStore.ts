@@ -185,13 +185,25 @@ function mapOrderRow(row: Record<string, unknown>): SmmOrder {
   const quantity = Math.max(0, Number(row.quantity));
   const status = String(row.status) as OrderStatus;
   const rawRemains = Math.max(0, Number(row.remains ?? 0));
-  const remains = status === 'Completed' ? 0 : Math.min(quantity, rawRemains);
+  const suspiciousZeroOnIncomplete =
+    status !== 'Completed' &&
+    status !== 'Partial' &&
+    rawRemains === 0 &&
+    quantity > 0;
+  const remains =
+    status === 'Completed'
+      ? 0
+      : suspiciousZeroOnIncomplete
+        ? quantity
+        : Math.min(quantity, rawRemains);
   const completedQty =
     status === 'Completed'
       ? quantity
-      : row.completed_quantity != null
-        ? Math.max(0, Math.min(quantity, Number(row.completed_quantity)))
-        : Math.max(0, quantity - remains);
+      : suspiciousZeroOnIncomplete
+        ? 0
+        : row.completed_quantity != null
+          ? Math.max(0, Math.min(quantity, Number(row.completed_quantity)))
+          : Math.max(0, quantity - remains);
   const runs = row.drip_runs != null ? Number(row.drip_runs) : 0;
   const interval = row.drip_interval_minutes != null ? Number(row.drip_interval_minutes) : 60;
   const providerCostPaise = row.provider_cost_paise != null ? parseBigIntPaise(row.provider_cost_paise) : 0;
@@ -1402,7 +1414,7 @@ export class NeonPaymentStore implements PaymentStore {
     status: OrderStatus;
     rawStatus?: string | null;
     startCount: number;
-    remains: number;
+    remains: number | null;
     providerChargePaise: number | null;
     providerCurrency?: ProviderCurrency;
     exchangeRateToInr?: number;
@@ -1446,8 +1458,19 @@ export class NeonPaymentStore implements PaymentStore {
       const uid = String(row.uid);
       const chargePaise = parseBigIntPaise(row.charge_paise);
       const existingCostPaise = row.provider_cost_paise != null ? parseBigIntPaise(row.provider_cost_paise) : 0;
-      const clampedRemains = Math.max(0, Math.min(existing.quantity, Math.floor(input.remains)));
-      const nextRemains = input.status === 'Completed' ? 0 : clampedRemains;
+      const fallbackRemains =
+        existing.remains > 0 && existing.remains <= existing.quantity ? existing.remains : existing.quantity;
+      let nextRemains: number;
+      if (input.status === 'Completed') {
+        nextRemains = 0;
+      } else if (input.remains === null || !Number.isFinite(input.remains)) {
+        nextRemains = fallbackRemains;
+      } else {
+        const clamped = Math.max(0, Math.min(existing.quantity, Math.floor(input.remains)));
+        nextRemains =
+          input.status !== 'Partial' && clamped === 0 ? fallbackRemains : clamped;
+      }
+      const clampedRemains = nextRemains;
       const completedQuantity = Math.max(0, existing.quantity - nextRemains);
       const nextCostPaise = input.providerChargePaise !== null ? input.providerChargePaise : existingCostPaise;
       const nextProfitPaise = chargePaise - nextCostPaise;
@@ -2385,8 +2408,16 @@ export class NeonPaymentStore implements PaymentStore {
            provider_cost_paise = COALESCE($6, provider_cost_paise),
            profit_paise = charge_paise - COALESCE($6, provider_cost_paise),
            failure_reason = CASE WHEN $7::boolean THEN $8 ELSE failure_reason END,
-           remains = CASE WHEN $2 = 'Completed' THEN 0 ELSE remains END,
-           completed_quantity = CASE WHEN $2 = 'Completed' THEN quantity ELSE completed_quantity END,
+           remains = CASE
+             WHEN $2 = 'Completed' THEN 0
+             WHEN $2 IN ('Pending', 'Processing', 'In Progress', 'Failed', 'Cancelled') AND remains = 0 THEN quantity
+             ELSE remains
+           END,
+           completed_quantity = CASE
+             WHEN $2 = 'Completed' THEN quantity
+             WHEN $2 IN ('Pending', 'Processing', 'In Progress', 'Failed', 'Cancelled') AND remains = 0 THEN 0
+             ELSE completed_quantity
+           END,
            cancel_allowed = FALSE,
            last_synced_at = $9,
            updated_at = $9
@@ -3147,8 +3178,18 @@ export class NeonPaymentStore implements PaymentStore {
     let dispatchedOrDone = 0;
 
     for (const b of batches) {
-      totalRemains += b.status === 'completed' ? 0 : b.remains;
-      totalCompleted += b.status === 'completed' ? b.quantity : b.completedQuantity;
+      const safeWaveRemains =
+        b.status === 'completed'
+          ? 0
+          : b.status !== 'partial' && b.remains === 0 && b.quantity > 0
+            ? b.quantity
+            : b.remains;
+      const safeWaveCompleted =
+        b.status === 'completed'
+          ? b.quantity
+          : Math.max(0, b.quantity - safeWaveRemains);
+      totalRemains += safeWaveRemains;
+      totalCompleted += safeWaveCompleted;
       totalCostPaise += b.providerCostPaise;
       if (b.providerOrderId && !firstProviderOrderId) firstProviderOrderId = b.providerOrderId;
       if (
@@ -3231,7 +3272,7 @@ export class NeonPaymentStore implements PaymentStore {
           order.status,
           nextStatus,
           source,
-          `Batch update: ${completedBatches}/${batches.length} delivered`,
+          `Batch update: ${completedBatches}/${batches.length} waves completed upstream`,
         ]
       );
     }

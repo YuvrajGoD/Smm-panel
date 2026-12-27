@@ -254,7 +254,7 @@ export interface PaymentStore {
     status: OrderStatus;
     rawStatus?: string | null;
     startCount: number;
-    remains: number;
+    remains: number | null;
     providerChargePaise: number | null;
     providerCurrency?: ProviderCurrency;
     exchangeRateToInr?: number;
@@ -976,7 +976,7 @@ export class EphemeralSerializedStore implements PaymentStore {
     status: OrderStatus;
     rawStatus?: string | null;
     startCount: number;
-    remains: number;
+    remains: number | null;
     providerChargePaise: number | null;
     providerCurrency?: ProviderCurrency;
     exchangeRateToInr?: number;
@@ -994,8 +994,19 @@ export class EphemeralSerializedStore implements PaymentStore {
         return { order: { ...order }, statusChanged: false };
       }
       const chargePaise = Math.max(1, Math.round(order.chargeInr * 100));
-      const clampedRemains = Math.max(0, Math.min(order.quantity, Math.floor(input.remains)));
-      const nextRemains = input.status === 'Completed' ? 0 : clampedRemains;
+      const fallbackRemains =
+        order.remains > 0 && order.remains <= order.quantity ? order.remains : order.quantity;
+      let nextRemains: number;
+      if (input.status === 'Completed') {
+        nextRemains = 0;
+      } else if (input.remains === null || !Number.isFinite(input.remains)) {
+        nextRemains = fallbackRemains;
+      } else {
+        const clamped = Math.max(0, Math.min(order.quantity, Math.floor(input.remains)));
+        nextRemains =
+          input.status !== 'Partial' && clamped === 0 ? fallbackRemains : clamped;
+      }
+      const clampedRemains = nextRemains;
       const completedQuantity = Math.max(0, order.quantity - nextRemains);
 
       order.status = input.status;
@@ -1467,6 +1478,9 @@ export class EphemeralSerializedStore implements PaymentStore {
         order.remains = 0;
         order.completedQuantity = order.quantity;
         order.cancelAllowed = false;
+      } else if (input.status !== 'Partial' && order.remains === 0 && order.quantity > 0) {
+        order.remains = order.quantity;
+        order.completedQuantity = 0;
       }
     }
     if (input.dispatchStatus) order.dispatchStatus = input.dispatchStatus;
@@ -1937,8 +1951,18 @@ export class EphemeralSerializedStore implements PaymentStore {
     let dispatchedOrDone = 0;
 
     for (const b of batches) {
-      totalRemains += b.status === 'completed' ? 0 : b.remains;
-      totalCompleted += b.status === 'completed' ? b.quantity : b.completedQuantity;
+      const safeWaveRemains =
+        b.status === 'completed'
+          ? 0
+          : b.status !== 'partial' && b.remains === 0 && b.quantity > 0
+            ? b.quantity
+            : b.remains;
+      const safeWaveCompleted =
+        b.status === 'completed'
+          ? b.quantity
+          : Math.max(0, b.quantity - safeWaveRemains);
+      totalRemains += safeWaveRemains;
+      totalCompleted += safeWaveCompleted;
       totalCostPaise += b.providerCostPaise;
       if (b.providerOrderId && !firstProviderOrderId) {
         firstProviderOrderId = b.providerOrderId;
@@ -1992,7 +2016,7 @@ export class EphemeralSerializedStore implements PaymentStore {
         prevStatus,
         nextStatus,
         source,
-        `Batch update: ${completedBatches}/${batches.length} delivered`
+        `Batch update: ${completedBatches}/${batches.length} waves completed upstream`
       );
     }
     return { ...order };

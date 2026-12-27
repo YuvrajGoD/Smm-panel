@@ -130,6 +130,13 @@ export function toCustomerSafeOrder(order: SmmOrder): SmmOrder {
       completedQuantity: Math.max(0, Math.floor(customerSafe.quantity)),
     };
   }
+  if (customerSafe.status !== 'Partial' && customerSafe.quantity > 0 && customerSafe.remains === 0) {
+    return {
+      ...customerSafe,
+      remains: Math.max(0, Math.floor(customerSafe.quantity)),
+      completedQuantity: 0,
+    };
+  }
   return customerSafe;
 }
 
@@ -196,16 +203,25 @@ export function calculateOrderProgress(input: {
     return { completedQuantity: qty, remainingQuantity: 0, progressPercent: 100, reliable: true };
   }
   if (input.status === 'Failed' || input.status === 'Cancelled') {
-    const completed = input.dispatchStatus === 'synced' && clampedRem < qty ? qty - clampedRem : null;
+    const completed =
+      input.dispatchStatus === 'synced' && clampedRem < qty && clampedRem > 0 ? qty - clampedRem : null;
     return {
       completedQuantity: completed,
-      remainingQuantity: clampedRem,
+      remainingQuantity: completed !== null ? clampedRem : qty,
       progressPercent: completed !== null && qty > 0 ? Math.round((completed / qty) * 100) : null,
       reliable: completed !== null,
     };
   }
   if (qty <= 0) {
     return { completedQuantity: null, remainingQuantity: 0, progressPercent: null, reliable: false };
+  }
+  if (clampedRem === 0) {
+    return {
+      completedQuantity: null,
+      remainingQuantity: qty,
+      progressPercent: null,
+      reliable: false,
+    };
   }
   if (input.status === 'Pending' && clampedRem === qty) {
     return { completedQuantity: 0, remainingQuantity: qty, progressPercent: 0, reliable: true };
