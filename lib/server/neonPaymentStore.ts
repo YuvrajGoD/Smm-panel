@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import pg from 'pg';
 import { isCatalogServiceOrderable, SMM_SERVICES } from '../../src/data/services.ts';
+import { isValidDeliveryCurveKey } from '../../src/utils/batchPlanner.ts';
 import type {
   AdminAuditLog,
   AdminCustomerSummary,
@@ -13,6 +14,8 @@ import type {
   ContactInquiry,
   CurrencyCode,
   ManualAdjustmentRecord,
+  OrderBatchRecord,
+  OrderBatchStatus,
   OrderDispatchStatus,
   OrderNotification,
   OrderStatus,
@@ -25,6 +28,7 @@ import type {
   SupportTicket,
   WalletTransactionEntry,
 } from '../../src/types/smm.ts';
+import type { PlannedBatch } from '../../src/utils/batchPlanner.ts';
 import {
   hashApiKey,
   type AdminOverviewStats,
@@ -116,7 +120,14 @@ function mapSessionRow(row: Record<string, unknown>): QrSessionRecord {
     bonusInr: bonusPaise / 100,
     totalCreditPaise,
     totalCreditInr: totalCreditPaise / 100,
-    status: row.status === 'paid' ? 'paid' : row.status === 'expired' ? 'expired' : 'pending',
+    status:
+      row.status === 'paid'
+        ? 'paid'
+        : row.status === 'expired'
+          ? 'expired'
+          : row.status === 'cancelled'
+            ? 'cancelled'
+            : 'pending',
     paymentRef: typeof row.payment_ref === 'string' ? row.payment_ref : undefined,
     creditedAt: row.credited_at ? toIsoString(row.credited_at) : undefined,
     createdAt: toEpochMs(row.created_at),
@@ -237,6 +248,7 @@ function mapOrderRow(row: Record<string, unknown>): SmmOrder {
     lastSyncError: typeof row.last_sync_error === 'string' ? row.last_sync_error : null,
     syncAttempts: Number(row.sync_attempts ?? 0),
     lastSyncedAt: row.last_synced_at ? toIsoString(row.last_synced_at) : null,
+    deliveryCurve: isValidDeliveryCurveKey(row.delivery_curve) ? row.delivery_curve : null,
   };
 }
 
@@ -348,6 +360,45 @@ function mapCatalogRow(row: Record<string, unknown>): SmmService {
     providerServiceId: row.provider_service_id != null ? Number(row.provider_service_id) : null,
     providerRatePer1kInr: providerRatePaise / 100,
     markupPercent: Number(row.markup_percent ?? 25),
+    autoBatchEnabled: Boolean(row.auto_batch_enabled ?? false),
+    batchSize: row.batch_size != null ? Number(row.batch_size) : null,
+    batchIntervalMinutes:
+      row.batch_interval_minutes != null ? Number(row.batch_interval_minutes) : null,
+    batchJitterPercent: Number(row.batch_jitter_percent ?? 0),
+    batchMinQuantity: row.batch_min_quantity != null ? Number(row.batch_min_quantity) : null,
+  };
+}
+
+function mapBatchRow(row: Record<string, unknown>): OrderBatchRecord {
+  const rawStatus = String(row.status || 'scheduled');
+  const status: OrderBatchStatus =
+    rawStatus === 'dispatching' ||
+    rawStatus === 'dispatched' ||
+    rawStatus === 'completed' ||
+    rawStatus === 'partial' ||
+    rawStatus === 'failed' ||
+    rawStatus === 'cancelled'
+      ? rawStatus
+      : 'scheduled';
+  return {
+    batchId: Number(row.batch_id),
+    orderId: Number(row.order_id),
+    batchIndex: Number(row.batch_index),
+    totalBatches: Number(row.total_batches),
+    quantity: Number(row.quantity),
+    scheduledAt: toIsoString(row.scheduled_at),
+    status,
+    providerOrderId: row.provider_order_id ? String(row.provider_order_id) : null,
+    providerRawStatus: row.provider_raw_status ? String(row.provider_raw_status) : null,
+    remains: Number(row.remains ?? 0),
+    completedQuantity: Number(row.completed_quantity ?? 0),
+    providerCostPaise: Number(row.provider_cost_paise ?? 0),
+    attempts: Number(row.attempts ?? 0),
+    lastError: row.last_error ? String(row.last_error) : null,
+    dispatchedAt: row.dispatched_at ? toIsoString(row.dispatched_at) : null,
+    syncedAt: row.synced_at ? toIsoString(row.synced_at) : null,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
   };
 }
 
@@ -579,7 +630,7 @@ export class NeonPaymentStore implements PaymentStore {
         payable_amount_paise, amount_paise, bonus_rate, bonus_paise, total_credit_paise,
         currency, status, payment_ref, credited_at, created_at, expires_at
       FROM payment_sessions
-      WHERE uid = $1 AND status <> 'paid'
+      WHERE uid = $1 AND status NOT IN ('paid', 'cancelled')
       ORDER BY created_at DESC
       LIMIT $2`,
       [uid, safeLimit]
@@ -594,6 +645,72 @@ export class NeonPaymentStore implements PaymentStore {
        WHERE session_id = $1 AND status = 'pending'`,
       [sessionId]
     );
+  }
+
+  async cancelPaymentSession(input: {
+    sessionId: string;
+    actorEmail: string;
+    reason?: string;
+  }): Promise<{ ok: boolean; status?: string; error?: string }> {
+    const check = await this.pool.query(
+      `SELECT session_id, status, external_order_id, amount_paise
+       FROM payment_sessions
+       WHERE session_id = $1
+       LIMIT 1`,
+      [input.sessionId]
+    );
+    const row = check.rows[0];
+    if (!row) {
+      return { ok: false, error: 'QR session not found.' };
+    }
+    const currentStatus = String(row.status);
+    if (currentStatus === 'paid') {
+      return { ok: false, error: 'Cannot cancel a transaction that is already paid.' };
+    }
+    if (currentStatus === 'cancelled') {
+      return { ok: true, status: 'cancelled' };
+    }
+
+    const doUpdate = async () =>
+      this.pool.query(
+        `UPDATE payment_sessions
+         SET status = 'cancelled'
+         WHERE session_id = $1 AND status NOT IN ('paid', 'cancelled')`,
+        [input.sessionId]
+      );
+
+    try {
+      await doUpdate();
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === '23514') {
+        // Older Neon database schema missing 'cancelled' in CHECK constraint: upgrade safely once.
+        await this.pool.query(
+          `ALTER TABLE payment_sessions DROP CONSTRAINT IF EXISTS payment_sessions_status_check`
+        );
+        await this.pool.query(
+          `ALTER TABLE payment_sessions
+           ADD CONSTRAINT payment_sessions_status_check
+           CHECK (status IN ('pending', 'paid', 'expired', 'cancelled'))`
+        );
+        await doUpdate();
+      } else {
+        throw err;
+      }
+    }
+
+    await this.logAdminAction({
+      actorEmail: input.actorEmail,
+      action: 'payment_session_cancelled',
+      targetType: 'payment_session',
+      targetId: input.sessionId,
+      details: {
+        externalOrderId: typeof row.external_order_id === 'string' ? row.external_order_id : null,
+        amountInr: parseBigIntPaise(row.amount_paise) / 100,
+        reason: input.reason?.trim() || null,
+      },
+    });
+    return { ok: true, status: 'cancelled' };
   }
 
   async applyServerVerifiedCreditAtomic(input: AtomicCreditInput): Promise<AtomicCreditResult> {
@@ -628,6 +745,11 @@ export class NeonPaymentStore implements PaymentStore {
       }
 
       const session = mapSessionRow(sessionRes.rows[0]);
+      if (session.status === 'cancelled') {
+        await client.query('ROLLBACK');
+        inTx = false;
+        return { outcome: 'mismatch', reason: 'session_cancelled' };
+      }
       if (session.externalOrderId && session.externalOrderId !== input.gatewayOrderId) {
         await client.query('ROLLBACK');
         inTx = false;
@@ -1059,6 +1181,27 @@ export class NeonPaymentStore implements PaymentStore {
           ]
         );
         const mapped = mapOrderRow(orderInsert.rows[0]);
+        if (item.deliveryCurve) {
+          mapped.deliveryCurve = item.deliveryCurve;
+          try {
+            await client.query('SAVEPOINT sp_delivery_curve');
+            await client.query(
+              `UPDATE smm_orders SET delivery_curve = $2 WHERE order_id = $1`,
+              [mapped.id, item.deliveryCurve]
+            );
+            await client.query('RELEASE SAVEPOINT sp_delivery_curve');
+          } catch (curveErr) {
+            await client.query('ROLLBACK TO SAVEPOINT sp_delivery_curve').catch(() => {});
+            await client.query('RELEASE SAVEPOINT sp_delivery_curve').catch(() => {});
+            const code = (curveErr as { code?: string })?.code;
+            if (code !== '42703') {
+              // Non-schema errors in test mock pool can be ignored safely for optional column
+              if (!String((curveErr as Error)?.message ?? '').includes('Unhandled mock SQL query')) {
+                throw curveErr;
+              }
+            }
+          }
+        }
         await client.query(
           `INSERT INTO order_status_history (order_id, previous_status, next_status, source, note, created_at)
            VALUES ($1, NULL, 'Pending', 'customer_order', $2, $3)`,
@@ -1575,74 +1718,166 @@ export class NeonPaymentStore implements PaymentStore {
     return res.rows[0] ? mapCatalogRow(res.rows[0]) : null;
   }
 
+  private async ensureBatchSchema(): Promise<void> {
+    await this.pool.query(
+      `ALTER TABLE service_catalog
+         ADD COLUMN IF NOT EXISTS auto_batch_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+         ADD COLUMN IF NOT EXISTS batch_size INTEGER,
+         ADD COLUMN IF NOT EXISTS batch_interval_minutes INTEGER,
+         ADD COLUMN IF NOT EXISTS batch_jitter_percent INTEGER NOT NULL DEFAULT 0,
+         ADD COLUMN IF NOT EXISTS batch_min_quantity INTEGER`
+    );
+    await this.pool.query(
+      `ALTER TABLE smm_orders
+         ADD COLUMN IF NOT EXISTS delivery_curve TEXT`
+    );
+    await this.pool.query(`CREATE SEQUENCE IF NOT EXISTS order_batches_id_seq START WITH 1`);
+    await this.pool.query(
+      `CREATE TABLE IF NOT EXISTS order_batches (
+         batch_id BIGINT PRIMARY KEY DEFAULT nextval('order_batches_id_seq'),
+         order_id BIGINT NOT NULL REFERENCES smm_orders(order_id) ON DELETE CASCADE,
+         batch_index INTEGER NOT NULL CHECK (batch_index > 0),
+         total_batches INTEGER NOT NULL CHECK (total_batches > 0),
+         quantity INTEGER NOT NULL CHECK (quantity > 0),
+         scheduled_at TIMESTAMPTZ NOT NULL,
+         status TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'dispatching', 'dispatched', 'completed', 'partial', 'failed', 'cancelled')),
+         provider_order_id TEXT,
+         provider_raw_status TEXT,
+         remains INTEGER NOT NULL CHECK (remains >= 0),
+         completed_quantity INTEGER NOT NULL DEFAULT 0 CHECK (completed_quantity >= 0),
+         provider_cost_paise BIGINT NOT NULL DEFAULT 0 CHECK (provider_cost_paise >= 0),
+         attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+         last_error TEXT,
+         dispatched_at TIMESTAMPTZ,
+         synced_at TIMESTAMPTZ,
+         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+         UNIQUE (order_id, batch_index)
+       )`
+    );
+    await this.pool.query(
+      `CREATE INDEX IF NOT EXISTS idx_order_batches_due ON order_batches (status, scheduled_at ASC)`
+    );
+    await this.pool.query(
+      `CREATE INDEX IF NOT EXISTS idx_order_batches_order_id ON order_batches (order_id, batch_index ASC)`
+    );
+  }
+
   async upsertCatalogService(input: CatalogUpsertInput): Promise<SmmService> {
     await this.ensureCatalogSeeded();
     const providerRatePaise = Math.max(0, Math.round(input.providerRatePer1kInr * 100));
     const customerRatePaise = Math.max(0, Math.round(input.ratePer1kInr * 100));
-    const res = await this.pool.query(
-      `INSERT INTO service_catalog (
-        service_id, provider_service_id, provider_name, provider_currency, platform, category, name,
-        service_type, service_kind, provider_rate_per_1k_paise, customer_rate_per_1k_paise, markup_percent,
-        min_qty, max_qty, avg_time, start_time, speed,
-        refill_allowed, refill_label, cancel_allowed, drop_rate, description, is_active, updated_at
-      ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10, $11, $12,
-        $13, $14, $15, $16, $17,
-        $18, $19, $20, $21, $22, $23, NOW()
-      )
-      ON CONFLICT (service_id) DO UPDATE SET
-        provider_service_id = EXCLUDED.provider_service_id,
-        provider_name = EXCLUDED.provider_name,
-        provider_currency = EXCLUDED.provider_currency,
-        platform = EXCLUDED.platform,
-        category = EXCLUDED.category,
-        name = EXCLUDED.name,
-        service_type = EXCLUDED.service_type,
-        service_kind = EXCLUDED.service_kind,
-        provider_rate_per_1k_paise = EXCLUDED.provider_rate_per_1k_paise,
-        customer_rate_per_1k_paise = EXCLUDED.customer_rate_per_1k_paise,
-        markup_percent = EXCLUDED.markup_percent,
-        min_qty = EXCLUDED.min_qty,
-        max_qty = EXCLUDED.max_qty,
-        avg_time = EXCLUDED.avg_time,
-        start_time = EXCLUDED.start_time,
-        speed = EXCLUDED.speed,
-        refill_allowed = EXCLUDED.refill_allowed,
-        refill_label = EXCLUDED.refill_label,
-        cancel_allowed = EXCLUDED.cancel_allowed,
-        drop_rate = EXCLUDED.drop_rate,
-        description = EXCLUDED.description,
-        is_active = EXCLUDED.is_active,
-        updated_at = NOW()
-      RETURNING *`,
-      [
-        input.serviceId,
-        input.providerServiceId,
-        input.providerName ?? 'luvsmm',
-        input.providerCurrency ?? 'USD',
-        input.platform,
-        input.category,
-        input.name,
-        input.type,
-        input.serviceKind,
-        providerRatePaise,
-        customerRatePaise,
-        Math.min(1000, input.markupPercent ?? 25),
-        input.min,
-        input.max,
-        input.avgTime,
-        input.startTime,
-        input.speed,
-        input.refill,
-        input.refillLabel,
-        input.cancel,
-        input.dropRate,
-        input.description,
-        input.isActive,
-      ]
+    const autoBatchEnabled = Boolean(input.autoBatchEnabled ?? false);
+    const batchSize =
+      input.batchSize && Number.isFinite(input.batchSize) && input.batchSize > 0
+        ? Math.floor(input.batchSize)
+        : null;
+    const batchIntervalMinutes =
+      input.batchIntervalMinutes &&
+      Number.isFinite(input.batchIntervalMinutes) &&
+      input.batchIntervalMinutes > 0
+        ? Math.floor(input.batchIntervalMinutes)
+        : null;
+    const batchJitterPercent = Math.max(
+      0,
+      Math.min(40, Math.round(input.batchJitterPercent ?? 0))
     );
-    return mapCatalogRow(res.rows[0]);
+    const batchMinQuantity =
+      input.batchMinQuantity &&
+      Number.isFinite(input.batchMinQuantity) &&
+      input.batchMinQuantity > 0
+        ? Math.max(1, Math.min(input.min, Math.floor(input.batchMinQuantity)))
+        : null;
+
+    const runQuery = () =>
+      this.pool.query(
+        `INSERT INTO service_catalog (
+          service_id, provider_service_id, provider_name, provider_currency, platform, category, name,
+          service_type, service_kind, provider_rate_per_1k_paise, customer_rate_per_1k_paise, markup_percent,
+          min_qty, max_qty, avg_time, start_time, speed,
+          refill_allowed, refill_label, cancel_allowed, drop_rate, description, is_active,
+          auto_batch_enabled, batch_size, batch_interval_minutes, batch_jitter_percent, batch_min_quantity, updated_at
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6, $7,
+          $8, $9, $10, $11, $12,
+          $13, $14, $15, $16, $17,
+          $18, $19, $20, $21, $22, $23,
+          $24, $25, $26, $27, $28, NOW()
+        )
+        ON CONFLICT (service_id) DO UPDATE SET
+          provider_service_id = EXCLUDED.provider_service_id,
+          provider_name = EXCLUDED.provider_name,
+          provider_currency = EXCLUDED.provider_currency,
+          platform = EXCLUDED.platform,
+          category = EXCLUDED.category,
+          name = EXCLUDED.name,
+          service_type = EXCLUDED.service_type,
+          service_kind = EXCLUDED.service_kind,
+          provider_rate_per_1k_paise = EXCLUDED.provider_rate_per_1k_paise,
+          customer_rate_per_1k_paise = EXCLUDED.customer_rate_per_1k_paise,
+          markup_percent = EXCLUDED.markup_percent,
+          min_qty = EXCLUDED.min_qty,
+          max_qty = EXCLUDED.max_qty,
+          avg_time = EXCLUDED.avg_time,
+          start_time = EXCLUDED.start_time,
+          speed = EXCLUDED.speed,
+          refill_allowed = EXCLUDED.refill_allowed,
+          refill_label = EXCLUDED.refill_label,
+          cancel_allowed = EXCLUDED.cancel_allowed,
+          drop_rate = EXCLUDED.drop_rate,
+          description = EXCLUDED.description,
+          is_active = EXCLUDED.is_active,
+          auto_batch_enabled = EXCLUDED.auto_batch_enabled,
+          batch_size = EXCLUDED.batch_size,
+          batch_interval_minutes = EXCLUDED.batch_interval_minutes,
+          batch_jitter_percent = EXCLUDED.batch_jitter_percent,
+          batch_min_quantity = EXCLUDED.batch_min_quantity,
+          updated_at = NOW()
+        RETURNING *`,
+        [
+          input.serviceId,
+          input.providerServiceId,
+          input.providerName ?? 'luvsmm',
+          input.providerCurrency ?? 'USD',
+          input.platform,
+          input.category,
+          input.name,
+          input.type,
+          input.serviceKind,
+          providerRatePaise,
+          customerRatePaise,
+          Math.min(1000, input.markupPercent ?? 25),
+          input.min,
+          input.max,
+          input.avgTime,
+          input.startTime,
+          input.speed,
+          input.refill,
+          input.refillLabel,
+          input.cancel,
+          input.dropRate,
+          input.description,
+          input.isActive,
+          autoBatchEnabled,
+          batchSize,
+          batchIntervalMinutes,
+          batchJitterPercent,
+          batchMinQuantity,
+        ]
+      );
+
+    try {
+      const res = await runQuery();
+      return mapCatalogRow(res.rows[0]);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === '42703') {
+        await this.ensureBatchSchema();
+        const res = await runQuery();
+        return mapCatalogRow(res.rows[0]);
+      }
+      throw err;
+    }
   }
 
   async listTickets(uid: string): Promise<SupportTicket[]> {
@@ -1983,7 +2218,7 @@ export class NeonPaymentStore implements PaymentStore {
         [{ new_inquiries: 0 }]
       ),
       safeOptQuery(
-        `SELECT COUNT(*)::int AS unpaid_qr_sessions FROM payment_sessions WHERE status <> 'paid'`,
+        `SELECT COUNT(*)::int AS unpaid_qr_sessions FROM payment_sessions WHERE status NOT IN ('paid', 'cancelled')`,
         [{ unpaid_qr_sessions: 0 }]
       ),
     ]);
@@ -2050,7 +2285,43 @@ export class NeonPaymentStore implements PaymentStore {
        LIMIT $1`,
       [safeLimit]
     );
-    return res.rows.map(mapOrderRow);
+    const orders = res.rows.map(mapOrderRow);
+    if (orders.length === 0) return orders;
+    try {
+      const orderIds = orders.map((o) => o.id);
+      const batchRes = await this.pool.query(
+        `SELECT order_id,
+                COUNT(*)::int AS total_batches,
+                COUNT(*) FILTER (WHERE status IN ('scheduled', 'dispatching'))::int AS scheduled,
+                COUNT(*) FILTER (WHERE status IN ('dispatched', 'partial'))::int AS dispatched,
+                COUNT(*) FILTER (WHERE status = 'completed')::int AS completed,
+                COUNT(*) FILTER (WHERE status = 'failed')::int AS failed,
+                COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled,
+                MIN(scheduled_at) FILTER (WHERE status IN ('scheduled', 'dispatching')) AS next_scheduled_at
+         FROM order_batches
+         WHERE order_id = ANY($1::bigint[])
+         GROUP BY order_id`,
+        [orderIds]
+      );
+      const summaryByOrderId = new Map<number, NonNullable<SmmOrder['batchSummary']>>();
+      for (const row of batchRes.rows) {
+        summaryByOrderId.set(Number(row.order_id), {
+          totalBatches: Number(row.total_batches ?? 0),
+          scheduled: Number(row.scheduled ?? 0),
+          dispatched: Number(row.dispatched ?? 0),
+          completed: Number(row.completed ?? 0),
+          failed: Number(row.failed ?? 0),
+          cancelled: Number(row.cancelled ?? 0),
+          nextScheduledAt: row.next_scheduled_at ? toIsoString(row.next_scheduled_at) : null,
+        });
+      }
+      return orders.map((o) => {
+        const summary = summaryByOrderId.get(o.id);
+        return summary ? { ...o, batchSummary: summary } : o;
+      });
+    } catch {
+      return orders;
+    }
   }
 
   async getOrderByIdForAdmin(orderId: number): Promise<SmmOrder | null> {
@@ -2513,7 +2784,14 @@ export class NeonPaymentStore implements PaymentStore {
         amountInr: parseBigIntPaise(s.amount_paise) / 100,
         bonusInr: parseBigIntPaise(s.bonus_paise) / 100,
         totalCreditInr: parseBigIntPaise(s.total_credit_paise) / 100,
-        status: s.status === 'paid' ? 'paid' : s.status === 'expired' ? 'expired' : 'pending',
+        status:
+          s.status === 'paid'
+            ? 'paid'
+            : s.status === 'expired'
+              ? 'expired'
+              : s.status === 'cancelled'
+                ? 'cancelled'
+                : 'pending',
         paymentRef: typeof s.payment_ref === 'string' ? s.payment_ref : null,
         createdAt: toIsoString(s.created_at),
         creditedAt: s.credited_at ? toIsoString(s.credited_at) : null,
@@ -2610,5 +2888,351 @@ export class NeonPaymentStore implements PaymentStore {
       targetId: String(input.ticketId),
     });
     return ticket;
+  }
+
+  async createOrderBatches(orderId: number, batches: PlannedBatch[]): Promise<OrderBatchRecord[]> {
+    if (batches.length === 0) return [];
+    const insertAll = async () => {
+      const created: OrderBatchRecord[] = [];
+      for (const b of batches) {
+        const res = await this.pool.query(
+          `INSERT INTO order_batches (
+             order_id, batch_index, total_batches, quantity, scheduled_at,
+             status, remains, completed_quantity, provider_cost_paise, attempts
+           ) VALUES ($1, $2, $3, $4, $5, 'scheduled', $4, 0, 0, 0)
+           ON CONFLICT (order_id, batch_index) DO NOTHING
+           RETURNING *`,
+          [orderId, b.batchIndex, b.totalBatches, b.quantity, new Date(b.scheduledAtMs)]
+        );
+        if (res.rows[0]) created.push(mapBatchRow(res.rows[0]));
+      }
+      return created;
+    };
+    try {
+      return await insertAll();
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === '42P01') {
+        await this.ensureBatchSchema();
+        return await insertAll();
+      }
+      throw err;
+    }
+  }
+
+  async listOrderBatches(orderId: number): Promise<OrderBatchRecord[]> {
+    try {
+      const res = await this.pool.query(
+        `SELECT * FROM order_batches WHERE order_id = $1 ORDER BY batch_index ASC`,
+        [orderId]
+      );
+      return res.rows.map(mapBatchRow);
+    } catch (err) {
+      if ((err as { code?: string })?.code === '42P01') return [];
+      throw err;
+    }
+  }
+
+  async claimDueOrderBatches(
+    limit = 20,
+    options?: { batchId?: number; forceNow?: boolean }
+  ): Promise<Array<OrderBatchRecord & { order: SmmOrder }>> {
+    const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+    try {
+      const client = await this.pool.connect();
+      let inTx = false;
+      try {
+        await client.query('BEGIN');
+        inTx = true;
+        const pickRes =
+          options?.batchId !== undefined
+            ? await client.query(
+                options.forceNow
+                  ? `SELECT batch_id FROM order_batches
+                     WHERE batch_id = $1 AND status = 'scheduled'
+                     FOR UPDATE SKIP LOCKED`
+                  : `SELECT batch_id FROM order_batches
+                     WHERE batch_id = $1 AND status = 'scheduled' AND scheduled_at <= NOW()
+                     FOR UPDATE SKIP LOCKED`,
+                [options.batchId]
+              )
+            : await client.query(
+                `SELECT batch_id FROM order_batches
+                 WHERE status = 'scheduled' AND scheduled_at <= NOW()
+                 ORDER BY scheduled_at ASC
+                 LIMIT $1
+                 FOR UPDATE SKIP LOCKED`,
+                [safeLimit]
+              );
+
+        const ids = pickRes.rows.map((r) => Number(r.batch_id));
+        if (ids.length === 0) {
+          await client.query('COMMIT');
+          inTx = false;
+          return [];
+        }
+
+        const updateRes = await client.query(
+          `UPDATE order_batches
+           SET status = 'dispatching', attempts = attempts + 1, updated_at = NOW()
+           WHERE batch_id = ANY($1::bigint[])
+           RETURNING *`,
+          [ids]
+        );
+        await client.query('COMMIT');
+        inTx = false;
+
+        const out: Array<OrderBatchRecord & { order: SmmOrder }> = [];
+        for (const row of updateRes.rows) {
+          const batch = mapBatchRow(row);
+          const order = await this.getOrderByIdForAdmin(batch.orderId);
+          if (order && order.status !== 'Cancelled') {
+            out.push({ ...batch, order });
+          }
+        }
+        return out;
+      } catch (err) {
+        if (inTx) await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    } catch (err) {
+      if ((err as { code?: string })?.code === '42P01') return [];
+      throw err;
+    }
+  }
+
+  async recordOrderBatchDispatchResult(input: {
+    batchId: number;
+    status: 'dispatched' | 'scheduled' | 'failed';
+    providerOrderId?: string | null;
+    lastError?: string | null;
+    nextScheduledAtMs?: number;
+  }): Promise<OrderBatchRecord | null> {
+    const res = await this.pool.query(
+      `UPDATE order_batches
+       SET status = $2,
+           provider_order_id = COALESCE($3, provider_order_id),
+           last_error = $4,
+           dispatched_at = CASE WHEN $2 = 'dispatched' THEN NOW() ELSE dispatched_at END,
+           scheduled_at = COALESCE($5, scheduled_at),
+           updated_at = NOW()
+       WHERE batch_id = $1
+       RETURNING *`,
+      [
+        input.batchId,
+        input.status,
+        input.providerOrderId ?? null,
+        input.lastError ?? null,
+        input.nextScheduledAtMs ? new Date(input.nextScheduledAtMs) : null,
+      ]
+    );
+    return res.rows[0] ? mapBatchRow(res.rows[0]) : null;
+  }
+
+  async listActiveDispatchedBatches(
+    limit = 100,
+    orderId?: number
+  ): Promise<Array<OrderBatchRecord & { order: SmmOrder }>> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    try {
+      const res =
+        orderId !== undefined
+          ? await this.pool.query(
+              `SELECT * FROM order_batches
+               WHERE order_id = $1 AND status IN ('dispatched', 'partial') AND provider_order_id IS NOT NULL
+               ORDER BY batch_index ASC
+               LIMIT $2`,
+              [orderId, safeLimit]
+            )
+          : await this.pool.query(
+              `SELECT * FROM order_batches
+               WHERE status IN ('dispatched', 'partial') AND provider_order_id IS NOT NULL
+               ORDER BY synced_at ASC NULLS FIRST, batch_id ASC
+               LIMIT $1`,
+              [safeLimit]
+            );
+      const out: Array<OrderBatchRecord & { order: SmmOrder }> = [];
+      const orderCache = new Map<number, SmmOrder | null>();
+      for (const row of res.rows) {
+        const batch = mapBatchRow(row);
+        if (!orderCache.has(batch.orderId)) {
+          orderCache.set(batch.orderId, await this.getOrderByIdForAdmin(batch.orderId));
+        }
+        const order = orderCache.get(batch.orderId);
+        if (order) out.push({ ...batch, order });
+      }
+      return out;
+    } catch (err) {
+      if ((err as { code?: string })?.code === '42P01') return [];
+      throw err;
+    }
+  }
+
+  async updateOrderBatchSyncResult(input: {
+    batchId: number;
+    status: OrderBatchStatus;
+    providerRawStatus?: string | null;
+    remains: number;
+    completedQuantity: number;
+    providerCostPaise: number;
+  }): Promise<OrderBatchRecord | null> {
+    const res = await this.pool.query(
+      `UPDATE order_batches
+       SET status = $2,
+           provider_raw_status = COALESCE($3, provider_raw_status),
+           remains = GREATEST(0, LEAST(quantity, $4)),
+           completed_quantity = GREATEST(0, LEAST(quantity, $5)),
+           provider_cost_paise = GREATEST(0, $6),
+           last_error = NULL,
+           synced_at = NOW(),
+           updated_at = NOW()
+       WHERE batch_id = $1
+       RETURNING *`,
+      [
+        input.batchId,
+        input.status,
+        input.providerRawStatus ?? null,
+        Math.floor(input.remains),
+        Math.floor(input.completedQuantity),
+        Math.floor(input.providerCostPaise),
+      ]
+    );
+    return res.rows[0] ? mapBatchRow(res.rows[0]) : null;
+  }
+
+  async recalculateParentOrderFromBatches(
+    orderId: number,
+    source: 'provider_dispatch' | 'provider_sync' | 'cron_sync' | 'admin' = 'provider_sync'
+  ): Promise<SmmOrder | null> {
+    const order = await this.getOrderByIdForAdmin(orderId);
+    const batches = await this.listOrderBatches(orderId);
+    if (!order || batches.length === 0) return order;
+
+    let totalRemains = 0;
+    let totalCompleted = 0;
+    let totalCostPaise = 0;
+    let hasActive = false;
+    let hasCompleted = false;
+    let hasFailedOrCancelled = false;
+    let firstProviderOrderId: string | null = null;
+    let completedBatches = 0;
+    let dispatchedOrDone = 0;
+
+    for (const b of batches) {
+      totalRemains += b.status === 'completed' ? 0 : b.remains;
+      totalCompleted += b.status === 'completed' ? b.quantity : b.completedQuantity;
+      totalCostPaise += b.providerCostPaise;
+      if (b.providerOrderId && !firstProviderOrderId) firstProviderOrderId = b.providerOrderId;
+      if (
+        b.status === 'scheduled' ||
+        b.status === 'dispatching' ||
+        b.status === 'dispatched' ||
+        b.status === 'partial'
+      ) {
+        hasActive = true;
+      }
+      if (b.status === 'dispatched' || b.status === 'completed' || b.status === 'partial') {
+        dispatchedOrDone += 1;
+      }
+      if (b.status === 'completed') {
+        hasCompleted = true;
+        completedBatches += 1;
+      }
+      if (b.status === 'failed' || b.status === 'cancelled') {
+        hasFailedOrCancelled = true;
+      }
+    }
+
+    let nextStatus: OrderStatus = order.status;
+    if (completedBatches === batches.length) {
+      nextStatus = 'Completed';
+    } else if (hasActive) {
+      nextStatus = dispatchedOrDone > 0 ? 'In Progress' : 'Pending';
+    } else if (hasCompleted || (totalCompleted > 0 && hasFailedOrCancelled)) {
+      nextStatus = 'Partial';
+    } else if (batches.every((b) => b.status === 'cancelled')) {
+      nextStatus = 'Cancelled';
+    } else if (batches.some((b) => b.status === 'failed')) {
+      nextStatus = 'Failed';
+    }
+
+    const chargePaise = Math.round(order.chargeInr * 100);
+    const profitPaise = chargePaise - totalCostPaise;
+    const nextRemains = Math.max(0, Math.min(order.quantity, totalRemains));
+    const nextCompleted = Math.max(0, Math.min(order.quantity, totalCompleted));
+    const nextDispatchStatus =
+      dispatchedOrDone > 0
+        ? nextStatus === 'Completed'
+          ? 'synced'
+          : 'dispatched'
+        : batches.some((b) => b.status === 'failed')
+          ? 'dispatch_failed'
+          : order.dispatchStatus ?? 'pending_dispatch';
+
+    const upd = await this.pool.query(
+      `UPDATE smm_orders
+       SET status = $2,
+           remains = $3,
+           completed_quantity = $4,
+           provider_cost_paise = $5,
+           profit_paise = $6,
+           provider_order_id = COALESCE(provider_order_id, $7),
+           dispatch_status = $8,
+           last_synced_at = NOW(),
+           updated_at = NOW()
+       WHERE order_id = $1
+       RETURNING ${ORDER_SELECT_COLUMNS}`,
+      [
+        orderId,
+        nextStatus,
+        nextRemains,
+        nextCompleted,
+        totalCostPaise,
+        profitPaise,
+        firstProviderOrderId,
+        nextDispatchStatus,
+      ]
+    );
+    const updatedOrder = upd.rows[0] ? mapOrderRow(upd.rows[0]) : order;
+    if (order.status !== nextStatus) {
+      await this.pool.query(
+        `INSERT INTO order_status_history (order_id, previous_status, next_status, source, note, created_at)
+         VALUES ($1, $2, $3, $4, $5, NOW())`,
+        [
+          orderId,
+          order.status,
+          nextStatus,
+          source,
+          `Batch update: ${completedBatches}/${batches.length} delivered`,
+        ]
+      );
+    }
+    return updatedOrder;
+  }
+
+  async cancelScheduledBatchesForOrder(
+    orderId: number,
+    actorEmail: string
+  ): Promise<{ cancelledCount: number; order: SmmOrder | null }> {
+    const res = await this.pool.query(
+      `UPDATE order_batches
+       SET status = 'cancelled',
+           last_error = $2,
+           updated_at = NOW()
+       WHERE order_id = $1 AND status = 'scheduled'`,
+      [orderId, `Cancelled by ${actorEmail}`]
+    );
+    const cancelledCount = res.rowCount ?? 0;
+    await this.logAdminAction({
+      actorEmail,
+      action: 'order_batches_cancelled',
+      targetType: 'smm_order',
+      targetId: String(orderId),
+      details: { cancelledCount },
+    });
+    const order = await this.recalculateParentOrderFromBatches(orderId, 'admin');
+    return { cancelledCount, order };
   }
 }

@@ -51,6 +51,7 @@ import type {
   ContactInquiry,
   GatewayHealthDiagnostics,
   ManualAdjustmentRecord,
+  OrderBatchRecord,
   OrderDispatchStatus,
   OrderStatus,
   OrderStatusHistoryItem,
@@ -62,6 +63,7 @@ import type {
   SmmService,
   SupportTicket,
 } from '../types/smm';
+import { createSeededRng, planOrderBatches } from '../utils/batchPlanner';
 
 type AdminTab =
   | 'overview'
@@ -97,9 +99,9 @@ interface AdminOverviewData {
     unpaidQrSessions?: number;
     schemaWarning?: string;
   };
-  luvsmmConfigured: boolean;
-  luvsmmBalance: { balance: number; currency: string } | null;
-  luvsmmError: string | null;
+  providerConfigured: boolean;
+  providerBalance: { balance: number; currency: string } | null;
+  providerError: string | null;
   famgatewayConfigured: boolean;
   databaseConfigured: boolean;
   cronConfigured?: boolean;
@@ -113,7 +115,7 @@ function generateIdempotencyKey(prefix = 'adj'): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-interface LuvSmmUpstreamService {
+interface UpstreamProviderService {
   service: number;
   name: string;
   type: string;
@@ -147,7 +149,7 @@ const ADMIN_TAB_GROUPS: { key: AdminTabGroup; title: string }[] = [
 const ADMIN_TABS: AdminTabItem[] = [
   { id: 'overview', label: 'Overview & KPIs', shortLabel: 'Overview', icon: BarChart3, group: 'analytics', description: 'Real-time profit metrics, deposits, and system health' },
   { id: 'orders', label: 'Orders & Sync', shortLabel: 'Orders', icon: ListOrdered, group: 'operations', description: 'Provider order routing, status sync, and retries' },
-  { id: 'catalog', label: 'Catalog & LuvSMM', shortLabel: 'Catalog', icon: Layers, group: 'operations', description: 'Service rates, markups, and batch test suite' },
+  { id: 'catalog', label: 'Catalog & Provider', shortLabel: 'Catalog', icon: Layers, group: 'operations', description: 'Service rates, markups, and batch test suite' },
   { id: 'payments', label: 'Payments & Ledger', shortLabel: 'Payments', icon: Wallet, group: 'finance', description: 'UPI QR sessions, reconciliation, and audit ledger' },
   { id: 'tickets', label: 'Tickets & Inquiries', shortLabel: 'Support', icon: MessageSquare, group: 'support', description: 'Customer tickets, inquiries, and staff resolution' },
   { id: 'customers', label: 'Customers & Wallets', shortLabel: 'Customers', icon: Users, group: 'admin', description: 'User accounts, balances, and manual adjustments' },
@@ -217,7 +219,7 @@ export const AdminDashboardPage: React.FC = () => {
   // Data states
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
   const [orders, setOrders] = useState<SmmOrder[]>([]);
-  const [luvsmmConfigured, setLuvsmmConfigured] = useState(false);
+  const [providerConfigured, setProviderConfigured] = useState(false);
   const [customers, setCustomers] = useState<AdminCustomerSummary[]>([]);
   const [sessions, setSessions] = useState<AdminPaymentSessionRow[]>([]);
   const [ledger, setLedger] = useState<AdminPaymentLedgerRow[]>([]);
@@ -298,6 +300,11 @@ export const AdminDashboardPage: React.FC = () => {
   const [historyOrder, setHistoryOrder] = useState<SmmOrder | null>(null);
   const [historyItems, setHistoryItems] = useState<OrderStatusHistoryItem[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [processingBatches, setProcessingBatches] = useState(false);
+  const [batchModalOrder, setBatchModalOrder] = useState<SmmOrder | null>(null);
+  const [orderBatches, setOrderBatches] = useState<OrderBatchRecord[]>([]);
+  const [loadingBatches, setLoadingBatches] = useState(false);
+  const [batchActionId, setBatchActionId] = useState<number | 'cancel_all' | null>(null);
 
   // Customers adjustment
   const [customerQuery, setCustomerQuery] = useState('');
@@ -329,6 +336,8 @@ export const AdminDashboardPage: React.FC = () => {
   const [paymentQuery, setPaymentQuery] = useState('');
   const [recheckingSessionId, setRecheckingSessionId] = useState<string | null>(null);
   const [recheckingAllPayments, setRecheckingAllPayments] = useState(false);
+  const [cancellingSessionId, setCancellingSessionId] = useState<string | null>(null);
+  const [cancelModalSession, setCancelModalSession] = useState<AdminPaymentSessionRow | null>(null);
   const [lastPaymentDiag, setLastPaymentDiag] = useState<{
     sessionId: string;
     outcome: string;
@@ -364,7 +373,7 @@ export const AdminDashboardPage: React.FC = () => {
   const [inquiryStatuses, setInquiryStatuses] = useState<Record<number, ContactInquiry['status']>>({});
   const [savingInquiryId, setSavingInquiryId] = useState<number | null>(null);
 
-  // Catalog & LuvSMM
+  // Catalog & Provider
   const [catalogFilter, setCatalogFilter] = useState<'all' | 'active' | 'legacy'>('all');
   const [catalogSearch, setCatalogSearch] = useState('');
   const [catalogFormOpen, setCatalogFormOpen] = useState(false);
@@ -372,7 +381,7 @@ export const AdminDashboardPage: React.FC = () => {
   const [matchPlanIdToProvider, setMatchPlanIdToProvider] = useState(true);
   const [catServiceId, setCatServiceId] = useState('9002');
   const [catProviderId, setCatProviderId] = useState('');
-  const [catProviderName, setCatProviderName] = useState('luvsmm');
+  const [catProviderName, setCatProviderName] = useState('upstream');
   const [catProviderCurrency, setCatProviderCurrency] = useState<ProviderCurrency>('USD');
   const [catPlatform, setCatPlatform] = useState<Exclude<PlatformKey, 'All'>>('Instagram');
   const [catCategory, setCatCategory] = useState('Instagram Comments & Engagement');
@@ -392,6 +401,11 @@ export const AdminDashboardPage: React.FC = () => {
   const [catCancel, setCatCancel] = useState(false);
   const [catDescription, setCatDescription] = useState('');
   const [catActive, setCatActive] = useState(true);
+  const [catAutoBatchEnabled, setCatAutoBatchEnabled] = useState(false);
+  const [catBatchSize, setCatBatchSize] = useState('200');
+  const [catBatchInterval, setCatBatchInterval] = useState('15');
+  const [catBatchJitter, setCatBatchJitter] = useState('15');
+  const [catBatchMinQuantity, setCatBatchMinQuantity] = useState('');
   const [savingService, setSavingService] = useState(false);
   const [togglingServiceId, setTogglingServiceId] = useState<number | null>(null);
   const [inlineEditId, setInlineEditId] = useState<number | null>(null);
@@ -401,7 +415,7 @@ export const AdminDashboardPage: React.FC = () => {
   const [inlineMarkup, setInlineMarkup] = useState('');
   const [savingInlineId, setSavingInlineId] = useState<number | null>(null);
 
-  const [upstreamServices, setUpstreamServices] = useState<LuvSmmUpstreamService[]>([]);
+  const [upstreamServices, setUpstreamServices] = useState<UpstreamProviderService[]>([]);
   const [loadingUpstream, setLoadingUpstream] = useState(false);
   const [upstreamQuery, setUpstreamQuery] = useState('');
   const [upstreamError, setUpstreamError] = useState('');
@@ -473,13 +487,13 @@ export const AdminDashboardPage: React.FC = () => {
             adminFetch<{ expenses: BusinessExpenseRecord[] }>('expenses'),
           ]);
           setOverview(data);
-          setLuvsmmConfigured(data.luvsmmConfigured);
+          setProviderConfigured(data.providerConfigured);
           if (data.fxRates) setFxRates(data.fxRates);
           setExpenses(expData.expenses ?? []);
         } else if (targetTab === 'orders') {
-          const data = await adminFetch<{ orders: SmmOrder[]; luvsmmConfigured: boolean }>('orders');
+          const data = await adminFetch<{ orders: SmmOrder[]; providerConfigured: boolean }>('orders');
           setOrders(data.orders);
-          setLuvsmmConfigured(data.luvsmmConfigured);
+          setProviderConfigured(data.providerConfigured);
         } else if (targetTab === 'customers') {
           const [data, adjData] = await Promise.all([
             adminFetch<{ customers: AdminCustomerSummary[] }>('customers'),
@@ -504,7 +518,10 @@ export const AdminDashboardPage: React.FC = () => {
           if (data.canonicalWebhookUrl) {
             setCanonicalWebhookUrl(data.canonicalWebhookUrl);
           }
-          if (data.ledger.length === 0 && data.sessions.some((s) => s.status !== 'paid')) {
+          if (
+            data.ledger.length === 0 &&
+            data.sessions.some((s) => s.status !== 'paid' && s.status !== 'cancelled')
+          ) {
             setPaymentSubTab('sessions');
           }
         } else if (targetTab === 'tickets') {
@@ -583,7 +600,7 @@ export const AdminDashboardPage: React.FC = () => {
 
   // Filtered Payments & Sessions
   const unpaidSessionsCount = useMemo(
-    () => sessions.filter((s) => s.status !== 'paid').length,
+    () => sessions.filter((s) => s.status !== 'paid' && s.status !== 'cancelled').length,
     [sessions]
   );
 
@@ -624,7 +641,7 @@ export const AdminDashboardPage: React.FC = () => {
     });
   }, [catalog, catalogFilter, catalogSearch]);
 
-  // Filtered Upstream LuvSMM services
+  // Filtered Upstream provider services
   const filteredUpstream = useMemo(() => {
     const q = upstreamQuery.trim().toLowerCase();
     if (!q) return upstreamServices.slice(0, 60);
@@ -728,11 +745,11 @@ export const AdminDashboardPage: React.FC = () => {
       toast(
         data.syncedCount > 0
           ? `Synced ${data.syncedCount} order(s)${data.statusChangedCount > 0 ? ` (${data.statusChangedCount} status change(s))` : ''}.`
-          : 'No open LuvSMM-linked orders needed updates.',
+          : 'No open provider-linked orders needed updates.',
         'success'
       );
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'LuvSMM sync failed.', 'error');
+      toast(err instanceof Error ? err.message : 'Provider sync failed.', 'error');
     } finally {
       setSyncingBatch(false);
       setActingOrderId(null);
@@ -756,6 +773,119 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
+  const handleProcessDueBatches = async () => {
+    setProcessingBatches(true);
+    try {
+      const data = await adminFetch<{
+        dispatchedCount: number;
+        retriedCount: number;
+        failedCount: number;
+        syncedBatches: number;
+        orders: SmmOrder[];
+      }>('orders', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'process_due_batches' }),
+      });
+      setOrders(data.orders);
+      if (batchModalOrder) {
+        const refreshedOrder = data.orders.find((o) => o.id === batchModalOrder.id);
+        if (refreshedOrder) setBatchModalOrder(refreshedOrder);
+        const listRes = await adminFetch<{ batches: OrderBatchRecord[] }>('orders', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'list_batches', orderId: batchModalOrder.id }),
+        });
+        setOrderBatches(listRes.batches ?? []);
+      }
+      const totalChanges = data.dispatchedCount + data.retriedCount + data.failedCount + data.syncedBatches;
+      toast(
+        totalChanges > 0
+          ? `Batches processed: ${data.dispatchedCount} sent, ${data.retriedCount} retrying, ${data.failedCount} failed, ${data.syncedBatches} synced.`
+          : 'No scheduled batches are due yet.',
+        data.failedCount > 0 ? 'error' : 'success'
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not process due batches.', 'error');
+    } finally {
+      setProcessingBatches(false);
+    }
+  };
+
+  const handleOpenOrderBatches = async (order: SmmOrder) => {
+    setBatchModalOrder(order);
+    setOrderBatches([]);
+    setLoadingBatches(true);
+    try {
+      const res = await adminFetch<{ batches: OrderBatchRecord[] }>('orders', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'list_batches', orderId: order.id }),
+      });
+      setOrderBatches(res.batches ?? []);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not load batch schedule.', 'error');
+    } finally {
+      setLoadingBatches(false);
+    }
+  };
+
+  const handleDispatchBatchNow = async (orderId: number, batchId: number) => {
+    setBatchActionId(batchId);
+    try {
+      const res = await adminFetch<{
+        dispatchedCount: number;
+        retriedCount: number;
+        failedCount: number;
+        batches: OrderBatchRecord[];
+        orders: SmmOrder[];
+      }>('orders', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'dispatch_batch_now', orderId, batchId }),
+      });
+      setOrderBatches(res.batches ?? []);
+      setOrders(res.orders);
+      const updatedOrder = res.orders.find((o) => o.id === orderId);
+      if (updatedOrder) setBatchModalOrder(updatedOrder);
+      if (res.dispatchedCount > 0) {
+        toast('Batch dispatched to upstream provider.', 'success');
+      } else if (res.retriedCount > 0) {
+        toast('Temporary dispatch error — batch scheduled for retry.', 'error');
+      } else {
+        toast('Batch dispatch failed. Check error details.', 'error');
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to dispatch batch.', 'error');
+    } finally {
+      setBatchActionId(null);
+    }
+  };
+
+  const handleCancelScheduledBatches = async (orderId: number) => {
+    setBatchActionId('cancel_all');
+    try {
+      const res = await adminFetch<{
+        cancelledCount: number;
+        batches: OrderBatchRecord[];
+        orders: SmmOrder[];
+      }>('orders', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'cancel_scheduled_batches', orderId }),
+      });
+      setOrderBatches(res.batches ?? []);
+      setOrders(res.orders);
+      const updatedOrder = res.orders.find((o) => o.id === orderId);
+      if (updatedOrder) setBatchModalOrder(updatedOrder);
+      toast(
+        res.cancelledCount > 0
+          ? `Cancelled ${res.cancelledCount} scheduled batch(es).`
+          : 'No scheduled batches remained to cancel.',
+        'success'
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to cancel remaining batches.', 'error');
+    } finally {
+      setBatchActionId(null);
+    }
+  };
+
   const handleRetryDispatch = async (orderId: number) => {
     setActingOrderId(orderId);
     try {
@@ -764,7 +894,7 @@ export const AdminDashboardPage: React.FC = () => {
         body: JSON.stringify({ action: 'retry_dispatch', orderId }),
       });
       setOrders((prev) => prev.map((o) => (o.id === orderId ? data.order : o)));
-      toast(`Order #${orderId} dispatched to LuvSMM (#${data.order.providerOrderId}).`, 'success');
+      toast(`Order #${orderId} dispatched to provider (#${data.order.providerOrderId}).`, 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Retry dispatch failed.', 'error');
     } finally {
@@ -1032,6 +1162,37 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
+  const handleCancelPaymentSession = async (sessionId: string) => {
+    setCancellingSessionId(sessionId);
+    try {
+      const res = await adminFetch<{
+        ok: boolean;
+        status: string;
+        sessions: AdminPaymentSessionRow[];
+        ledger: AdminPaymentLedgerRow[];
+        telemetry?: PaymentTelemetrySummary;
+      }>('payments', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'cancel_session', sessionId }),
+      });
+      setSessions(res.sessions);
+      setLedger(res.ledger);
+      if (res.telemetry) setPaymentTelemetry(res.telemetry);
+      const nextUnpaid = res.sessions.filter(
+        (s) => s.status !== 'paid' && s.status !== 'cancelled'
+      ).length;
+      setOverview((prev) =>
+        prev ? { ...prev, stats: { ...prev.stats, unpaidQrSessions: nextUnpaid } } : prev
+      );
+      setCancelModalSession(null);
+      toast(`Transaction ${sessionId} cancelled.`, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Unable to cancel transaction.', 'error');
+    } finally {
+      setCancellingSessionId(null);
+    }
+  };
+
   const handleRunGatewayDiagnostics = async () => {
     setRunningHealthTest(true);
     setDiagnosticsError('');
@@ -1181,7 +1342,7 @@ export const AdminDashboardPage: React.FC = () => {
     setMatchPlanIdToProvider(true);
     setCatServiceId(String(nextId));
     setCatProviderId('');
-    setCatProviderName('luvsmm');
+    setCatProviderName('upstream');
     setCatProviderCurrency('INR');
     setCatPlatform('Instagram');
     setCatCategory('Instagram Campaigns | PROVIDER');
@@ -1201,6 +1362,11 @@ export const AdminDashboardPage: React.FC = () => {
     setCatCancel(false);
     setCatDescription('');
     setCatActive(true);
+    setCatAutoBatchEnabled(false);
+    setCatBatchSize('200');
+    setCatBatchInterval('15');
+    setCatBatchJitter('15');
+    setCatBatchMinQuantity('');
     setCatalogFormOpen(true);
   };
 
@@ -1216,7 +1382,7 @@ export const AdminDashboardPage: React.FC = () => {
   const handleSaveInlineEdit = async (svc: SmmService) => {
     const cleanProvId = inlineProviderId.trim();
     if (cleanProvId && (!Number.isSafeInteger(Number(cleanProvId)) || Number(cleanProvId) <= 0)) {
-      toast('LuvSMM service ID must be a positive number.', 'error');
+      toast('provider service ID must be a positive number.', 'error');
       return;
     }
     const provRateNum = Number(inlineProviderRate);
@@ -1241,7 +1407,7 @@ export const AdminDashboardPage: React.FC = () => {
       setCatalog((prev) => prev.map((item) => (item.id === svc.id ? res.service : item)));
       setInlineEditId(null);
       await refreshCatalog();
-      toast(`Updated #${svc.id}: ₹${res.service.ratePer1kInr}/1k${res.service.providerServiceId ? ` · LuvSMM #${res.service.providerServiceId}` : ''}.`, 'success');
+      toast(`Updated #${svc.id}: ₹${res.service.ratePer1kInr}/1k${res.service.providerServiceId ? ` · Provider #${res.service.providerServiceId}` : ''}.`, 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Unable to save plan pricing.', 'error');
     } finally {
@@ -1254,7 +1420,7 @@ export const AdminDashboardPage: React.FC = () => {
     setMatchPlanIdToProvider(false);
     setCatServiceId(String(svc.id));
     setCatProviderId(svc.providerServiceId ? String(svc.providerServiceId) : '');
-    setCatProviderName(svc.providerName ?? 'luvsmm');
+    setCatProviderName(svc.providerName ?? 'upstream');
     setCatProviderCurrency(svc.providerCurrency ?? 'USD');
     setCatPlatform(svc.platform);
     setCatCategory(svc.category);
@@ -1275,6 +1441,11 @@ export const AdminDashboardPage: React.FC = () => {
     setCatCancel(false);
     setCatDescription(svc.description);
     setCatActive(Boolean(svc.isActive));
+    setCatAutoBatchEnabled(Boolean(svc.autoBatchEnabled));
+    setCatBatchSize(svc.batchSize ? String(svc.batchSize) : '200');
+    setCatBatchInterval(svc.batchIntervalMinutes ? String(svc.batchIntervalMinutes) : '15');
+    setCatBatchJitter(String(svc.batchJitterPercent ?? 15));
+    setCatBatchMinQuantity(svc.batchMinQuantity ? String(svc.batchMinQuantity) : '');
     setCatalogFormOpen(true);
   };
 
@@ -1313,7 +1484,7 @@ export const AdminDashboardPage: React.FC = () => {
           action: 'upsert',
           serviceId: Number(catServiceId),
           providerServiceId: catProviderId.trim() ? Number(catProviderId) : null,
-          providerName: catProviderName.trim() || 'luvsmm',
+          providerName: catProviderName.trim() || 'upstream',
           providerCurrency: catProviderCurrency,
           platform: catPlatform,
           category: catCategory,
@@ -1333,6 +1504,11 @@ export const AdminDashboardPage: React.FC = () => {
           cancel: false,
           description: catDescription,
           isActive: catKind === 'legacy_restricted' ? false : catActive,
+          autoBatchEnabled: catAutoBatchEnabled,
+          batchSize: catAutoBatchEnabled ? Number(catBatchSize) || null : null,
+          batchIntervalMinutes: catAutoBatchEnabled ? Number(catBatchInterval) || null : null,
+          batchJitterPercent: catAutoBatchEnabled ? Number(catBatchJitter) || 0 : 0,
+          batchMinQuantity: catBatchMinQuantity.trim() ? Number(catBatchMinQuantity) || null : null,
         }),
       });
       setCatalog((prev) => {
@@ -1351,33 +1527,33 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
-  const handleFetchLuvSmmServices = async () => {
+  const handleFetchUpstreamServices = async () => {
     setLoadingUpstream(true);
     setUpstreamError('');
     try {
-      const res = await adminFetch<{ configured: boolean; services?: LuvSmmUpstreamService[]; error?: string }>(
-        'luvsmm&op=services'
+      const res = await adminFetch<{ configured: boolean; services?: UpstreamProviderService[]; error?: string }>(
+        'provider&op=services'
       );
       if (!res.configured) {
-        setUpstreamError('LUVSMM_API_KEY is not configured on the server yet.');
+        setUpstreamError('Upstream provider API key is not configured on the server yet.');
         setUpstreamServices([]);
       } else {
         setUpstreamServices(res.services ?? []);
-        toast(`Loaded ${res.services?.length ?? 0} services from LuvSMM v2.`, 'success');
+        toast(`Loaded ${res.services?.length ?? 0} services from upstream provider API v2.`, 'success');
       }
     } catch (err) {
-      setUpstreamError(err instanceof Error ? err.message : 'Failed to fetch LuvSMM catalog.');
+      setUpstreamError(err instanceof Error ? err.message : 'Failed to fetch upstream catalog.');
     } finally {
       setLoadingUpstream(false);
     }
   };
 
-  const handleUseUpstreamService = (up: LuvSmmUpstreamService) => {
+  const handleUseUpstreamService = (up: UpstreamProviderService) => {
     setCatalogFormMode('add');
     setMatchPlanIdToProvider(true);
     setCatServiceId(String(up.service));
     setCatProviderId(String(up.service));
-    setCatProviderName('luvsmm');
+    setCatProviderName('upstream');
     setCatProviderCurrency('USD');
     setCatName(up.name);
     setCatCategory(up.category || 'Creator & Advertising Campaigns');
@@ -1391,8 +1567,13 @@ export const AdminDashboardPage: React.FC = () => {
     setCatMax(String(up.max || 100000));
     setCatRefill(Boolean(up.refill));
     setCatCancel(false);
-    setCatDescription(`Upstream LuvSMM #${up.service} (${up.category}). Verify ad/traffic policy compliance before enabling.`);
+    setCatDescription(`Upstream Provider #${up.service} (${up.category}). Verify ad/traffic policy compliance before enabling.`);
     setCatActive(true);
+    setCatAutoBatchEnabled(false);
+    setCatBatchSize('200');
+    setCatBatchInterval('15');
+    setCatBatchJitter('15');
+    setCatBatchMinQuantity('');
     setCatalogFormOpen(true);
   };
 
@@ -1477,7 +1658,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
             <div className="flex items-center gap-2">
               <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-              <span>Automated LuvSMM upstream dispatch & FX rate sync</span>
+              <span>Automated upstream provider dispatch & FX rate sync</span>
             </div>
             <div className="flex items-center gap-2">
               <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
@@ -1569,7 +1750,6 @@ export const AdminDashboardPage: React.FC = () => {
   const activeTabLabel = ADMIN_TABS.find((t) => t.id === tab)?.label ?? 'Overview';
   const effectiveRole = overview?.role ?? adminRole ?? 'staff';
   const webhookUrl = `${overview?.canonicalAppUrl ?? 'https://smm-panel-beta-tan.vercel.app'}/api/payments/famgateway/webhook`;
-  const unpaidCount = overview?.stats.unpaidQrSessions ?? unpaidSessionsCount;
 
   return (
     <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
@@ -1640,19 +1820,15 @@ export const AdminDashboardPage: React.FC = () => {
                 {groupTabs.map((item) => {
                   const Icon = item.icon;
                   const active = tab === item.id;
-                  const unpaidBadge =
-                    item.id === 'payments' ? unpaidCount : 0;
                   const pendingOrdersBadge =
                     item.id === 'orders' ? overview?.stats.pendingOrders ?? 0 : 0;
                   const openTicketsBadge =
                     item.id === 'tickets' ? overview?.stats.openTickets ?? 0 : 0;
-                  const badgeValue = unpaidBadge || pendingOrdersBadge || openTicketsBadge;
+                  const badgeValue = pendingOrdersBadge || openTicketsBadge;
                   const badgeColor =
-                    item.id === 'payments'
-                      ? 'bg-amber-100 text-amber-900 border-amber-200'
-                      : item.id === 'orders'
-                        ? 'bg-indigo-100 text-indigo-900 border-indigo-200'
-                        : 'bg-rose-100 text-rose-900 border-rose-200';
+                    item.id === 'orders'
+                      ? 'bg-indigo-100 text-indigo-900 border-indigo-200'
+                      : 'bg-rose-100 text-rose-900 border-rose-200';
 
                   return (
                     <button
@@ -1689,9 +1865,9 @@ export const AdminDashboardPage: React.FC = () => {
           <div className="hidden lg:block border-t border-slate-100 pt-3 mt-auto space-y-2">
             <div className="px-3 py-2.5 bg-slate-50 border border-slate-100 rounded-xl space-y-1.5 text-[11px]">
               <div className="flex items-center justify-between font-medium">
-                <span className="text-slate-500">LuvSMM Reseller</span>
+                <span className="text-slate-500">Upstream Balance</span>
                 <span className="font-mono font-semibold text-emerald-700">
-                  {overview?.luvsmmBalance ? `${overview.luvsmmBalance.balance.toFixed(2)} ${overview.luvsmmBalance.currency}` : 'Active'}
+                  {overview?.providerBalance ? `${overview.providerBalance.balance.toFixed(2)} ${overview.providerBalance.currency}` : 'Active'}
                 </span>
               </div>
               <div className="flex items-center justify-between font-medium">
@@ -1734,41 +1910,12 @@ export const AdminDashboardPage: React.FC = () => {
                   </div>
                 </div>
               )}
-              {(overview?.stats.unpaidQrSessions ?? 0) > 0 && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                  <div className="flex items-start gap-2.5">
-                    <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
-                    <div>
-                      <div className="font-bold">
-                        {overview?.stats.unpaidQrSessions} uncredited QR payment session
-                        {overview?.stats.unpaidQrSessions === 1 ? '' : 's'} waiting
-                      </div>
-                      <p className="mt-0.5 text-amber-900 leading-relaxed">
-                        If a customer paid you on UPI and it has not credited automatically, open{' '}
-                        <strong>Payments &amp; Ledger → QR Sessions</strong> to click{' '}
-                        <strong>Verify with FamGateway</strong> or <strong>Manual Credit</strong>.
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPaymentSubTab('sessions');
-                      setTab('payments');
-                    }}
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-900 text-white font-semibold hover:bg-amber-950 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <span>Review QR Sessions</span>
-                    <ArrowUpRight className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
               {overview && !overview.databaseConfigured && typeof window !== 'undefined' && !window.location.hostname.endsWith('.vercel.app') && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                   <div className="space-y-1">
                     <div className="font-bold text-amber-950">Viewing Preview Environment ({window.location.hostname})</div>
                     <p className="text-amber-800 leading-relaxed">
-                      Production secrets (DATABASE_URL, FAMGATEWAY_API_KEY, LUVSMM_API_KEY, CRON_SECRET) are stored on Vercel, not in this preview container. Use your live Vercel Admin Console to view real customer balances, deposits, and LuvSMM status.
+                      Production secrets (DATABASE_URL, FAMGATEWAY_API_KEY, provider API key, CRON_SECRET) are stored on Vercel, not in this preview container. Use your live Vercel Admin Console to view real customer balances, deposits, and provider status.
                     </p>
                   </div>
                   <a
@@ -2060,7 +2207,7 @@ export const AdminDashboardPage: React.FC = () => {
                       {formatInr(overview?.stats.totalProviderCostInr ?? 0)}
                     </div>
                     <div className="mt-1 text-[11px] text-slate-500">
-                      Logged FX supplier costs from LuvSMM
+                      Logged FX supplier costs from upstream provider
                     </div>
                   </div>
 
@@ -2087,30 +2234,30 @@ export const AdminDashboardPage: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* LuvSMM Upstream Provider Card */}
+                {/* Upstream Provider Card */}
                 <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                   <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-base font-bold text-slate-900">LuvSMM Provider Reseller Status</h2>
+                    <h2 className="text-base font-bold text-slate-900">Upstream Provider Status</h2>
                     <span
                       className={`px-2.5 py-0.5 rounded border text-xs font-semibold ${
-                        overview?.luvsmmConfigured
+                        overview?.providerConfigured
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                           : 'bg-amber-50 text-amber-800 border-amber-200'
                       }`}
                     >
-                      {overview?.luvsmmConfigured ? 'Key Configured' : 'Key Missing'}
+                      {overview?.providerConfigured ? 'Key Configured' : 'Key Missing'}
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Orders placed on active catalog items dispatch server-to-server to <span className="font-mono">https://luvsmm.com/api/v2</span> using the server-side <span className="font-mono">LUVSMM_API_KEY</span> environment variable.
+                    Orders placed on active catalog items dispatch server-to-server to <span className="font-mono">configured upstream API v2</span> using the server-side <span className="font-mono">provider API key</span> environment variable.
                   </p>
                   <div className="border-t border-slate-100 pt-3 flex items-center justify-between gap-4">
-                    <span className="text-xs font-semibold text-slate-500 shrink-0">Live LuvSMM Account Balance</span>
+                    <span className="text-xs font-semibold text-slate-500 shrink-0">Live Provider Account Balance</span>
                     <span className="font-mono tabular-nums text-sm font-bold text-slate-900 text-right">
-                      {overview?.luvsmmBalance
-                        ? `${overview.luvsmmBalance.balance.toFixed(2)} ${overview.luvsmmBalance.currency}`
-                        : overview?.luvsmmError
-                          ? overview.luvsmmError
+                      {overview?.providerBalance
+                        ? `${overview.providerBalance.balance.toFixed(2)} ${overview.providerBalance.currency}`
+                        : overview?.providerError
+                          ? overview.providerError
                           : 'Not configured here'}
                     </span>
                   </div>
@@ -2297,19 +2444,33 @@ export const AdminDashboardPage: React.FC = () => {
                 <div>
                   <h2 className="text-base font-bold text-slate-900">Customer Orders & Provider Sync</h2>
                   <p className="text-xs text-slate-500">
-                    Reconcile statuses from LuvSMM, retry failed dispatches, inspect order history, or apply explicit manual wallet adjustments.
+                    Reconcile statuses from provider, retry failed dispatches, inspect order history, or apply explicit manual wallet adjustments.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleSyncOrders()}
-                  disabled={syncingBatch || !luvsmmConfigured}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-600 text-white text-xs font-semibold hover:bg-violet-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${syncingBatch ? 'animate-spin' : ''}`} />
-                  <span>{syncingBatch ? 'Syncing LuvSMM...' : 'Sync All with LuvSMM'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleProcessDueBatches()}
+                    disabled={processingBatches || !providerConfigured}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                  >
+                    <Layers className={`h-3.5 w-3.5 ${processingBatches ? 'animate-pulse text-violet-600' : 'text-slate-600'}`} />
+                    <span>{processingBatches ? 'Processing Batches...' : 'Process Due Batches'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSyncOrders()}
+                    disabled={syncingBatch || !providerConfigured}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-600 text-white text-xs font-semibold hover:bg-violet-700 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncingBatch ? 'animate-spin' : ''}`} />
+                    <span>{syncingBatch ? 'Syncing Provider...' : 'Sync All with Provider'}</span>
+                  </button>
+                </div>
               </div>
+              <p className="text-[11px] text-slate-500">
+                Tip: For automatic minute-level batch pacing, schedule an external cron ping to <code className="font-mono text-slate-700">/api/cron/sync-orders</code> every 1–5 minutes with your <code className="font-mono text-slate-700">CRON_SECRET</code> bearer header.
+              </p>
 
               <div className="flex flex-col sm:flex-row gap-3">
                 <div className="relative flex-1">
@@ -2318,7 +2479,7 @@ export const AdminDashboardPage: React.FC = () => {
                     type="text"
                     value={orderQuery}
                     onChange={(e) => setOrderQuery(e.target.value)}
-                    placeholder="Search order #, UID, service, LuvSMM ID, link..."
+                    placeholder="Search order #, UID, service, Provider ID, link..."
                     className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-violet-600"
                   />
                 </div>
@@ -2343,7 +2504,7 @@ export const AdminDashboardPage: React.FC = () => {
                 <div className="py-12 text-center border border-dashed border-slate-200 rounded-xl">
                   <p className="text-sm font-semibold text-slate-700">No matching orders found.</p>
                   <p className="text-xs text-slate-500 mt-1">
-                    Orders placed by customers will appear here with provider cost and LuvSMM ID tracking.
+                    Orders placed by customers will appear here with provider cost and Provider ID tracking.
                   </p>
                 </div>
               ) : (
@@ -2387,7 +2548,7 @@ export const AdminDashboardPage: React.FC = () => {
                             </td>
                             <td className="py-3 pr-3 font-mono">
                               <div className="text-slate-800 font-semibold">
-                                {o.providerOrderId ? `${o.providerName || 'LuvSMM'} #${o.providerOrderId}` : 'Unlinked'}
+                                {o.providerOrderId ? `Provider #${o.providerOrderId}` : 'Unlinked'}
                               </div>
                               <div className="text-[11px] text-slate-500">
                                 {o.dispatchStatus ?? 'pending_dispatch'}
@@ -2423,8 +2584,31 @@ export const AdminDashboardPage: React.FC = () => {
                               <span className={`inline-block px-2 py-0.5 rounded border font-semibold ${orderStatusStyle(o.status)}`}>
                                 {o.status}
                               </span>
+                              {o.batchSummary && o.batchSummary.totalBatches > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleOpenOrderBatches(o)}
+                                  className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded border border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100 text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+                                >
+                                  <Layers className="h-2.5 w-2.5" />
+                                  <span>
+                                    Batches {o.batchSummary.completed}/{o.batchSummary.totalBatches}
+                                    {o.batchSummary.scheduled > 0 ? ` · ${o.batchSummary.scheduled} queued` : ''}
+                                  </span>
+                                </button>
+                              )}
                             </td>
                             <td className="py-3 text-right whitespace-nowrap space-x-1">
+                              {o.batchSummary && o.batchSummary.totalBatches > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleOpenOrderBatches(o)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100 font-semibold cursor-pointer"
+                                >
+                                  <Layers className="h-3 w-3" />
+                                  <span>Batches</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => void handleOpenOrderHistory(o)}
@@ -2433,7 +2617,7 @@ export const AdminDashboardPage: React.FC = () => {
                                 <History className="h-3 w-3" />
                                 <span>History</span>
                               </button>
-                              {o.providerOrderId && luvsmmConfigured && o.status !== 'Completed' && o.status !== 'Cancelled' && o.status !== 'Failed' && (
+                              {o.providerOrderId && providerConfigured && o.status !== 'Completed' && o.status !== 'Cancelled' && o.status !== 'Failed' && (
                                 <button
                                   type="button"
                                   onClick={() => handleSyncOrders(o.id)}
@@ -2443,7 +2627,7 @@ export const AdminDashboardPage: React.FC = () => {
                                   Sync
                                 </button>
                               )}
-                              {!o.providerOrderId && luvsmmConfigured && o.status !== 'Cancelled' && (
+                              {!o.providerOrderId && providerConfigured && o.status !== 'Cancelled' && (
                                 <button
                                   type="button"
                                   onClick={() => handleRetryDispatch(o.id)}
@@ -2530,7 +2714,7 @@ export const AdminDashboardPage: React.FC = () => {
                       </select>
                     </label>
                     <label className="space-y-1">
-                      <span className="font-semibold text-slate-700">LuvSMM Order ID</span>
+                      <span className="font-semibold text-slate-700">Provider Order ID</span>
                       <input
                         type="text"
                         value={editProviderOrderId}
@@ -3126,32 +3310,6 @@ export const AdminDashboardPage: React.FC = () => {
                 </div>
               </div>
 
-              {unpaidSessionsCount > 0 && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
-                    <div>
-                      <span className="font-bold">
-                        {unpaidSessionsCount} uncredited QR session{unpaidSessionsCount === 1 ? '' : 's'} found.
-                      </span>{' '}
-                      <span className="text-amber-900">
-                        If a customer says they paid and money arrived in your bank, click{' '}
-                        <strong>Verify with FamGateway</strong> first. If FamGateway still shows pending/expired, verify the UTR in your bank app and click <strong>Manual Credit</strong>.
-                      </span>
-                    </div>
-                  </div>
-                  {paymentSubTab !== 'sessions' && (
-                    <button
-                      type="button"
-                      onClick={() => setPaymentSubTab('sessions')}
-                      className="px-3 py-1.5 rounded-lg bg-amber-900 text-white font-semibold hover:bg-amber-950 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      View QR Sessions
-                    </button>
-                  )}
-                </div>
-              )}
-
               {lastPaymentDiag && (
                 <div
                   className={`rounded-xl border px-4 py-3 text-xs flex items-start justify-between gap-3 ${
@@ -3251,7 +3409,12 @@ export const AdminDashboardPage: React.FC = () => {
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {filteredSessions.map((s) => (
-                        <tr key={s.sessionId} className={s.status !== 'paid' ? 'bg-amber-50/30' : ''}>
+                        <tr
+                          key={s.sessionId}
+                          className={
+                            s.status !== 'paid' && s.status !== 'cancelled' ? 'bg-amber-50/30' : ''
+                          }
+                        >
                           <td className="py-2.5 pr-3 font-mono">
                             <div className="font-semibold text-slate-900">{s.externalOrderId || s.sessionId}</div>
                             <div className="text-[11px] text-slate-500">{s.paymentRef || s.sessionId}</div>
@@ -3271,9 +3434,11 @@ export const AdminDashboardPage: React.FC = () => {
                               className={`inline-flex px-2 py-0.5 rounded border text-[11px] font-semibold capitalize ${
                                 s.status === 'paid'
                                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : s.status === 'expired'
-                                    ? 'bg-red-50 text-red-700 border-red-200'
-                                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : s.status === 'cancelled'
+                                    ? 'bg-slate-100 text-slate-600 border-slate-200'
+                                    : s.status === 'expired'
+                                      ? 'bg-red-50 text-red-700 border-red-200'
+                                      : 'bg-amber-50 text-amber-800 border-amber-200'
                               }`}
                             >
                               {s.status}
@@ -3285,11 +3450,17 @@ export const AdminDashboardPage: React.FC = () => {
                           <td className="py-2.5 text-right whitespace-nowrap">
                             {s.status === 'paid' ? (
                               <span className="text-[11px] font-semibold text-emerald-700">Credited</span>
+                            ) : s.status === 'cancelled' ? (
+                              <span className="text-[11px] font-semibold text-slate-500">Cancelled</span>
                             ) : (
                               <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
-                                  disabled={recheckingSessionId === s.sessionId || recheckingAllPayments}
+                                  disabled={
+                                    recheckingSessionId === s.sessionId ||
+                                    recheckingAllPayments ||
+                                    cancellingSessionId === s.sessionId
+                                  }
                                   onClick={() => handleRecheckPaymentSession(s.sessionId)}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-violet-200 bg-violet-50 text-violet-700 text-[11px] font-semibold hover:bg-violet-100 disabled:opacity-50 cursor-pointer"
                                 >
@@ -3300,6 +3471,7 @@ export const AdminDashboardPage: React.FC = () => {
                                 </button>
                                 <button
                                   type="button"
+                                  disabled={cancellingSessionId === s.sessionId}
                                   onClick={() =>
                                     openManualAdjustmentModal({
                                       uid: s.uid,
@@ -3308,9 +3480,20 @@ export const AdminDashboardPage: React.FC = () => {
                                       reason: `Manual UPI reconciliation for ${s.externalOrderId || s.sessionId} (${s.email})`,
                                     })
                                   }
-                                  className="px-2.5 py-1 rounded border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-semibold hover:bg-amber-100 cursor-pointer"
+                                  className="px-2.5 py-1 rounded border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-semibold hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
                                 >
                                   Manual Credit
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    cancellingSessionId === s.sessionId ||
+                                    recheckingSessionId === s.sessionId
+                                  }
+                                  onClick={() => setCancelModalSession(s)}
+                                  className="px-2.5 py-1 rounded border border-red-200 bg-red-50 text-red-700 text-[11px] font-semibold hover:bg-red-100 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {cancellingSessionId === s.sessionId ? 'Cancelling...' : 'Cancel'}
                                 </button>
                               </div>
                             )}
@@ -3632,7 +3815,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 6: CATALOG & LUVSMM */}
+          {/* TAB 6: CATALOG & PROVIDER */}
           {tab === 'catalog' && (
             <div className="space-y-6">
               {/* Batch Test All Active Services Card */}
@@ -3669,9 +3852,9 @@ export const AdminDashboardPage: React.FC = () => {
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-base font-bold text-slate-900">Plans, Pricing & LuvSMM Service Mapping</h2>
+                    <h2 className="text-base font-bold text-slate-900">Plans, Pricing & Provider Service Mapping</h2>
                     <p className="text-xs text-slate-500">
-                      Edit any plan&apos;s customer price or map its <span className="font-mono font-semibold text-slate-700">LuvSMM Service ID</span> so orders automatically pass the right <span className="font-mono">service</span> parameter to <span className="font-mono">luvsmm.com/api/v2</span>.
+                      Edit any plan&apos;s customer price or map its <span className="font-mono font-semibold text-slate-700">Provider Service ID</span> so orders automatically pass the right <span className="font-mono">service</span> parameter to <span className="font-mono">the upstream provider API v2</span>.
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -3680,16 +3863,16 @@ export const AdminDashboardPage: React.FC = () => {
                       onClick={openAddPlanForm}
                       className="px-3 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-semibold hover:bg-violet-700 cursor-pointer"
                     >
-                      + Add Plan with LuvSMM ID
+                      + Add Plan with Provider ID
                     </button>
                     <button
                       type="button"
-                      onClick={handleFetchLuvSmmServices}
+                      onClick={handleFetchUpstreamServices}
                       disabled={loadingUpstream}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                     >
                       <RotateCcw className={`h-3.5 w-3.5 ${loadingUpstream ? 'animate-spin' : ''}`} />
-                      <span>{loadingUpstream ? 'Loading LuvSMM...' : 'Fetch LuvSMM Services'}</span>
+                      <span>{loadingUpstream ? 'Loading Provider...' : 'Fetch Provider Services'}</span>
                     </button>
                   </div>
                 </div>
@@ -3717,7 +3900,7 @@ export const AdminDashboardPage: React.FC = () => {
                       type="text"
                       value={catalogSearch}
                       onChange={(e) => setCatalogSearch(e.target.value)}
-                      placeholder="Search Plan ID, LuvSMM ID, or name..."
+                      placeholder="Search Plan ID, Provider ID, or name..."
                       className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
                     />
                   </div>
@@ -3735,7 +3918,7 @@ export const AdminDashboardPage: React.FC = () => {
                           {catalogFormMode === 'add' ? 'Add New Plan' : `Edit Plan #${catServiceId}`}
                         </h3>
                         <p className="text-[11px] text-slate-500">
-                          Set the exact LuvSMM Service ID used when calling <span className="font-mono">action=add&amp;service=...</span> on LuvSMM.
+                          Set the exact Provider Service ID used when calling <span className="font-mono">action=add&amp;service=...</span> on the upstream provider.
                         </p>
                       </div>
                       <button
@@ -3761,13 +3944,13 @@ export const AdminDashboardPage: React.FC = () => {
                             }
                           }}
                         />
-                        <span>Use the same ID for PulseSMM Plan ID and LuvSMM Service ID</span>
+                        <span>Use the same ID for PulseSMM Plan ID and Provider Service ID</span>
                       </label>
                     )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                       <label className="space-y-1">
-                        <span className="font-semibold text-slate-700">LuvSMM Service ID (Order ID)</span>
+                        <span className="font-semibold text-slate-700">Provider Service ID (Order ID)</span>
                         <input
                           type="number"
                           min={1}
@@ -3825,12 +4008,12 @@ export const AdminDashboardPage: React.FC = () => {
 
                     {catProviderId.trim() ? (
                       <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-800 font-mono">
-                        LuvSMM Dispatch Preview: POST /api/v2 &rarr; action=add&amp;service={catProviderId.trim()}&amp;link=&lt;target&gt;&amp;quantity=&lt;qty&gt; (for Plan #{catServiceId || '?'})
+                        Provider Dispatch Preview: POST /api/v2 &rarr; action=add&amp;service={catProviderId.trim()}&amp;link=&lt;target&gt;&amp;quantity=&lt;qty&gt; (for Plan #{catServiceId || '?'})
                       </div>
                     ) : (
                       <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800 flex items-center gap-1.5">
                         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                        <span>No LuvSMM Service ID entered — orders for this plan will queue for manual dispatch until mapped.</span>
+                        <span>No Provider Service ID entered — orders for this plan will queue for manual dispatch until mapped.</span>
                       </div>
                     )}
 
@@ -4000,6 +4183,129 @@ export const AdminDashboardPage: React.FC = () => {
                       />
                     </label>
 
+                    <div className="rounded-xl border border-violet-200 bg-violet-50/50 p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="inline-flex items-center gap-2 font-semibold text-slate-900 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={catAutoBatchEnabled}
+                            onChange={(e) => setCatAutoBatchEnabled(e.target.checked)}
+                          />
+                          <Layers className="h-3.5 w-3.5 text-violet-600" />
+                          <span>Organic Batch Delivery (send orders automatically in batches)</span>
+                        </label>
+                        <span className="text-[10px] font-medium text-violet-700">
+                          Invisible to customers · 1 order, staggered upstream dispatch
+                        </span>
+                      </div>
+
+                      {catAutoBatchEnabled && (
+                        <>
+                          <div className="grid sm:grid-cols-4 gap-3">
+                            <label className="space-y-1">
+                              <span className="font-semibold text-slate-700">Batch Size</span>
+                              <input
+                                type="number"
+                                min={1}
+                                value={catBatchSize}
+                                onChange={(e) => setCatBatchSize(e.target.value)}
+                                placeholder="e.g. 200"
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="font-semibold text-slate-700">Interval (minutes)</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={1440}
+                                value={catBatchInterval}
+                                onChange={(e) => setCatBatchInterval(e.target.value)}
+                                placeholder="e.g. 15"
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="font-semibold text-slate-700">Natural Variation % (0–40)</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={40}
+                                value={catBatchJitter}
+                                onChange={(e) => setCatBatchJitter(e.target.value)}
+                                placeholder="e.g. 15"
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="font-semibold text-slate-700">Provider Min / Wave</span>
+                              <input
+                                type="number"
+                                min={1}
+                                value={catBatchMinQuantity}
+                                onChange={(e) => setCatBatchMinQuantity(e.target.value)}
+                                placeholder={`Default: ${catMin || '100'}`}
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
+                              />
+                            </label>
+                          </div>
+                          <p className="text-[10px] text-slate-600">
+                            If your storefront minimum is 1,000 views but your upstream provider accepts smaller orders (e.g. 50 or 100), set <strong>Provider Min / Wave</strong> to that smaller number so 1,000-view orders split across all 6 customer delivery charts.
+                          </p>
+                          {(() => {
+                            const sizeNum = Math.max(1, Math.floor(Number(catBatchSize) || 0));
+                            const intervalNum = Math.max(1, Math.min(1440, Math.floor(Number(catBatchInterval) || 15)));
+                            const jitterNum = Math.max(0, Math.min(40, Math.round(Number(catBatchJitter) || 0)));
+                            const minNum = Math.max(
+                              1,
+                              Math.floor(Number(catBatchMinQuantity) || Number(catMin) || 100)
+                            );
+                            const sampleQty = Math.max(1000, minNum, sizeNum * 5);
+                            const previewStart = 1_700_000_000_000;
+                            const preview = planOrderBatches({
+                              totalQuantity: sampleQty,
+                              batchSize: sizeNum,
+                              intervalMinutes: intervalNum,
+                              jitterPercent: jitterNum,
+                              minQuantity: minNum,
+                              nowMs: previewStart,
+                              rng: createSeededRng(42),
+                            });
+                            return (
+                              <div className="rounded-lg bg-white border border-violet-100 p-2.5 space-y-1.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                  <span className="font-semibold text-slate-700">
+                                    Live Preview for {sampleQty.toLocaleString()} qty
+                                  </span>
+                                  <span className="text-slate-500">
+                                    {preview.length} {preview.length === 1 ? 'batch (below split threshold)' : 'staggered batches'}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {preview.slice(0, 8).map((b) => {
+                                    const offsetMin = Math.round((b.scheduledAtMs - previewStart) / 60_000);
+                                    return (
+                                      <span
+                                        key={b.batchIndex}
+                                        className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[10px] text-slate-700"
+                                      >
+                                        #{b.batchIndex}: {b.quantity.toLocaleString()} · {offsetMin === 0 ? 'now' : `+${offsetMin}m`}
+                                      </span>
+                                    );
+                                  })}
+                                  {preview.length > 8 && (
+                                    <span className="px-2 py-0.5 rounded bg-slate-50 border border-dashed border-slate-300 font-mono text-[10px] text-slate-500">
+                                      +{preview.length - 8} more
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })()}
+                        </>
+                      )}
+                    </div>
+
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                       <div className="flex flex-wrap items-center gap-4">
                         <label className="inline-flex items-center gap-2 font-semibold text-slate-700">
@@ -4044,7 +4350,7 @@ export const AdminDashboardPage: React.FC = () => {
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 text-slate-500 font-semibold">
-                        <th className="py-2 pr-3">Plan ID / LuvSMM ID</th>
+                        <th className="py-2 pr-3">Plan ID / Provider ID</th>
                         <th className="py-2 pr-3">Service</th>
                         <th className="py-2 pr-3">Class</th>
                         <th className="py-2 pr-3 text-right">Wholesale</th>
@@ -4067,14 +4373,14 @@ export const AdminDashboardPage: React.FC = () => {
                                   min={1}
                                   value={inlineProviderId}
                                   onChange={(e) => setInlineProviderId(e.target.value)}
-                                  placeholder="LuvSMM ID"
-                                  aria-label={`LuvSMM service ID for plan ${svc.id}`}
+                                  placeholder="Provider ID"
+                                  aria-label={`provider service ID for plan ${svc.id}`}
                                   className="mt-1 w-24 px-1.5 py-1 rounded border border-violet-300 bg-white text-[11px] font-mono"
                                 />
                               ) : (
                                 <div className={`text-[11px] ${svc.providerServiceId ? 'text-emerald-700 font-semibold' : 'text-amber-700'}`}>
                                   {svc.providerServiceId
-                                    ? `${svc.providerName === 'luvsmm' ? 'LuvSMM' : 'Prov'} #${svc.providerServiceId}`
+                                    ? `${'Prov'} #${svc.providerServiceId}`
                                     : 'Unmapped (manual)'}
                                 </div>
                               )}
@@ -4082,6 +4388,15 @@ export const AdminDashboardPage: React.FC = () => {
                             <td className="py-2.5 pr-3 max-w-[260px]">
                               <div className="font-semibold text-slate-900 truncate">{svc.name}</div>
                               <div className="text-[11px] text-slate-500">{svc.platform} · {svc.category}</div>
+                              {svc.autoBatchEnabled && svc.batchSize && svc.batchIntervalMinutes && (
+                                <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-violet-200 bg-violet-50 text-violet-700 text-[10px] font-semibold font-mono">
+                                  <Layers className="h-2.5 w-2.5" />
+                                  <span>
+                                    Batch: {svc.batchSize.toLocaleString()} / {svc.batchIntervalMinutes}m
+                                    {svc.batchJitterPercent ? ` (±${svc.batchJitterPercent}%)` : ''}
+                                  </span>
+                                </div>
+                              )}
                             </td>
                             <td className="py-2.5 pr-3 font-mono text-[11px]">
                               {svc.serviceKind === 'legacy_restricted' ? (
@@ -4218,16 +4533,16 @@ export const AdminDashboardPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Upstream LuvSMM Catalog Importer */}
+              {/* Upstream Catalog Importer */}
               {(upstreamServices.length > 0 || upstreamError) && (
                 <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold text-slate-900">Upstream LuvSMM Services Importer</h3>
+                    <h3 className="text-sm font-bold text-slate-900">Upstream Upstream Services Importer</h3>
                     <input
                       type="text"
                       value={upstreamQuery}
                       onChange={(e) => setUpstreamQuery(e.target.value)}
-                      placeholder="Filter LuvSMM services..."
+                      placeholder="Filter provider services..."
                       className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs w-64"
                     />
                   </div>
@@ -4241,7 +4556,7 @@ export const AdminDashboardPage: React.FC = () => {
                       <table className="w-full text-left border-collapse text-xs">
                         <thead>
                           <tr className="border-b border-slate-200 text-slate-500 font-semibold">
-                            <th className="py-2 pr-3">LuvSMM #</th>
+                            <th className="py-2 pr-3">Provider #</th>
                             <th className="py-2 pr-3">Name & Category</th>
                             <th className="py-2 pr-3 text-right">Rate / 1k</th>
                             <th className="py-2 pr-3 text-right">Min–Max</th>
@@ -4598,6 +4913,220 @@ export const AdminDashboardPage: React.FC = () => {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Cancel QR Transaction Confirmation Modal */}
+      {cancelModalSession && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cancel-qr-modal-title"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-6 space-y-4 text-xs shadow-xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 id="cancel-qr-modal-title" className="text-base font-bold text-slate-900">
+                  Cancel Transaction?
+                </h3>
+                <p className="text-slate-500 mt-0.5">
+                  This marks the QR payment session as cancelled and stops auto-crediting or reminders.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancelModalSession(null)}
+                disabled={cancellingSessionId === cancelModalSession.sessionId}
+                className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-50 cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5 font-mono text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 font-sans">Order / Session</span>
+                <span className="font-semibold text-slate-900 truncate">
+                  {cancelModalSession.externalOrderId || cancelModalSession.sessionId}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 font-sans">Customer</span>
+                <span className="font-semibold text-slate-900 truncate">
+                  {cancelModalSession.email}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 font-sans">Amount</span>
+                <span className="font-bold text-slate-900">
+                  {formatInr(cancelModalSession.payableAmountInr ?? cancelModalSession.amountInr)}
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setCancelModalSession(null)}
+                disabled={cancellingSessionId === cancelModalSession.sessionId}
+                className="px-4 py-2 rounded-lg border border-slate-200 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                Keep Session
+              </button>
+              <button
+                type="button"
+                disabled={cancellingSessionId === cancelModalSession.sessionId}
+                onClick={() => handleCancelPaymentSession(cancelModalSession.sessionId)}
+                className="px-4 py-2 rounded-lg bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+              >
+                {cancellingSessionId === cancelModalSession.sessionId
+                  ? 'Cancelling...'
+                  : 'Confirm Cancel'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Order Batch Delivery Tracker Modal */}
+      {batchModalOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="order-batch-modal-title"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full max-h-[85vh] flex flex-col shadow-xl text-xs">
+            <div className="flex items-start justify-between gap-3 p-5 border-b border-slate-200">
+              <div>
+                <h3 id="order-batch-modal-title" className="text-base font-bold text-slate-900">
+                  Batch Delivery Schedule · Order #{batchModalOrder.id}
+                </h3>
+                <p className="text-slate-500 mt-0.5 truncate max-w-lg">
+                  {batchModalOrder.serviceName} · {batchModalOrder.quantity.toLocaleString()} total qty
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBatchModalOrder(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-3 flex-1">
+              {loadingBatches ? (
+                <div className="py-10 flex items-center justify-center gap-2 text-slate-500">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Loading batch schedule...</span>
+                </div>
+              ) : orderBatches.length === 0 ? (
+                <div className="py-10 text-center text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                  No batch records found for this order.
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                        <th className="py-2 px-3">Batch</th>
+                        <th className="py-2 px-3 text-right">Qty</th>
+                        <th className="py-2 px-3">Status</th>
+                        <th className="py-2 px-3">Scheduled</th>
+                        <th className="py-2 px-3">Provider ID</th>
+                        <th className="py-2 px-3 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {orderBatches.map((b) => {
+                        const statusClass =
+                          b.status === 'completed'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : b.status === 'failed'
+                              ? 'bg-red-50 text-red-700 border-red-200'
+                              : b.status === 'cancelled'
+                                ? 'bg-slate-100 text-slate-600 border-slate-200'
+                                : b.status === 'dispatched' || b.status === 'dispatching'
+                                  ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                  : 'bg-amber-50 text-amber-700 border-amber-200';
+                        return (
+                          <tr key={b.batchId} className="align-top hover:bg-slate-50/70">
+                            <td className="py-2.5 px-3 font-mono font-semibold text-slate-900">
+                              #{b.batchIndex}/{b.totalBatches}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800">
+                              {b.quantity.toLocaleString()}
+                              {b.remains > 0 && b.status !== 'scheduled' && (
+                                <div className="text-[10px] text-slate-400">Rem: {b.remains.toLocaleString()}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span className={`inline-block px-2 py-0.5 rounded border font-semibold capitalize ${statusClass}`}>
+                                {b.status}
+                              </span>
+                              {b.lastError && (
+                                <div className="mt-1 text-[10px] text-red-600 max-w-[180px] break-words">
+                                  {b.lastError}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                              {new Date(b.scheduledAt).toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700">
+                              {b.providerOrderId ? `#${b.providerOrderId}` : '—'}
+                              {b.providerRawStatus && (
+                                <div className="text-[10px] text-slate-400">{b.providerRawStatus}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              {b.status === 'scheduled' && (
+                                <button
+                                  type="button"
+                                  disabled={batchActionId !== null || !providerConfigured}
+                                  onClick={() => void handleDispatchBatchNow(batchModalOrder.id, b.batchId)}
+                                  className="px-2.5 py-1 rounded-md border border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100 font-semibold disabled:opacity-50 cursor-pointer"
+                                >
+                                  {batchActionId === b.batchId ? 'Sending...' : 'Send Now'}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 p-4 border-t border-slate-200 bg-slate-50 rounded-b-2xl">
+              <div className="text-[11px] text-slate-500">
+                {orderBatches.filter((b) => b.status === 'scheduled').length} scheduled remaining
+              </div>
+              <div className="flex items-center gap-2">
+                {orderBatches.some((b) => b.status === 'scheduled') && (
+                  <button
+                    type="button"
+                    disabled={batchActionId !== null}
+                    onClick={() => void handleCancelScheduledBatches(batchModalOrder.id)}
+                    className="px-3.5 py-2 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    {batchActionId === 'cancel_all' ? 'Cancelling...' : 'Cancel Remaining'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setBatchModalOrder(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 bg-white font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { SMM_SERVICES } from '../../src/data/services.ts';
+import type { DeliveryCurveKey } from '../../src/utils/batchPlanner.ts';
 import type {
   AdminAuditLog,
   AdminCustomerSummary,
@@ -12,6 +13,8 @@ import type {
   ContactInquiry,
   CurrencyCode,
   ManualAdjustmentRecord,
+  OrderBatchRecord,
+  OrderBatchStatus,
   OrderDispatchStatus,
   OrderNotification,
   OrderStatus,
@@ -24,6 +27,7 @@ import type {
   SupportTicket,
   WalletTransactionEntry,
 } from '../../src/types/smm.ts';
+import type { PlannedBatch } from '../../src/utils/batchPlanner.ts';
 import { getOrCreateNeonPool, isValidPostgresUrl, NeonPaymentStore } from './neonPaymentStore.ts';
 
 export type WalletPersistenceMode =
@@ -46,7 +50,7 @@ export interface QrSessionRecord {
   bonusPaise: number;
   totalCreditInr: number;
   totalCreditPaise: number;
-  status: 'pending' | 'paid' | 'expired';
+  status: 'pending' | 'paid' | 'expired' | 'cancelled';
   paymentRef?: string;
   creditedAt?: string;
   createdAt: number;
@@ -124,6 +128,7 @@ export interface ServerOrderItemInput {
   providerServiceId?: number | null;
   providerCostPaise?: number;
   estimatedCompletion?: string | null;
+  deliveryCurve?: DeliveryCurveKey | null;
 }
 
 export interface AtomicOrderPlaceResult {
@@ -197,6 +202,11 @@ export interface CatalogUpsertInput {
   dropRate: string;
   description: string;
   isActive: boolean;
+  autoBatchEnabled?: boolean;
+  batchSize?: number | null;
+  batchIntervalMinutes?: number | null;
+  batchJitterPercent?: number;
+  batchMinQuantity?: number | null;
 }
 
 export function hashApiKey(rawKey: string): string {
@@ -211,6 +221,11 @@ export interface PaymentStore {
   findSessionByExternalOrderId(externalOrderId: string): Promise<QrSessionRecord | null>;
   listRecentUnpaidSessionsForUid(uid: string, limit?: number): Promise<QrSessionRecord[]>;
   markSessionExpired(sessionId: string): Promise<void>;
+  cancelPaymentSession(input: {
+    sessionId: string;
+    actorEmail: string;
+    reason?: string;
+  }): Promise<{ ok: boolean; status?: string; error?: string }>;
   applyServerVerifiedCreditAtomic(input: AtomicCreditInput): Promise<AtomicCreditResult>;
   getWalletSummary(uid: string): Promise<WalletSummary>;
 
@@ -351,6 +366,41 @@ export interface PaymentStore {
     text: string;
     actorEmail: string;
   }): Promise<SupportTicket | null>;
+
+  // Automated organic batch delivery queue
+  createOrderBatches(orderId: number, batches: PlannedBatch[]): Promise<OrderBatchRecord[]>;
+  listOrderBatches(orderId: number): Promise<OrderBatchRecord[]>;
+  claimDueOrderBatches(
+    limit?: number,
+    options?: { batchId?: number; forceNow?: boolean }
+  ): Promise<Array<OrderBatchRecord & { order: SmmOrder }>>;
+  recordOrderBatchDispatchResult(input: {
+    batchId: number;
+    status: 'dispatched' | 'scheduled' | 'failed';
+    providerOrderId?: string | null;
+    lastError?: string | null;
+    nextScheduledAtMs?: number;
+  }): Promise<OrderBatchRecord | null>;
+  listActiveDispatchedBatches(
+    limit?: number,
+    orderId?: number
+  ): Promise<Array<OrderBatchRecord & { order: SmmOrder }>>;
+  updateOrderBatchSyncResult(input: {
+    batchId: number;
+    status: OrderBatchStatus;
+    providerRawStatus?: string | null;
+    remains: number;
+    completedQuantity: number;
+    providerCostPaise: number;
+  }): Promise<OrderBatchRecord | null>;
+  recalculateParentOrderFromBatches(
+    orderId: number,
+    source?: 'provider_dispatch' | 'provider_sync' | 'cron_sync' | 'admin'
+  ): Promise<SmmOrder | null>;
+  cancelScheduledBatchesForOrder(
+    orderId: number,
+    actorEmail: string
+  ): Promise<{ cancelledCount: number; order: SmmOrder | null }>;
 }
 
 const MAX_STORED_SESSIONS = 2000;
@@ -371,6 +421,8 @@ export class EphemeralSerializedStore implements PaymentStore {
   private readonly totalOrdersByUid = new Map<string, number>();
   private readonly ordersByUid = new Map<string, SmmOrder[]>();
   private readonly historyByOrderId = new Map<number, OrderStatusHistoryItem[]>();
+  private readonly batchesByOrderId = new Map<number, OrderBatchRecord[]>();
+  private nextBatchId = 1;
   private readonly ticketsByUid = new Map<string, SupportTicket[]>();
   private readonly childPanelsByUid = new Map<string, ChildPanelOrder[]>();
   private readonly claimedDomains = new Set<string>();
@@ -526,7 +578,7 @@ export class EphemeralSerializedStore implements PaymentStore {
   async listRecentUnpaidSessionsForUid(uid: string, limit = 5): Promise<QrSessionRecord[]> {
     const safeLimit = Math.max(1, Math.min(20, Math.floor(limit)));
     return Array.from(this.sessions.values())
-      .filter((s) => s.uid === uid && s.status !== 'paid')
+      .filter((s) => s.uid === uid && s.status !== 'paid' && s.status !== 'cancelled')
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, safeLimit)
       .map((s) => ({ ...s }));
@@ -541,11 +593,46 @@ export class EphemeralSerializedStore implements PaymentStore {
     });
   }
 
+  async cancelPaymentSession(input: {
+    sessionId: string;
+    actorEmail: string;
+    reason?: string;
+  }): Promise<{ ok: boolean; status?: string; error?: string }> {
+    return this.withLock('global_credit_mutex', async () => {
+      const existing = this.sessions.get(input.sessionId);
+      if (!existing) {
+        return { ok: false, error: 'QR session not found.' };
+      }
+      if (existing.status === 'paid') {
+        return { ok: false, error: 'Cannot cancel a transaction that is already paid.' };
+      }
+      if (existing.status === 'cancelled') {
+        return { ok: true, status: 'cancelled' };
+      }
+      existing.status = 'cancelled';
+      await this.logAdminAction({
+        actorEmail: input.actorEmail,
+        action: 'payment_session_cancelled',
+        targetType: 'payment_session',
+        targetId: input.sessionId,
+        details: {
+          externalOrderId: existing.externalOrderId ?? null,
+          amountInr: existing.amountInr,
+          reason: input.reason?.trim() || null,
+        },
+      });
+      return { ok: true, status: 'cancelled' };
+    });
+  }
+
   async applyServerVerifiedCreditAtomic(input: AtomicCreditInput): Promise<AtomicCreditResult> {
     return this.withLock('global_credit_mutex', async () => {
       const session = this.sessions.get(input.sessionId);
       if (!session) {
         return { outcome: 'not_found', reason: 'session_missing' };
+      }
+      if (session.status === 'cancelled') {
+        return { outcome: 'mismatch', reason: 'session_cancelled' };
       }
       if (input.currency !== 'INR') {
         return { outcome: 'mismatch', reason: 'currency_mismatch' };
@@ -773,6 +860,7 @@ export class EphemeralSerializedStore implements PaymentStore {
           lastSyncError: null,
           syncAttempts: 0,
           lastSyncedAt: null,
+          deliveryCurve: item.deliveryCurve ?? null,
         };
         this.pushHistory(id, null, 'Pending', 'customer_order', `Order placed for ${item.quantity.toLocaleString()} units.`);
         return order;
@@ -1042,6 +1130,23 @@ export class EphemeralSerializedStore implements PaymentStore {
       providerServiceId: input.providerServiceId,
       providerRatePer1kInr: input.providerRatePer1kInr,
       markupPercent: input.markupPercent,
+      autoBatchEnabled: Boolean(input.autoBatchEnabled ?? existing?.autoBatchEnabled ?? false),
+      batchSize:
+        input.batchSize !== undefined
+          ? input.batchSize
+          : existing?.batchSize ?? null,
+      batchIntervalMinutes:
+        input.batchIntervalMinutes !== undefined
+          ? input.batchIntervalMinutes
+          : existing?.batchIntervalMinutes ?? null,
+      batchJitterPercent:
+        input.batchJitterPercent !== undefined
+          ? input.batchJitterPercent
+          : existing?.batchJitterPercent ?? 0,
+      batchMinQuantity:
+        input.batchMinQuantity !== undefined
+          ? input.batchMinQuantity
+          : existing?.batchMinQuantity ?? null,
     };
     this.catalogById.set(input.serviceId, next);
     return { ...next };
@@ -1264,7 +1369,9 @@ export class EphemeralSerializedStore implements PaymentStore {
       .flat()
       .filter((t) => t.status === 'Open' || t.status === 'Under Review').length;
     const newInquiries = this.inquiries.filter((i) => i.status === 'New').length;
-    const unpaidQrSessions = Array.from(this.sessions.values()).filter((s) => s.status !== 'paid').length;
+    const unpaidQrSessions = Array.from(this.sessions.values()).filter(
+      (s) => s.status !== 'paid' && s.status !== 'cancelled'
+    ).length;
     const uids = new Set([...this.balanceByUid.keys(), ...this.ordersByUid.keys()]);
     return {
       totalUsers: uids.size,
@@ -1296,7 +1403,44 @@ export class EphemeralSerializedStore implements PaymentStore {
       .flat()
       .sort((a, b) => b.id - a.id)
       .slice(0, limit)
-      .map((o) => ({ ...o }));
+      .map((o) => {
+        const batches = this.batchesByOrderId.get(o.id);
+        if (!batches || batches.length === 0) return { ...o };
+        let scheduled = 0;
+        let dispatched = 0;
+        let completed = 0;
+        let failed = 0;
+        let cancelled = 0;
+        let nextScheduledAt: string | null = null;
+        for (const b of batches) {
+          if (b.status === 'scheduled' || b.status === 'dispatching') {
+            scheduled += 1;
+            if (!nextScheduledAt || b.scheduledAt < nextScheduledAt) {
+              nextScheduledAt = b.scheduledAt;
+            }
+          } else if (b.status === 'dispatched' || b.status === 'partial') {
+            dispatched += 1;
+          } else if (b.status === 'completed') {
+            completed += 1;
+          } else if (b.status === 'failed') {
+            failed += 1;
+          } else if (b.status === 'cancelled') {
+            cancelled += 1;
+          }
+        }
+        return {
+          ...o,
+          batchSummary: {
+            totalBatches: batches.length,
+            scheduled,
+            dispatched,
+            completed,
+            failed,
+            cancelled,
+            nextScheduledAt,
+          },
+        };
+      });
   }
 
   async getOrderByIdForAdmin(orderId: number): Promise<SmmOrder | null> {
@@ -1625,6 +1769,259 @@ export class EphemeralSerializedStore implements PaymentStore {
       return { ...hit, messages: [...hit.messages], internalNotes: [...hit.internalNotes] };
     }
     return null;
+  }
+
+  private findBatchRef(batchId: number): OrderBatchRecord | null {
+    for (const list of this.batchesByOrderId.values()) {
+      const hit = list.find((b) => b.batchId === batchId);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  async createOrderBatches(orderId: number, batches: PlannedBatch[]): Promise<OrderBatchRecord[]> {
+    const nowIso = new Date().toISOString();
+    const created: OrderBatchRecord[] = batches.map((b) => ({
+      batchId: this.nextBatchId++,
+      orderId,
+      batchIndex: b.batchIndex,
+      totalBatches: b.totalBatches,
+      quantity: b.quantity,
+      scheduledAt: new Date(b.scheduledAtMs).toISOString(),
+      status: 'scheduled',
+      providerOrderId: null,
+      providerRawStatus: null,
+      remains: b.quantity,
+      completedQuantity: 0,
+      providerCostPaise: 0,
+      attempts: 0,
+      lastError: null,
+      dispatchedAt: null,
+      syncedAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    }));
+    this.batchesByOrderId.set(orderId, created);
+    return created.map((b) => ({ ...b }));
+  }
+
+  async listOrderBatches(orderId: number): Promise<OrderBatchRecord[]> {
+    const list = this.batchesByOrderId.get(orderId) ?? [];
+    return [...list].sort((a, b) => a.batchIndex - b.batchIndex).map((b) => ({ ...b }));
+  }
+
+  async claimDueOrderBatches(
+    limit = 20,
+    options?: { batchId?: number; forceNow?: boolean }
+  ): Promise<Array<OrderBatchRecord & { order: SmmOrder }>> {
+    return this.withLock('batch_claim_mutex', async () => {
+      const nowMs = Date.now();
+      const candidates: OrderBatchRecord[] = [];
+      for (const list of this.batchesByOrderId.values()) {
+        for (const b of list) {
+          if (b.status !== 'scheduled') continue;
+          if (options?.batchId !== undefined) {
+            if (b.batchId !== options.batchId) continue;
+            if (!options.forceNow && new Date(b.scheduledAt).getTime() > nowMs) continue;
+          } else if (new Date(b.scheduledAt).getTime() > nowMs) {
+            continue;
+          }
+          candidates.push(b);
+        }
+      }
+      candidates.sort(
+        (a, b) => new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime()
+      );
+      const claimed: Array<OrderBatchRecord & { order: SmmOrder }> = [];
+      for (const b of candidates.slice(0, Math.max(1, limit))) {
+        const orderRef = this.findOrderRef(b.orderId);
+        if (!orderRef || orderRef.order.status === 'Cancelled') continue;
+        b.status = 'dispatching';
+        b.attempts += 1;
+        b.updatedAt = new Date().toISOString();
+        claimed.push({ ...b, order: { ...orderRef.order } });
+      }
+      return claimed;
+    });
+  }
+
+  async recordOrderBatchDispatchResult(input: {
+    batchId: number;
+    status: 'dispatched' | 'scheduled' | 'failed';
+    providerOrderId?: string | null;
+    lastError?: string | null;
+    nextScheduledAtMs?: number;
+  }): Promise<OrderBatchRecord | null> {
+    const batch = this.findBatchRef(input.batchId);
+    if (!batch) return null;
+    const nowIso = new Date().toISOString();
+    batch.status = input.status;
+    if (input.providerOrderId !== undefined) batch.providerOrderId = input.providerOrderId;
+    batch.lastError = input.lastError ?? null;
+    if (input.status === 'dispatched') {
+      batch.dispatchedAt = nowIso;
+    }
+    if (input.nextScheduledAtMs !== undefined) {
+      batch.scheduledAt = new Date(input.nextScheduledAtMs).toISOString();
+    }
+    batch.updatedAt = nowIso;
+    return { ...batch };
+  }
+
+  async listActiveDispatchedBatches(
+    limit = 100,
+    orderId?: number
+  ): Promise<Array<OrderBatchRecord & { order: SmmOrder }>> {
+    const results: Array<OrderBatchRecord & { order: SmmOrder }> = [];
+    for (const [oid, list] of this.batchesByOrderId.entries()) {
+      if (orderId !== undefined && oid !== orderId) continue;
+      const orderRef = this.findOrderRef(oid);
+      if (!orderRef) continue;
+      for (const b of list) {
+        if (
+          (b.status === 'dispatched' || b.status === 'partial') &&
+          b.providerOrderId
+        ) {
+          results.push({ ...b, order: { ...orderRef.order } });
+        }
+      }
+    }
+    return results.slice(0, Math.max(1, limit));
+  }
+
+  async updateOrderBatchSyncResult(input: {
+    batchId: number;
+    status: OrderBatchStatus;
+    providerRawStatus?: string | null;
+    remains: number;
+    completedQuantity: number;
+    providerCostPaise: number;
+  }): Promise<OrderBatchRecord | null> {
+    const batch = this.findBatchRef(input.batchId);
+    if (!batch) return null;
+    const nowIso = new Date().toISOString();
+    batch.status = input.status;
+    if (input.providerRawStatus !== undefined) {
+      batch.providerRawStatus = input.providerRawStatus;
+    }
+    batch.remains = Math.max(0, Math.min(batch.quantity, Math.floor(input.remains)));
+    batch.completedQuantity = Math.max(
+      0,
+      Math.min(batch.quantity, Math.floor(input.completedQuantity))
+    );
+    batch.providerCostPaise = Math.max(0, Math.floor(input.providerCostPaise));
+    batch.lastError = null;
+    batch.syncedAt = nowIso;
+    batch.updatedAt = nowIso;
+    return { ...batch };
+  }
+
+  async recalculateParentOrderFromBatches(
+    orderId: number,
+    source: 'provider_dispatch' | 'provider_sync' | 'cron_sync' | 'admin' = 'provider_sync'
+  ): Promise<SmmOrder | null> {
+    const orderRef = this.findOrderRef(orderId);
+    const batches = this.batchesByOrderId.get(orderId);
+    if (!orderRef || !batches || batches.length === 0) return orderRef ? { ...orderRef.order } : null;
+    const order = orderRef.order;
+    const prevStatus = order.status;
+
+    let totalRemains = 0;
+    let totalCompleted = 0;
+    let totalCostPaise = 0;
+    let hasActive = false;
+    let hasCompleted = false;
+    let hasFailedOrCancelled = false;
+    let firstProviderOrderId: string | null = null;
+    let completedBatches = 0;
+    let dispatchedOrDone = 0;
+
+    for (const b of batches) {
+      totalRemains += b.status === 'completed' ? 0 : b.remains;
+      totalCompleted += b.status === 'completed' ? b.quantity : b.completedQuantity;
+      totalCostPaise += b.providerCostPaise;
+      if (b.providerOrderId && !firstProviderOrderId) {
+        firstProviderOrderId = b.providerOrderId;
+      }
+      if (b.status === 'scheduled' || b.status === 'dispatching' || b.status === 'dispatched' || b.status === 'partial') {
+        hasActive = true;
+      }
+      if (b.status === 'dispatched' || b.status === 'completed' || b.status === 'partial') {
+        dispatchedOrDone += 1;
+      }
+      if (b.status === 'completed') {
+        hasCompleted = true;
+        completedBatches += 1;
+      }
+      if (b.status === 'failed' || b.status === 'cancelled') {
+        hasFailedOrCancelled = true;
+      }
+    }
+
+    let nextStatus: OrderStatus = order.status;
+    if (completedBatches === batches.length) {
+      nextStatus = 'Completed';
+    } else if (hasActive) {
+      nextStatus = dispatchedOrDone > 0 ? 'In Progress' : 'Pending';
+    } else if (hasCompleted || (totalCompleted > 0 && hasFailedOrCancelled)) {
+      nextStatus = 'Partial';
+    } else if (batches.every((b) => b.status === 'cancelled')) {
+      nextStatus = 'Cancelled';
+    } else if (batches.some((b) => b.status === 'failed')) {
+      nextStatus = 'Failed';
+    }
+
+    order.remains = Math.max(0, Math.min(order.quantity, totalRemains));
+    order.completedQuantity = Math.max(0, Math.min(order.quantity, totalCompleted));
+    order.providerCostInr = totalCostPaise / 100;
+    order.profitInr = (Math.round(order.chargeInr * 100) - totalCostPaise) / 100;
+    order.status = nextStatus;
+    if (firstProviderOrderId && !order.providerOrderId) {
+      order.providerOrderId = firstProviderOrderId;
+    }
+    if (dispatchedOrDone > 0) {
+      order.dispatchStatus = nextStatus === 'Completed' ? 'synced' : 'dispatched';
+    } else if (batches.some((b) => b.status === 'failed')) {
+      order.dispatchStatus = 'dispatch_failed';
+    }
+    order.lastSyncedAt = new Date().toISOString();
+
+    if (prevStatus !== nextStatus) {
+      this.pushHistory(
+        orderId,
+        prevStatus,
+        nextStatus,
+        source,
+        `Batch update: ${completedBatches}/${batches.length} delivered`
+      );
+    }
+    return { ...order };
+  }
+
+  async cancelScheduledBatchesForOrder(
+    orderId: number,
+    actorEmail: string
+  ): Promise<{ cancelledCount: number; order: SmmOrder | null }> {
+    const batches = this.batchesByOrderId.get(orderId) ?? [];
+    let cancelledCount = 0;
+    const nowIso = new Date().toISOString();
+    for (const b of batches) {
+      if (b.status === 'scheduled') {
+        b.status = 'cancelled';
+        b.lastError = `Cancelled by ${actorEmail}`;
+        b.updatedAt = nowIso;
+        cancelledCount += 1;
+      }
+    }
+    await this.logAdminAction({
+      actorEmail,
+      action: 'order_batches_cancelled',
+      targetType: 'smm_order',
+      targetId: String(orderId),
+      details: { cancelledCount },
+    });
+    const order = await this.recalculateParentOrderFromBatches(orderId, 'admin');
+    return { cancelledCount, order };
   }
 }
 

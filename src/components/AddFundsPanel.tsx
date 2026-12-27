@@ -57,7 +57,7 @@ interface ActiveQrSession {
   totalCreditInr: number;
   expiresAt: number;
   ttlSeconds: number;
-  status: 'pending' | 'paid' | 'expired';
+  status: 'pending' | 'paid' | 'expired' | 'cancelled';
   paymentId?: string;
 }
 
@@ -244,7 +244,7 @@ export const AddFundsPanel: React.FC = () => {
 
       nextPollDelayMsRef.current = 4000;
       const data = (await res.json()) as {
-        status?: 'pending' | 'paid' | 'expired';
+        status?: 'pending' | 'paid' | 'expired' | 'cancelled';
         alreadyCredited?: boolean;
         paymentId?: string;
         totalCreditInr?: number;
@@ -273,6 +273,16 @@ export const AddFundsPanel: React.FC = () => {
         setPollNote('');
         setQrSession((prev) =>
           prev && prev.sessionId === sessionId ? { ...prev, status: 'expired' } : prev
+        );
+        return 'expired';
+      } else if (data.status === 'cancelled') {
+        if (pollTimerRef.current) {
+          window.clearTimeout(pollTimerRef.current);
+          pollTimerRef.current = null;
+        }
+        setPollNote(data.gatewayMessage || 'This QR payment session was cancelled.');
+        setQrSession((prev) =>
+          prev && prev.sessionId === sessionId ? { ...prev, status: 'cancelled' } : prev
         );
         return 'expired';
       } else {
@@ -646,6 +656,15 @@ export const AddFundsPanel: React.FC = () => {
                   onChange={(e) => setAmountInr(Number(e.target.value) || 0)}
                   className="w-full min-h-[44px] px-3.5 py-2.5 text-base sm:text-sm font-mono font-bold rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
                 />
+                {!validation.valid ? (
+                  <p className="mt-1 text-[11px] font-semibold text-red-600">
+                    {validation.error}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Minimum deposit: ₹{MIN_DEPOSIT_INR}
+                  </p>
+                )}
               </div>
               <div className="md:col-span-7 flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-600 pb-1">
                 <span className="inline-flex items-center gap-1.5">
@@ -737,15 +756,23 @@ export const AddFundsPanel: React.FC = () => {
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-mono text-sm font-extrabold tabular-nums border ${
                   qrSession.status === 'paid'
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                    : qrSession.status === 'expired'
-                      ? 'bg-red-50 border-red-200 text-red-700'
-                      : remainingSeconds <= 60
-                        ? 'bg-amber-50 border-amber-200 text-amber-800'
-                        : 'bg-violet-50 border-violet-200 text-violet-700'
+                    : qrSession.status === 'cancelled'
+                      ? 'bg-slate-100 border-slate-200 text-slate-600'
+                      : qrSession.status === 'expired'
+                        ? 'bg-red-50 border-red-200 text-red-700'
+                        : remainingSeconds <= 60
+                          ? 'bg-amber-50 border-amber-200 text-amber-800'
+                          : 'bg-violet-50 border-violet-200 text-violet-700'
                 }`}
               >
                 <Clock className="h-4 w-4" aria-hidden="true" />
-                <span>{qrSession.status === 'paid' ? 'PAID' : formatCountdown(remainingSeconds)}</span>
+                <span>
+                  {qrSession.status === 'paid'
+                    ? 'PAID'
+                    : qrSession.status === 'cancelled'
+                      ? 'CANCELLED'
+                      : formatCountdown(remainingSeconds)}
+                </span>
               </div>
             </div>
 
@@ -802,7 +829,7 @@ export const AddFundsPanel: React.FC = () => {
                         }
                       }}
                       className={`w-full h-full object-contain ${
-                        qrSession.status === 'expired' ? 'opacity-20' : ''
+                        qrSession.status === 'expired' || qrSession.status === 'cancelled' ? 'opacity-20' : ''
                       }`}
                     />
                     {qrSession.status === 'expired' && (
@@ -810,6 +837,13 @@ export const AddFundsPanel: React.FC = () => {
                         <AlertCircle className="h-7 w-7 text-red-600" aria-hidden="true" />
                         <div className="text-sm font-extrabold text-slate-900">QR Code Expired</div>
                         <p className="text-[11px] text-slate-600">Generate a fresh code to continue.</p>
+                      </div>
+                    )}
+                    {qrSession.status === 'cancelled' && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/85 p-4 text-center space-y-2">
+                        <AlertCircle className="h-7 w-7 text-slate-600" aria-hidden="true" />
+                        <div className="text-sm font-extrabold text-slate-900">Session Cancelled</div>
+                        <p className="text-[11px] text-slate-600">Generate a fresh QR code to pay.</p>
                       </div>
                     )}
                   </div>

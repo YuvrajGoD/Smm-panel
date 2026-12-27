@@ -1,5 +1,10 @@
 import { isCatalogServiceOrderable } from '../../src/data/services.ts';
-import type { CurrencyCode, SmmOrder, SmmService, SupportTicket } from '../../src/types/smm.ts';
+import type { CurrencyCode, OrderBatchStatus, SmmOrder, SmmService, SupportTicket } from '../../src/types/smm.ts';
+import {
+  getDeliveryCurveProfile,
+  isValidDeliveryCurveKey,
+  planOrderBatches,
+} from '../../src/utils/batchPlanner.ts';
 import {
   calculateResellerEconomics,
   toCustomerSafeOrder,
@@ -81,6 +86,7 @@ function buildValidatedOrderItem(params: {
   isDripFeed?: boolean;
   runsRaw?: unknown;
   intervalRaw?: unknown;
+  deliveryCurveRaw?: unknown;
 }): { ok: true; item: ServerOrderItemInput; service: SmmService } | { ok: false; error: string } {
   const { service } = params;
   if (!service) {
@@ -143,6 +149,11 @@ function buildValidatedOrderItem(params: {
     return { ok: false, error: 'Calculated order charge is invalid.' };
   }
 
+  const deliveryCurve =
+    !isDrip && isValidDeliveryCurveKey(params.deliveryCurveRaw)
+      ? params.deliveryCurveRaw
+      : null;
+
   return {
     ok: true,
     service,
@@ -164,6 +175,7 @@ function buildValidatedOrderItem(params: {
       providerServiceId: service.providerServiceId ?? null,
       providerCostPaise: economics.providerCostPaise,
       estimatedCompletion: service.avgTime?.trim() || null,
+      deliveryCurve,
     },
   };
 }
@@ -199,6 +211,106 @@ async function dispatchOrdersToProvider(params: {
       });
       updatedOrders.push(upd ?? order);
       continue;
+    }
+
+    const chosenCurve = !order.dripFeed ? order.deliveryCurve ?? null : null;
+    const minQtyForBatch =
+      svc?.batchMinQuantity && svc.batchMinQuantity > 0
+        ? Math.max(1, Math.min(svc.min, svc.batchMinQuantity))
+        : svc?.min ?? 1;
+
+    const shouldUseCurve =
+      chosenCurve !== null &&
+      chosenCurve !== 'direct' &&
+      !order.dripFeed;
+    const shouldUseLegacyBatch =
+      chosenCurve === null &&
+      Boolean(
+        svc?.autoBatchEnabled &&
+          svc.batchSize &&
+          svc.batchSize > 0 &&
+          svc.batchIntervalMinutes &&
+          svc.batchIntervalMinutes > 0 &&
+          !order.dripFeed
+      );
+
+    if (shouldUseCurve || shouldUseLegacyBatch) {
+      const curveProfile = shouldUseCurve ? getDeliveryCurveProfile(chosenCurve) : null;
+      const planned = planOrderBatches({
+        totalQuantity: order.quantity,
+        curve: shouldUseCurve ? chosenCurve : undefined,
+        batchSize: shouldUseLegacyBatch ? svc!.batchSize : undefined,
+        intervalMinutes: curveProfile
+          ? curveProfile.defaultIntervalMinutes
+          : svc!.batchIntervalMinutes,
+        jitterPercent: curveProfile
+          ? curveProfile.defaultJitterPercent
+          : svc?.batchJitterPercent ?? 0,
+        minQuantity: minQtyForBatch,
+      });
+
+      if (planned.length > 1) {
+        const createdBatches = await params.store.createOrderBatches(order.id, planned);
+        const firstBatch = createdBatches[0];
+        if (firstBatch) {
+          const claimed = await params.store.claimDueOrderBatches(1, {
+            batchId: firstBatch.batchId,
+            forceNow: true,
+          });
+          if (claimed[0]) {
+            const firstRes = await submitLuvSmmOrder({
+              apiKey: params.luvsmmCfg.apiKey,
+              apiUrl: params.luvsmmCfg.apiUrl,
+              providerServiceId,
+              link: order.link,
+              quantity: claimed[0].quantity,
+              fetchImpl: params.fetchImpl,
+            });
+            if (firstRes.ok) {
+              await params.store.recordOrderBatchDispatchResult({
+                batchId: claimed[0].batchId,
+                status: 'dispatched',
+                providerOrderId: firstRes.providerOrderId,
+                lastError: null,
+              });
+              auditLog('order_batch_dispatched', {
+                orderId: order.id,
+                batchIndex: 1,
+                totalBatches: planned.length,
+              });
+            } else if (!firstRes.retryable) {
+              await params.store.recordOrderBatchDispatchResult({
+                batchId: claimed[0].batchId,
+                status: 'failed',
+                lastError: firstRes.error,
+              });
+              await params.store.cancelScheduledBatchesForOrder(order.id, 'system_batch_guard');
+              failedCount += 1;
+              auditLog('order_batch_first_failed', {
+                orderId: order.id,
+                httpStatus: firstRes.httpStatus,
+              });
+            } else {
+              await params.store.recordOrderBatchDispatchResult({
+                batchId: claimed[0].batchId,
+                status: 'scheduled',
+                lastError: firstRes.error,
+                nextScheduledAtMs: Date.now() + 2 * 60_000,
+              });
+              auditLog('order_batch_first_retry_scheduled', {
+                orderId: order.id,
+                httpStatus: firstRes.httpStatus,
+              });
+            }
+          }
+        }
+        const rolledUp = await params.store.recalculateParentOrderFromBatches(
+          order.id,
+          'provider_dispatch'
+        );
+        updatedOrders.push(rolledUp ?? order);
+        continue;
+      }
     }
 
     const res = await submitLuvSmmOrder({
@@ -248,6 +360,162 @@ async function dispatchOrdersToProvider(params: {
   return { orders: updatedOrders, failedCount };
 }
 
+export async function processDueOrderBatches(params: {
+  store: PaymentStore;
+  luvsmmCfg: { apiKey: string; apiUrl: string } | null;
+  fetchImpl?: typeof fetch;
+  limit?: number;
+  batchId?: number;
+  forceNow?: boolean;
+}): Promise<{
+  claimedCount: number;
+  dispatchedCount: number;
+  retriedCount: number;
+  failedCount: number;
+  touchedOrderIds: number[];
+}> {
+  if (!params.luvsmmCfg) {
+    return {
+      claimedCount: 0,
+      dispatchedCount: 0,
+      retriedCount: 0,
+      failedCount: 0,
+      touchedOrderIds: [],
+    };
+  }
+
+  const claimed = await params.store.claimDueOrderBatches(params.limit ?? 20, {
+    batchId: params.batchId,
+    forceNow: params.forceNow,
+  });
+  let dispatchedCount = 0;
+  let retriedCount = 0;
+  let failedCount = 0;
+  const touched = new Set<number>();
+
+  for (const batch of claimed) {
+    touched.add(batch.orderId);
+    const svc = await params.store.getCatalogService(batch.order.serviceId);
+    const providerServiceId = batch.order.providerServiceId ?? svc?.providerServiceId ?? null;
+    if (!providerServiceId) {
+      await params.store.recordOrderBatchDispatchResult({
+        batchId: batch.batchId,
+        status: 'failed',
+        lastError: 'No provider service ID mapped.',
+      });
+      failedCount += 1;
+      continue;
+    }
+
+    const res = await submitLuvSmmOrder({
+      apiKey: params.luvsmmCfg.apiKey,
+      apiUrl: params.luvsmmCfg.apiUrl,
+      providerServiceId,
+      link: batch.order.link,
+      quantity: batch.quantity,
+      fetchImpl: params.fetchImpl,
+    });
+
+    if (res.ok) {
+      await params.store.recordOrderBatchDispatchResult({
+        batchId: batch.batchId,
+        status: 'dispatched',
+        providerOrderId: res.providerOrderId,
+        lastError: null,
+      });
+      dispatchedCount += 1;
+      auditLog('order_batch_dispatched', {
+        orderId: batch.orderId,
+        batchIndex: batch.batchIndex,
+        totalBatches: batch.totalBatches,
+      });
+    } else if (res.retryable && batch.attempts < 5) {
+      const backoffMins = Math.min(30, Math.pow(2, batch.attempts));
+      await params.store.recordOrderBatchDispatchResult({
+        batchId: batch.batchId,
+        status: 'scheduled',
+        lastError: res.error,
+        nextScheduledAtMs: Date.now() + backoffMins * 60_000,
+      });
+      retriedCount += 1;
+    } else {
+      await params.store.recordOrderBatchDispatchResult({
+        batchId: batch.batchId,
+        status: 'failed',
+        lastError: res.error,
+      });
+      failedCount += 1;
+    }
+  }
+
+  for (const oid of touched) {
+    await params.store.recalculateParentOrderFromBatches(oid, 'cron_sync');
+  }
+
+  return {
+    claimedCount: claimed.length,
+    dispatchedCount,
+    retriedCount,
+    failedCount,
+    touchedOrderIds: Array.from(touched),
+  };
+}
+
+export async function syncBatchedOrdersProgress(params: {
+  store: PaymentStore;
+  luvsmmCfg: { apiKey: string; apiUrl: string } | null;
+  fetchImpl?: typeof fetch;
+  orderId?: number;
+  source?: 'provider_sync' | 'cron_sync';
+}): Promise<{ syncedBatches: number; touchedOrderIds: number[] }> {
+  if (!params.luvsmmCfg) return { syncedBatches: 0, touchedOrderIds: [] };
+  const activeBatches = await params.store.listActiveDispatchedBatches(100, params.orderId);
+  if (activeBatches.length === 0) return { syncedBatches: 0, touchedOrderIds: [] };
+
+  const statusRes = await fetchLuvSmmOrderStatus({
+    apiKey: params.luvsmmCfg.apiKey,
+    apiUrl: params.luvsmmCfg.apiUrl,
+    providerOrderIds: activeBatches.map((b) => b.providerOrderId!),
+    fetchImpl: params.fetchImpl,
+  });
+  if (!statusRes.ok) return { syncedBatches: 0, touchedOrderIds: [] };
+
+  let syncedBatches = 0;
+  const touched = new Set<number>();
+  for (const batch of activeBatches) {
+    const item = batch.providerOrderId ? statusRes.items[batch.providerOrderId] : undefined;
+    if (!item) continue;
+    const batchStatus: OrderBatchStatus =
+      item.status === 'Completed'
+        ? 'completed'
+        : item.status === 'Partial'
+          ? 'partial'
+          : item.status === 'Cancelled'
+            ? 'cancelled'
+            : item.status === 'Failed'
+              ? 'failed'
+              : 'dispatched';
+    const remains = batchStatus === 'completed' ? 0 : Math.min(batch.quantity, Math.max(0, item.remains));
+    const completedQty = batchStatus === 'completed' ? batch.quantity : Math.max(0, batch.quantity - remains);
+    await params.store.updateOrderBatchSyncResult({
+      batchId: batch.batchId,
+      status: batchStatus,
+      providerRawStatus: item.rawStatus,
+      remains,
+      completedQuantity: completedQty,
+      providerCostPaise: item.chargePaise ?? batch.providerCostPaise,
+    });
+    syncedBatches += 1;
+    touched.add(batch.orderId);
+  }
+
+  for (const oid of touched) {
+    await params.store.recalculateParentOrderFromBatches(oid, params.source ?? 'provider_sync');
+  }
+
+  return { syncedBatches, touchedOrderIds: Array.from(touched) };
+}
+
 export async function syncUserOrdersWithLuvSmm(params: {
   store: PaymentStore;
   uid: string;
@@ -260,13 +528,35 @@ export async function syncUserOrdersWithLuvSmm(params: {
     return { orders: existingOrders, syncedCount: 0, statusChangedCount: 0 };
   }
 
-  const candidates = existingOrders.filter((o) => {
-    if (params.targetOrderId && o.id !== params.targetOrderId) return false;
-    if (!o.providerOrderId) return false;
-    return o.status !== 'Completed' && o.status !== 'Cancelled' && o.status !== 'Failed';
-  });
+  const batchedOrderIds = new Set<number>();
+  const nonBatchedCandidates: SmmOrder[] = [];
+  for (const o of existingOrders) {
+    if (params.targetOrderId && o.id !== params.targetOrderId) continue;
+    if (o.status === 'Completed' || o.status === 'Cancelled' || o.status === 'Failed') continue;
+    const batches = await params.store.listOrderBatches(o.id);
+    if (batches.length > 0) {
+      batchedOrderIds.add(o.id);
+    } else if (o.providerOrderId) {
+      nonBatchedCandidates.push(o);
+    }
+  }
+
+  let batchSyncedCount = 0;
+  for (const oid of batchedOrderIds) {
+    const res = await syncBatchedOrdersProgress({
+      store: params.store,
+      luvsmmCfg: params.luvsmmCfg,
+      fetchImpl: params.fetchImpl,
+      orderId: oid,
+      source: 'provider_sync',
+    });
+    batchSyncedCount += res.syncedBatches;
+  }
+
+  const candidates = nonBatchedCandidates;
   if (candidates.length === 0) {
-    return { orders: existingOrders, syncedCount: 0, statusChangedCount: 0 };
+    const refreshed = batchSyncedCount > 0 ? await params.store.listOrders(params.uid) : existingOrders;
+    return { orders: refreshed, syncedCount: batchSyncedCount, statusChangedCount: 0 };
   }
 
   const statusRes = await fetchLuvSmmOrderStatus({
@@ -412,6 +702,7 @@ export async function handleOrders(
       isDripFeed: Boolean(body.isDripFeed),
       runsRaw: body.runs,
       intervalRaw: body.intervalMinutes,
+      deliveryCurveRaw: body.deliveryCurve,
     });
     if (!validated.ok) {
       sendJson(res, 400, { error: validated.error });
@@ -557,7 +848,7 @@ export async function handleOrders(
         syncedCount: synced.syncedCount,
         statusChangedCount: synced.statusChangedCount,
         syncError: synced.syncError,
-        luvsmmConfigured: Boolean(luvsmmCfg),
+        syncAvailable: Boolean(luvsmmCfg),
         balanceInr: summary.balanceInr,
         spentInr: summary.spentInr,
       });

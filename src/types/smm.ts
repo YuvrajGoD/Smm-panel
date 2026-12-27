@@ -1,3 +1,5 @@
+import type { DeliveryCurveKey } from '../utils/batchPlanner';
+
 export type CurrencyCode = 'INR' | 'USD' | 'EUR' | 'PKR';
 
 export type PlatformKey =
@@ -48,11 +50,28 @@ export interface SmmService {
   providerServiceId?: number | null;
   providerRatePer1kInr?: number;
   markupPercent?: number;
+  autoBatchEnabled?: boolean;
+  batchSize?: number | null;
+  batchIntervalMinutes?: number | null;
+  batchJitterPercent?: number;
+  /** Optional minimum wave size if upstream provider accepts smaller batches than storefront min */
+  batchMinQuantity?: number | null;
+  /** Customer-safe derived minimum wave size used purely for curve chart previews */
+  curveMinQty?: number;
 }
 
 export type PublicSmmService = Omit<
   SmmService,
-  'providerName' | 'providerCurrency' | 'providerServiceId' | 'providerRatePer1kInr' | 'markupPercent'
+  | 'providerName'
+  | 'providerCurrency'
+  | 'providerServiceId'
+  | 'providerRatePer1kInr'
+  | 'markupPercent'
+  | 'autoBatchEnabled'
+  | 'batchSize'
+  | 'batchIntervalMinutes'
+  | 'batchJitterPercent'
+  | 'batchMinQuantity'
 >;
 
 export type OrderStatus =
@@ -79,6 +98,36 @@ export interface OrderStatusHistoryItem {
   source: 'customer_order' | 'provider_dispatch' | 'provider_sync' | 'cron_sync' | 'admin' | 'admin_update';
   note: string;
   createdAt: string;
+}
+
+export type OrderBatchStatus =
+  | 'scheduled'
+  | 'dispatching'
+  | 'dispatched'
+  | 'completed'
+  | 'partial'
+  | 'failed'
+  | 'cancelled';
+
+export interface OrderBatchRecord {
+  batchId: number;
+  orderId: number;
+  batchIndex: number;
+  totalBatches: number;
+  quantity: number;
+  scheduledAt: string;
+  status: OrderBatchStatus;
+  providerOrderId?: string | null;
+  providerRawStatus?: string | null;
+  remains: number;
+  completedQuantity: number;
+  providerCostPaise: number;
+  attempts: number;
+  lastError?: string | null;
+  dispatchedAt?: string | null;
+  syncedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface SmmOrder {
@@ -117,6 +166,16 @@ export interface SmmOrder {
   lastSyncError?: string | null;
   syncAttempts?: number;
   lastSyncedAt?: string | null;
+  deliveryCurve?: DeliveryCurveKey | null;
+  batchSummary?: {
+    totalBatches: number;
+    scheduled: number;
+    dispatched: number;
+    completed: number;
+    failed: number;
+    cancelled: number;
+    nextScheduledAt?: string | null;
+  } | null;
 }
 
 export interface WalletTransactionEntry {

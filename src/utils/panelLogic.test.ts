@@ -231,7 +231,9 @@ test('normalizePath strips trailing slashes, query strings, and hashes', () => {
 
 test('paymentLogic validates deposit bounds, bonus tiers, and paise conversion', () => {
   assert.equal(validateDepositAmountInr(0.5).valid, false);
-  assert.equal(validateDepositAmountInr(1).valid, true);
+  assert.equal(validateDepositAmountInr(1).valid, false);
+  assert.equal(validateDepositAmountInr(199.99).valid, false);
+  assert.equal(validateDepositAmountInr(200).valid, true);
   assert.equal(validateDepositAmountInr(600000).valid, false);
   assert.equal(validateDepositAmountInr(Number.NaN).valid, false);
   assert.equal(validateDepositAmountInr(1000).valid, true);

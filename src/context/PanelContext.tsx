@@ -25,6 +25,7 @@ import type {
   UserAccount,
   WalletTransactionEntry,
 } from '../types/smm';
+import type { DeliveryCurveKey } from '../utils/batchPlanner';
 import { generateApiKey, normalizePath } from '../utils/panelLogic';
 
 const CURRENCY_STORAGE_KEY = 'pulsesmm_currency_v1';
@@ -284,6 +285,7 @@ interface PanelContextValue {
     isDripFeed?: boolean;
     runs?: number;
     intervalMinutes?: number;
+    deliveryCurve?: DeliveryCurveKey;
   }) => Promise<{ ok: boolean; orderId?: number; dispatchFailed?: boolean; error?: string }>;
   placeMassOrders: (
     items: Array<{ service: SmmService; link: string; quantity: number }>
@@ -746,6 +748,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isDripFeed?: boolean;
       runs?: number;
       intervalMinutes?: number;
+      deliveryCurve?: DeliveryCurveKey;
     }): Promise<{ ok: boolean; orderId?: number; dispatchFailed?: boolean; error?: string }> => {
       const fbUser = auth.currentUser;
       if (!fbUser || !fbUser.emailVerified || !profileUser) {
@@ -768,6 +771,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             isDripFeed: Boolean(params.isDripFeed),
             runs: params.runs,
             intervalMinutes: params.intervalMinutes,
+            deliveryCurve: params.deliveryCurve,
           }),
         });
         const data = (await res.json().catch(() => ({}))) as {
@@ -1097,7 +1101,6 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       '/about-us': 'About Us | PulseSMM',
       '/contact-us': 'Contact Us | PulseSMM',
       '/how-it-works': 'How PulseSMM Works | PulseSMM',
-      '/how-luvsmm-works': 'How PulseSMM Works | PulseSMM',
       '/tutorials': 'Tutorials | PulseSMM',
       '/indian-smm-panel-faq': 'FAQ | PulseSMM',
       '/pakistan-smm-panel': 'SMM Panel Pakistan | PulseSMM',

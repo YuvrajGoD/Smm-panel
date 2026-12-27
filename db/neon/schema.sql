@@ -41,12 +41,25 @@ CREATE TABLE IF NOT EXISTS payment_sessions (
   bonus_paise BIGINT NOT NULL DEFAULT 0 CHECK (bonus_paise >= 0),
   total_credit_paise BIGINT NOT NULL CHECK (total_credit_paise = amount_paise + bonus_paise),
   currency TEXT NOT NULL DEFAULT 'INR' CHECK (currency = 'INR'),
-  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'expired')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'expired', 'cancelled')),
   payment_ref TEXT UNIQUE,
   credited_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   expires_at TIMESTAMPTZ NOT NULL
 );
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'payment_sessions_status_check'
+  ) THEN
+    ALTER TABLE payment_sessions DROP CONSTRAINT payment_sessions_status_check;
+  END IF;
+  ALTER TABLE payment_sessions
+    ADD CONSTRAINT payment_sessions_status_check
+    CHECK (status IN ('pending', 'paid', 'expired', 'cancelled'));
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_payment_sessions_uid_created_at
   ON payment_sessions (uid, created_at DESC);
@@ -287,7 +300,45 @@ CREATE TABLE IF NOT EXISTS service_catalog (
 -- Upgrade existing service_catalog installations safely
 ALTER TABLE service_catalog
   ADD COLUMN IF NOT EXISTS provider_name TEXT NOT NULL DEFAULT 'manual',
-  ADD COLUMN IF NOT EXISTS provider_currency TEXT NOT NULL DEFAULT 'USD';
+  ADD COLUMN IF NOT EXISTS provider_currency TEXT NOT NULL DEFAULT 'USD',
+  ADD COLUMN IF NOT EXISTS auto_batch_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS batch_size INTEGER,
+  ADD COLUMN IF NOT EXISTS batch_interval_minutes INTEGER,
+  ADD COLUMN IF NOT EXISTS batch_jitter_percent INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS batch_min_quantity INTEGER;
+
+ALTER TABLE smm_orders
+  ADD COLUMN IF NOT EXISTS delivery_curve TEXT;
+
+CREATE SEQUENCE IF NOT EXISTS order_batches_id_seq START WITH 1;
+
+CREATE TABLE IF NOT EXISTS order_batches (
+  batch_id BIGINT PRIMARY KEY DEFAULT nextval('order_batches_id_seq'),
+  order_id BIGINT NOT NULL REFERENCES smm_orders(order_id) ON DELETE CASCADE,
+  batch_index INTEGER NOT NULL CHECK (batch_index > 0),
+  total_batches INTEGER NOT NULL CHECK (total_batches > 0),
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  scheduled_at TIMESTAMPTZ NOT NULL,
+  status TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'dispatching', 'dispatched', 'completed', 'partial', 'failed', 'cancelled')),
+  provider_order_id TEXT,
+  provider_raw_status TEXT,
+  remains INTEGER NOT NULL CHECK (remains >= 0),
+  completed_quantity INTEGER NOT NULL DEFAULT 0 CHECK (completed_quantity >= 0),
+  provider_cost_paise BIGINT NOT NULL DEFAULT 0 CHECK (provider_cost_paise >= 0),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  last_error TEXT,
+  dispatched_at TIMESTAMPTZ,
+  synced_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (order_id, batch_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_batches_due
+  ON order_batches (status, scheduled_at ASC);
+
+CREATE INDEX IF NOT EXISTS idx_order_batches_order_id
+  ON order_batches (order_id, batch_index ASC);
 
 DO $$
 BEGIN

@@ -1,5 +1,6 @@
 import { isCatalogServiceOrderable, SMM_SERVICES } from '../../src/data/services.ts';
 import { toPublicService } from '../../src/utils/panelLogic.ts';
+import { processDueOrderBatches, syncBatchedOrdersProgress } from './commerceHandlers.ts';
 import { fetchLuvSmmOrderStatus } from './luvsmmClient.ts';
 import {
   getPaymentStore,
@@ -229,9 +230,36 @@ export async function handleCronSync(
   }
 
   try {
-    const candidates = await store.listPendingSyncOrders(50);
+    const batchDispatch = await processDueOrderBatches({
+      store,
+      luvsmmCfg,
+      fetchImpl: deps?.fetchImpl,
+      limit: 25,
+    });
+    const batchSync = await syncBatchedOrdersProgress({
+      store,
+      luvsmmCfg,
+      fetchImpl: deps?.fetchImpl,
+      source: 'cron_sync',
+    });
+
+    const rawCandidates = await store.listPendingSyncOrders(50);
+    const candidates: typeof rawCandidates = [];
+    for (const o of rawCandidates) {
+      const batches = await store.listOrderBatches(o.id);
+      if (batches.length === 0) candidates.push(o);
+    }
     if (candidates.length === 0) {
-      sendJson(res, 200, { ok: true, checked: 0, syncedCount: 0, statusChangedCount: 0 });
+      sendJson(res, 200, {
+        ok: true,
+        checked: 0,
+        syncedCount: 0,
+        statusChangedCount: 0,
+        batchesDispatched: batchDispatch.dispatchedCount,
+        batchesRetried: batchDispatch.retriedCount,
+        batchesFailed: batchDispatch.failedCount,
+        batchesSynced: batchSync.syncedBatches,
+      });
       return;
     }
 
@@ -291,6 +319,10 @@ export async function handleCronSync(
       syncedCount,
       statusChangedCount,
       errorCount,
+      batchesDispatched: batchDispatch.dispatchedCount,
+      batchesRetried: batchDispatch.retriedCount,
+      batchesFailed: batchDispatch.failedCount,
+      batchesSynced: batchSync.syncedBatches,
     });
   } catch {
     auditLog('cron_sync_failed', { route: 'cron-sync' });

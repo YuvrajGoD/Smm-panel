@@ -27,7 +27,9 @@ import { formatCooldownLabel, useActionCooldowns } from '../hooks/useActionCoold
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { AddFundsPanel } from './AddFundsPanel';
 import { AnimatedInteger, InstagramLogo, MoneyAmount, PlatformMark } from './BrandIcons';
+import { DeliveryCurvePicker } from './DeliveryCurvePicker';
 import type { CurrencyCode, OrderStatus, OrderStatusHistoryItem, SmmOrder, SupportTicket } from '../types/smm';
+import { getDeliveryCurveProfile, type DeliveryCurveKey } from '../utils/batchPlanner';
 import {
   calculateMinimumOrderCost,
   calculateOrderCharge,
@@ -210,9 +212,7 @@ export const DashboardPage: React.FC = () => {
     )
   );
   const [qtyShakeKey, setQtyShakeKey] = useState(0);
-  const [isDrip, setIsDrip] = useState(false);
-  const [runs, setRuns] = useState(5);
-  const [intervalMin, setIntervalMin] = useState(60);
+  const [deliveryCurve, setDeliveryCurve] = useState<DeliveryCurveKey>('natural');
   const [orderError, setOrderError] = useState('');
   const [submittingOrder, setSubmittingOrder] = useState(false);
 
@@ -466,7 +466,7 @@ export const DashboardPage: React.FC = () => {
   }
 
   const orderCharge = selectedService
-    ? calculateOrderCharge(selectedService.ratePer1kInr, orderQty, isDrip ? runs : 1)
+    ? calculateOrderCharge(selectedService.ratePer1kInr, orderQty, 1)
     : 0;
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
@@ -483,7 +483,7 @@ export const DashboardPage: React.FC = () => {
       );
       return;
     }
-    const validation = validateNewOrder(selectedService, orderLink, orderQty, user.balanceInr, isDrip, runs);
+    const validation = validateNewOrder(selectedService, orderLink, orderQty, user.balanceInr, false, 1);
     if (!validation.valid) {
       setOrderError(validation.error || 'Invalid order details.');
       return;
@@ -499,9 +499,7 @@ export const DashboardPage: React.FC = () => {
         service: selectedService,
         link: orderLink,
         quantity: orderQty,
-        isDripFeed: isDrip,
-        runs,
-        intervalMinutes: intervalMin,
+        deliveryCurve: selectedService.type === 'Default' ? deliveryCurve : undefined,
       });
       if (!res.ok) {
         setOrderError(res.error || 'Unable to place order.');
@@ -724,7 +722,7 @@ export const DashboardPage: React.FC = () => {
     const safeQty = Math.max(getEffectiveMinQuantity(reorderSvc), order.quantity);
     setOrderQty(safeQty);
     setOrderQtyRaw(String(safeQty));
-    setIsDrip(false);
+    setDeliveryCurve(order.deliveryCurve ?? 'natural');
     selectTab('new');
     toast(`Loaded Order #${order.id} into New Order form.`, 'info');
   };
@@ -1401,48 +1399,14 @@ export const DashboardPage: React.FC = () => {
                   )}
                 </div>
 
-                <label className="inline-flex items-center gap-2.5 text-xs font-bold text-slate-700 cursor-pointer pt-1 min-h-[36px]">
-                  <input
-                    type="checkbox"
-                    checked={isDrip}
-                    onChange={(e) => setIsDrip(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500"
+                {selectedService.type === 'Default' && (
+                  <DeliveryCurvePicker
+                    value={deliveryCurve}
+                    onChange={setDeliveryCurve}
+                    quantity={orderQty}
+                    serviceMinQty={effectiveMinQty}
+                    curveMinQty={selectedService.curveMinQty}
                   />
-                  <span>Enable Drip-Feed (gradual staggered delivery)</span>
-                </label>
-
-                {isDrip && (
-                  <div className="anim-panel-enter grid grid-cols-2 gap-4 rounded-xl border border-violet-100 bg-violet-50/50 p-4">
-                    <div>
-                      <label htmlFor="drip-runs" className="block text-xs font-bold text-slate-700 mb-1">
-                        Runs (2–100)
-                      </label>
-                      <input
-                        id="drip-runs"
-                        type="number"
-                        inputMode="numeric"
-                        min={2}
-                        max={100}
-                        value={runs}
-                        onChange={(e) => setRuns(Number(e.target.value) || 2)}
-                        className="w-full min-h-[42px] px-3 py-2 text-base sm:text-sm font-mono rounded-lg border border-slate-200 bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="drip-int" className="block text-xs font-bold text-slate-700 mb-1">
-                        Interval (minutes)
-                      </label>
-                      <input
-                        id="drip-int"
-                        type="number"
-                        inputMode="numeric"
-                        min={5}
-                        value={intervalMin}
-                        onChange={(e) => setIntervalMin(Number(e.target.value) || 60)}
-                        className="w-full min-h-[42px] px-3 py-2 text-base sm:text-sm font-mono rounded-lg border border-slate-200 bg-white"
-                      />
-                    </div>
-                  </div>
                 )}
 
                 <button
@@ -1667,6 +1631,11 @@ export const DashboardPage: React.FC = () => {
                       <div className="space-y-1">
                         <div className="text-sm font-bold text-slate-900 leading-snug">{o.serviceName}</div>
                         <div className="text-xs text-slate-500 truncate">{o.link}</div>
+                        {o.deliveryCurve && (
+                          <div className="text-[10px] font-semibold text-violet-700">
+                            Chart: {getDeliveryCurveProfile(o.deliveryCurve).shortLabel}
+                          </div>
+                        )}
                       </div>
 
                       <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 border border-slate-100 p-2.5 text-xs">
@@ -1794,7 +1763,14 @@ export const DashboardPage: React.FC = () => {
                             <InstagramLogo size={15} title="" />
                             <div className="font-semibold text-slate-900 truncate">{o.serviceName}</div>
                           </div>
-                          <div className="text-[11px] text-slate-500 truncate mt-0.5 pl-[23px]">{o.link}</div>
+                          <div className="text-[11px] text-slate-500 truncate mt-0.5 pl-[23px] flex items-center gap-2">
+                            <span className="truncate">{o.link}</span>
+                            {o.deliveryCurve && (
+                              <span className="text-[10px] font-semibold text-violet-700 shrink-0">
+                                · {getDeliveryCurveProfile(o.deliveryCurve).shortLabel}
+                              </span>
+                            )}
+                          </div>
                           {rowProgress.progressPercent !== null && (
                             <div className="mt-1.5 pl-[23px] flex items-center gap-2">
                               <div className="h-1.5 flex-1 max-w-[140px] rounded-full bg-slate-100 overflow-hidden">

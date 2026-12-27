@@ -674,6 +674,19 @@ export async function reconcileFamGatewaySession(params: {
     };
   }
 
+  if (session.status === 'cancelled') {
+    return {
+      outcome: 'mismatch',
+      sessionId: session.sessionId,
+      externalOrderId: session.externalOrderId ?? null,
+      gatewayStatus: 'cancelled',
+      expectedAmountInr,
+      paidAmountInr: null,
+      paymentRef: null,
+      message: 'This QR session was cancelled by an admin and will not be auto-credited.',
+    };
+  }
+
   if (session.mode !== 'famgateway' || !session.externalOrderId) {
     return {
       outcome: 'not_configured',
@@ -1110,6 +1123,16 @@ export async function handleCheckQrStatus(
       totalCreditInr: session.totalCreditInr,
       serverBalanceInr: wallet.balanceInr,
       persistenceMode: wallet.persistenceMode,
+    });
+    return;
+  }
+
+  if (session.status === 'cancelled') {
+    sendJson(res, 200, {
+      status: 'cancelled',
+      remainingSeconds: 0,
+      gatewayStatus: 'cancelled',
+      gatewayMessage: 'This QR payment session was cancelled.',
     });
     return;
   }

@@ -9,6 +9,10 @@ import type {
   SupportTicket,
 } from '../../src/types/smm.ts';
 import {
+  processDueOrderBatches,
+  syncBatchedOrdersProgress,
+} from './commerceHandlers.ts';
+import {
   buildPaymentTelemetrySummary,
   lookupFamGatewayOrderForAdmin,
   probeFamGatewayHealth,
@@ -183,9 +187,9 @@ export async function handleAdmin(
       }
       sendJson(res, 200, {
         stats,
-        luvsmmConfigured: Boolean(luvsmmCfg),
-        luvsmmBalance,
-        luvsmmError,
+        providerConfigured: Boolean(luvsmmCfg),
+        providerBalance: luvsmmBalance,
+        providerError: luvsmmError,
         famgatewayConfigured: Boolean(getFamGatewayConfig()),
         databaseConfigured: isDatabaseConfigured(),
         cronConfigured: Boolean(getCronSecret()),
@@ -203,7 +207,7 @@ export async function handleAdmin(
     if (route === 'orders') {
       if (req.method === 'GET') {
         const orders = await store.listAllOrdersForAdmin(200);
-        sendJson(res, 200, { orders, luvsmmConfigured: Boolean(luvsmmCfg) });
+        sendJson(res, 200, { orders, providerConfigured: Boolean(luvsmmCfg) });
         return;
       }
 
@@ -221,24 +225,124 @@ export async function handleAdmin(
         return;
       }
 
+      if (action === 'list_batches') {
+        const orderId = Number(body?.orderId);
+        if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+          sendJson(res, 400, { error: 'Invalid orderId.' });
+          return;
+        }
+        const batches = await store.listOrderBatches(orderId);
+        sendJson(res, 200, { batches });
+        return;
+      }
+
+      if (action === 'process_due_batches') {
+        if (!luvsmmCfg) {
+          sendJson(res, 503, { error: 'Upstream provider API key is not configured on the server.' });
+          return;
+        }
+        const dispatched = await processDueOrderBatches({
+          store,
+          luvsmmCfg,
+          fetchImpl: deps?.fetchImpl,
+          limit: 30,
+        });
+        const synced = await syncBatchedOrdersProgress({
+          store,
+          luvsmmCfg,
+          fetchImpl: deps?.fetchImpl,
+          source: 'provider_sync',
+        });
+        const refreshed = await store.listAllOrdersForAdmin(200);
+        sendJson(res, 200, {
+          ...dispatched,
+          syncedBatches: synced.syncedBatches,
+          orders: refreshed,
+        });
+        return;
+      }
+
+      if (action === 'dispatch_batch_now') {
+        if (!luvsmmCfg) {
+          sendJson(res, 503, { error: 'Upstream provider API key is not configured on the server.' });
+          return;
+        }
+        const batchId = Number(body?.batchId);
+        const orderId = Number(body?.orderId);
+        if (!Number.isSafeInteger(batchId) || batchId <= 0 || !Number.isSafeInteger(orderId) || orderId <= 0) {
+          sendJson(res, 400, { error: 'Invalid batchId or orderId.' });
+          return;
+        }
+        const result = await processDueOrderBatches({
+          store,
+          luvsmmCfg,
+          fetchImpl: deps?.fetchImpl,
+          batchId,
+          forceNow: true,
+        });
+        await store.logAdminAction({
+          actorEmail: auth.admin.email,
+          action: 'admin_dispatch_batch_now',
+          targetType: 'order_batch',
+          targetId: String(batchId),
+          details: { orderId, dispatchedCount: result.dispatchedCount, failedCount: result.failedCount },
+        });
+        const [batches, orders] = await Promise.all([
+          store.listOrderBatches(orderId),
+          store.listAllOrdersForAdmin(200),
+        ]);
+        sendJson(res, 200, { ...result, batches, orders });
+        return;
+      }
+
+      if (action === 'cancel_scheduled_batches') {
+        const orderId = Number(body?.orderId);
+        if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+          sendJson(res, 400, { error: 'Invalid orderId.' });
+          return;
+        }
+        const cancelled = await store.cancelScheduledBatchesForOrder(orderId, auth.admin.email);
+        const [batches, orders] = await Promise.all([
+          store.listOrderBatches(orderId),
+          store.listAllOrdersForAdmin(200),
+        ]);
+        sendJson(res, 200, { cancelledCount: cancelled.cancelledCount, batches, orders });
+        return;
+      }
+
       if (action === 'sync_provider') {
         if (!luvsmmCfg) {
           sendJson(res, 503, { error: 'LUVSMM_API_KEY is not configured on the server.' });
           return;
         }
-        const targetId = body?.orderId !== undefined ? Number(body.orderId) : undefined;
+        const targetId = body?.orderId !== undefined ? Number(body?.orderId) : undefined;
+        const batchSync = await syncBatchedOrdersProgress({
+          store,
+          luvsmmCfg,
+          fetchImpl: deps?.fetchImpl,
+          orderId: targetId,
+          source: 'provider_sync',
+        });
         const allOrders = await store.listAllOrdersForAdmin(200);
-        const candidates = allOrders.filter((o) => {
-          if (targetId && o.id !== targetId) return false;
-          return (
+        const candidates = [];
+        for (const o of allOrders) {
+          if (targetId && o.id !== targetId) continue;
+          if (o.batchSummary && o.batchSummary.totalBatches > 0) continue;
+          if (
             Boolean(o.providerOrderId) &&
             o.status !== 'Completed' &&
             o.status !== 'Cancelled' &&
             o.status !== 'Failed'
-          );
-        });
+          ) {
+            candidates.push(o);
+          }
+        }
         if (candidates.length === 0) {
-          sendJson(res, 200, { syncedCount: 0, statusChangedCount: 0, orders: allOrders });
+          sendJson(res, 200, {
+            syncedCount: batchSync.syncedBatches,
+            statusChangedCount: 0,
+            orders: allOrders,
+          });
           return;
         }
 
@@ -708,13 +812,19 @@ export async function handleAdmin(
       if (action === 'recheck_all_unpaid') {
         const current = await store.listAllPaymentsForAdmin(150);
         const candidates = current.sessions
-          .filter((s) => s.status !== 'paid' && s.mode === 'famgateway' && Boolean(s.externalOrderId))
+          .filter(
+            (s) =>
+              s.status !== 'paid' &&
+              s.status !== 'cancelled' &&
+              s.mode === 'famgateway' &&
+              Boolean(s.externalOrderId)
+          )
           .slice(0, 20);
         const results = [];
         let creditedCount = 0;
         for (const row of candidates) {
           const session = await store.getSession(row.sessionId);
-          if (!session || session.status === 'paid') continue;
+          if (!session || session.status === 'paid' || session.status === 'cancelled') continue;
           const result = await reconcileFamGatewaySession({
             session,
             store,
@@ -737,6 +847,35 @@ export async function handleAdmin(
           checkedCount: results.length,
           creditedCount,
           results,
+          sessions: refreshed.sessions,
+          ledger: refreshed.ledger,
+          telemetry,
+        });
+        return;
+      }
+
+      if (action === 'cancel_session') {
+        const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+        if (!/^[a-zA-Z0-9_-]{6,64}$/.test(sessionId)) {
+          sendJson(res, 400, { error: 'Invalid sessionId.' });
+          return;
+        }
+        const reason =
+          typeof body?.reason === 'string' ? body.reason.trim().slice(0, 200) : undefined;
+        const cancelled = await store.cancelPaymentSession({
+          sessionId,
+          actorEmail: auth.admin.email,
+          reason,
+        });
+        if (!cancelled.ok) {
+          sendJson(res, 400, { error: cancelled.error || 'Unable to cancel transaction.' });
+          return;
+        }
+        const refreshed = await store.listAllPaymentsForAdmin(150);
+        const telemetry = buildPaymentTelemetrySummary(refreshed.ledger);
+        sendJson(res, 200, {
+          ok: true,
+          status: 'cancelled',
           sessions: refreshed.sessions,
           ledger: refreshed.ledger,
           telemetry,
@@ -1233,6 +1372,27 @@ export async function handleAdmin(
             ? body.description.trim().slice(0, 1000)
             : 'Managed advertising & creator promotion campaign.',
         isActive,
+        autoBatchEnabled: Boolean(body?.autoBatchEnabled),
+        batchSize:
+          body?.batchSize !== undefined && body?.batchSize !== null && body?.batchSize !== ''
+            ? Math.max(1, Math.floor(Number(body.batchSize)))
+            : null,
+        batchIntervalMinutes:
+          body?.batchIntervalMinutes !== undefined &&
+          body?.batchIntervalMinutes !== null &&
+          body?.batchIntervalMinutes !== ''
+            ? Math.max(1, Math.min(1440, Math.floor(Number(body.batchIntervalMinutes))))
+            : null,
+        batchJitterPercent:
+          body?.batchJitterPercent !== undefined && body?.batchJitterPercent !== ''
+            ? Math.max(0, Math.min(40, Math.round(Number(body.batchJitterPercent))))
+            : 0,
+        batchMinQuantity:
+          body?.batchMinQuantity !== undefined &&
+          body?.batchMinQuantity !== null &&
+          body?.batchMinQuantity !== ''
+            ? Math.max(1, Math.min(min, Math.floor(Number(body.batchMinQuantity))))
+            : null,
       });
       await store.logAdminAction({
         actorEmail: auth.admin.email,
@@ -1252,7 +1412,7 @@ export async function handleAdmin(
       return;
     }
 
-    if (route === 'luvsmm' && req.method === 'GET') {
+    if ((route === 'provider' || route === 'luvsmm') && req.method === 'GET') {
       if (!luvsmmCfg) {
         sendJson(res, 200, { configured: false, balance: null, services: [] });
         return;

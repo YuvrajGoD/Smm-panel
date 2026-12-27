@@ -154,12 +154,12 @@ export const SAMPLE_RATES = [
 ];
 
 export const COMPARISON_ROWS = [
-  { feature: 'Pricing Tier', luvsmm: 'Available inside dashboard after sign in', retail: 'Public retail markup' },
-  { feature: 'Average Order Start Time', luvsmm: '< 2.4 seconds API Dispatch', retail: '2–24 hours manual queue' },
-  { feature: 'Refill & Drop Protection', luvsmm: '1-Click Auto-Refill (30d to Lifetime)', retail: 'Manual tickets, frequent delays' },
-  { feature: 'Indian Payment Gateways', luvsmm: 'UPI, Paytm QR, PhonePe, GPay (0% fee)', retail: 'Limited cards or high FX fees' },
-  { feature: 'Reseller REST API v2.0', luvsmm: 'Included free with Child Panel sync', retail: 'Restricted or extra monthly add-on' },
-  { feature: 'Support Availability', luvsmm: '24/7 Live Engineers & WhatsApp Desk', retail: 'Canned email replies (48h+)' },
+  { feature: 'Pricing Tier', pulsesmm: 'Available inside dashboard after sign in', retail: 'Public retail markup' },
+  { feature: 'Average Order Start Time', pulsesmm: '< 2.4 seconds API Dispatch', retail: '2–24 hours manual queue' },
+  { feature: 'Refill & Drop Protection', pulsesmm: '1-Click Auto-Refill (30d to Lifetime)', retail: 'Manual tickets, frequent delays' },
+  { feature: 'Indian Payment Gateways', pulsesmm: 'UPI, Paytm QR, PhonePe, GPay (0% fee)', retail: 'Limited cards or high FX fees' },
+  { feature: 'Reseller REST API v2.0', pulsesmm: 'Included free with Child Panel sync', retail: 'Restricted or extra monthly add-on' },
+  { feature: 'Support Availability', pulsesmm: '24/7 Live Engineers & WhatsApp Desk', retail: 'Canned email replies (48h+)' },
 ];
 
 export const TESTIMONIALS = [
@@ -284,7 +284,7 @@ export const FAQ_ITEMS: Record<(typeof FAQ_CATEGORIES)[number], { q: string; a: 
     },
     {
       q: 'What minimum deposit is required to start?',
-      a: 'There are no registration fees or mandatory monthly commitments. You can deposit as little as ₹10 via UPI/Paytm QR or test the workflow right inside our interactive dashboard.',
+      a: 'There are no registration fees or mandatory monthly commitments. You can deposit as little as ₹200 via UPI/Paytm QR or test the workflow right inside our interactive dashboard.',
     },
     {
       q: 'Are deposits credited automatically?',

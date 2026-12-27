@@ -95,9 +95,18 @@ export function toPublicService(service: SmmService): PublicSmmService {
     providerServiceId: _providerServiceId,
     providerRatePer1kInr: _providerRatePer1kInr,
     markupPercent: _markupPercent,
+    autoBatchEnabled: _autoBatchEnabled,
+    batchSize: _batchSize,
+    batchIntervalMinutes: _batchIntervalMinutes,
+    batchJitterPercent: _batchJitterPercent,
+    batchMinQuantity,
     ...publicFields
   } = service;
-  return { ...publicFields, cancel: false };
+  const curveMinQty =
+    typeof batchMinQuantity === 'number' && Number.isFinite(batchMinQuantity) && batchMinQuantity > 0
+      ? Math.max(1, Math.min(publicFields.min, Math.floor(batchMinQuantity)))
+      : publicFields.min;
+  return { ...publicFields, cancel: false, curveMinQty };
 }
 
 export function toCustomerSafeOrder(order: SmmOrder): SmmOrder {
@@ -111,6 +120,7 @@ export function toCustomerSafeOrder(order: SmmOrder): SmmOrder {
     dispatchStatus: _dispatchStatus,
     providerCostInr: _providerCostInr,
     profitInr: _profitInr,
+    batchSummary: _batchSummary,
     ...customerSafe
   } = order;
   if (customerSafe.status === 'Completed') {

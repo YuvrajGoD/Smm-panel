@@ -202,21 +202,39 @@ export function createMockPgPool(
       return { rows: [], rowCount: 0 };
     }
 
-    if (sql.includes('FROM payment_sessions') && sql.includes("WHERE uid = $1 AND status <> 'paid'")) {
+    if (
+      sql.includes('FROM payment_sessions') &&
+      (sql.includes("WHERE uid = $1 AND status <> 'paid'") ||
+        sql.includes("WHERE uid = $1 AND status NOT IN ('paid', 'cancelled')"))
+    ) {
       const uid = String(values[0]);
       const limit = Number(values[1] ?? 5);
       const rows = Array.from(db.paymentSessions.values())
-        .filter((r) => r.uid === uid && r.status !== 'paid')
+        .filter((r) => r.uid === uid && r.status !== 'paid' && r.status !== 'cancelled')
         .sort((a, b) => new Date(b.created_at as Date).getTime() - new Date(a.created_at as Date).getTime())
         .slice(0, limit)
         .map((r) => ({ ...r }));
       return { rows, rowCount: rows.length };
     }
 
+    if (sql.includes('SELECT session_id, status, external_order_id, amount_paise') && sql.includes('FROM payment_sessions')) {
+      const row = db.paymentSessions.get(String(values[0]));
+      return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
+    }
+
     if (sql.startsWith('UPDATE payment_sessions') && sql.includes("SET status = 'expired'")) {
       const row = db.paymentSessions.get(String(values[0]));
       if (row && row.status === 'pending') {
         row.status = 'expired';
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+
+    if (sql.startsWith('UPDATE payment_sessions') && sql.includes("SET status = 'cancelled'")) {
+      const row = db.paymentSessions.get(String(values[0]));
+      if (row && row.status !== 'paid' && row.status !== 'cancelled') {
+        row.status = 'cancelled';
         return { rows: [], rowCount: 1 };
       }
       return { rows: [], rowCount: 0 };
@@ -1246,7 +1264,9 @@ export function createMockPgPool(
     }
 
     if (sql.includes('AS unpaid_qr_sessions FROM payment_sessions')) {
-      const cnt = Array.from(db.paymentSessions.values()).filter((s) => s.status !== 'paid').length;
+      const cnt = Array.from(db.paymentSessions.values()).filter(
+        (s) => s.status !== 'paid' && s.status !== 'cancelled'
+      ).length;
       return { rows: [{ unpaid_qr_sessions: cnt }], rowCount: 1 };
     }
 
@@ -1302,6 +1322,10 @@ export function createMockPgPool(
         .filter((r) => r.uid === String(values[0]))
         .map((r) => ({ ...r }));
       return { rows, rowCount: rows.length };
+    }
+
+    if (sql.includes('order_batches')) {
+      return { rows: [], rowCount: 0 };
     }
 
     throw new Error(`Unhandled mock SQL query: ${sql}`);
@@ -1982,4 +2006,95 @@ test('[MOCKED POOL] applyManualAdjustmentAtomic updates matching payment_session
   const afterOverview = await store.getAdminOverviewStats();
   assert.equal(afterOverview.unpaidQrSessions, 0);
 });
+
+test('cancelPaymentSession marks pending QR session cancelled, excludes it from unpaid counts, and rejects paid sessions', async () => {
+  const { pool, state } = createMockPgPool();
+  const store = new NeonPaymentStore(pool);
+
+  await store.saveSession(
+    makeSession({
+      sessionId: 'QR_CANCEL_01',
+      uid: 'user_cancel_test',
+      email: 'cancel@example.com',
+      mode: 'famgateway',
+      externalOrderId: 'FG_CANCEL_01',
+      amountInr: 150,
+      amountPaise: 15000,
+      payableAmountInr: 150,
+      payableAmountPaise: 15000,
+      bonusRate: 0,
+      bonusInr: 0,
+      bonusPaise: 0,
+      totalCreditInr: 150,
+      totalCreditPaise: 15000,
+      status: 'pending',
+    })
+  );
+
+  await store.saveSession(
+    makeSession({
+      sessionId: 'QR_PAID_KEEP',
+      uid: 'user_cancel_test',
+      email: 'cancel@example.com',
+      mode: 'famgateway',
+      externalOrderId: 'FG_PAID_KEEP',
+      amountInr: 200,
+      amountPaise: 20000,
+      payableAmountInr: 200,
+      payableAmountPaise: 20000,
+      bonusRate: 0,
+      bonusInr: 0,
+      bonusPaise: 0,
+      totalCreditInr: 200,
+      totalCreditPaise: 20000,
+      status: 'paid',
+    })
+  );
+
+  const beforeOverview = await store.getAdminOverviewStats();
+  assert.equal(beforeOverview.unpaidQrSessions, 1);
+
+  const cancelRes = await store.cancelPaymentSession({
+    sessionId: 'QR_CANCEL_01',
+    actorEmail: 'admin@reseller.local',
+  });
+  assert.equal(cancelRes.ok, true);
+  assert.equal(cancelRes.status, 'cancelled');
+  assert.equal(state.paymentSessions.get('QR_CANCEL_01')?.status, 'cancelled');
+
+  // Idempotent on already cancelled session
+  const repeatRes = await store.cancelPaymentSession({
+    sessionId: 'QR_CANCEL_01',
+    actorEmail: 'admin@reseller.local',
+  });
+  assert.equal(repeatRes.ok, true);
+  assert.equal(repeatRes.status, 'cancelled');
+
+  // Excluded from unpaid counts and recent unpaid sessions
+  const afterOverview = await store.getAdminOverviewStats();
+  assert.equal(afterOverview.unpaidQrSessions, 0);
+  const recentUnpaid = await store.listRecentUnpaidSessionsForUid('user_cancel_test', 5);
+  assert.equal(recentUnpaid.length, 0);
+
+  // Rejects cancelling an already-paid session
+  const paidRes = await store.cancelPaymentSession({
+    sessionId: 'QR_PAID_KEEP',
+    actorEmail: 'admin@reseller.local',
+  });
+  assert.equal(paidRes.ok, false);
+  assert.equal(state.paymentSessions.get('QR_PAID_KEEP')?.status, 'paid');
+
+  // Auto-credit rejects cancelled session
+  const creditRes = await store.applyServerVerifiedCreditAtomic({
+    sessionId: 'QR_CANCEL_01',
+    gatewayOrderId: 'FG_CANCEL_01',
+    transactionReference: 'UTR_SHOULD_NOT_CREDIT',
+    verifiedAmountPaise: 15000,
+    currency: 'INR',
+    source: 'webhook',
+  });
+  assert.equal(creditRes.outcome, 'mismatch');
+  assert.equal(creditRes.reason, 'session_cancelled');
+});
+
 
