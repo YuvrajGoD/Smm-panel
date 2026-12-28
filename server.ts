@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
   handleCheckQrStatus,
@@ -33,6 +34,93 @@ const isProdEnv = process.env.NODE_ENV === 'production';
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
+const COMPRESSIBLE_CONTENT_TYPE_RE =
+  /^(?:text\/|application\/(?:json|javascript|ecmascript|xml)|image\/svg\+xml)/i;
+
+function compressResponseMiddleware(req: Request, res: Response, next: NextFunction): void {
+  if (req.method === 'HEAD') {
+    next();
+    return;
+  }
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!/\bgzip\b/i.test(acceptEncoding)) {
+    next();
+    return;
+  }
+
+  const chunks: Buffer[] = [];
+  let totalLength = 0;
+  let bypassed = false;
+  let ended = false;
+
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+
+  const shouldCompress = () => {
+    if (res.getHeader('Content-Encoding')) return false;
+    const ct = String(res.getHeader('Content-Type') || '');
+    return COMPRESSIBLE_CONTENT_TYPE_RE.test(ct);
+  };
+
+  res.write = function (chunk: unknown, ...args: unknown[]): boolean {
+    if (bypassed || ended) {
+      return (origWrite as (...a: unknown[]) => boolean)(chunk, ...args);
+    }
+    const encoding = typeof args[0] === 'string' ? (args[0] as BufferEncoding) : 'utf8';
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), encoding);
+    chunks.push(buf);
+    totalLength += buf.length;
+    if (totalLength > 2 * 1024 * 1024 || !shouldCompress()) {
+      bypassed = true;
+      for (const part of chunks) {
+        (origWrite as (b: Buffer) => boolean)(part);
+      }
+      chunks.length = 0;
+    }
+    return true;
+  } as Response['write'];
+
+  res.end = function (chunk?: unknown, ...args: unknown[]): Response {
+    if (ended) return res;
+    ended = true;
+    if (bypassed) {
+      return (origEnd as (...a: unknown[]) => Response)(chunk, ...args);
+    }
+    if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
+      const encoding = typeof args[0] === 'string' ? (args[0] as BufferEncoding) : 'utf8';
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), encoding);
+      chunks.push(buf);
+      totalLength += buf.length;
+    }
+    const combined = Buffer.concat(chunks);
+    chunks.length = 0;
+
+    if (combined.length < 1024 || !shouldCompress()) {
+      if (combined.length > 0) {
+        return (origEnd as (b: Buffer) => Response)(combined);
+      }
+      return (origEnd as () => Response)();
+    }
+
+    zlib.gzip(combined, { level: zlib.constants.Z_BEST_SPEED }, (err, compressed) => {
+      if (err || compressed.length >= combined.length) {
+        (origEnd as (b: Buffer) => Response)(combined);
+        return;
+      }
+      res.removeHeader('Content-Length');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(compressed.length));
+      (origEnd as (b: Buffer) => Response)(compressed);
+    });
+    return res;
+  } as Response['end'];
+
+  next();
+}
+
+app.use(compressResponseMiddleware);
+
 app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -45,7 +133,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
       "default-src 'self'; script-src 'self' https://apis.google.com https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.gstatic.com https://famgateway.in https://*.google.com; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/; object-src 'none'; base-uri 'self';"
     );
   }
-  if (req.path.startsWith('/api/')) {
+  if (req.path.startsWith('/api/') && !(req.method === 'GET' && req.path === '/api/catalog')) {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
   }
@@ -187,12 +275,30 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '365d',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+          }
+        },
+      })
+    );
     app.get('*', (req: Request, res: Response) => {
       if (req.path.startsWith('/api/')) {
         res.status(404).json({ error: 'API route not found.' });
         return;
       }
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useDeferredValue, useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, Search } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
 import { BLOG_ARTICLES } from '../data/siteContent';
@@ -11,8 +11,10 @@ export const BlogIndexPage: React.FC = () => {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<'newest' | 'oldest'>('newest');
 
+  const deferredQuery = useDeferredValue(query);
+
   const articles = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     const list = BLOG_ARTICLES.filter((a) => {
       if (topic !== 'All articles' && a.category !== topic) return false;
       if (q && !`${a.title} ${a.excerpt} ${a.category}`.toLowerCase().includes(q)) return false;
@@ -21,7 +23,7 @@ export const BlogIndexPage: React.FC = () => {
     return [...list].sort((a, b) =>
       sort === 'newest' ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date)
     );
-  }, [topic, query, sort]);
+  }, [topic, deferredQuery, sort]);
 
   const featured = articles[0];
   const rest = articles.slice(1);
@@ -119,6 +121,9 @@ export const BlogIndexPage: React.FC = () => {
                   <img
                     src={featured.coverImage}
                     alt={featured.title}
+                    width={800}
+                    height={520}
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="w-full h-64 lg:h-full object-cover"
                   />
@@ -158,6 +163,10 @@ export const BlogIndexPage: React.FC = () => {
                     <img
                       src={art.coverImage}
                       alt={art.title}
+                      width={600}
+                      height={352}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-44 object-cover"
                     />
@@ -231,6 +240,9 @@ export const BlogArticlePage: React.FC<{ slug: string }> = ({ slug }) => {
           <img
             src={article.coverImage}
             alt={article.title}
+            width={1200}
+            height={630}
+            decoding="async"
             referrerPolicy="no-referrer"
             className="w-full h-auto max-h-[420px] object-cover"
           />

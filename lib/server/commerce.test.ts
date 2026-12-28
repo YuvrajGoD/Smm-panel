@@ -10,7 +10,7 @@ import { NeonPaymentStore } from './neonPaymentStore.ts';
 import { createMockPgPool } from './neonPaymentStore.test.ts';
 import { isProductionDatabaseMissing, type QrSessionRecord } from './paymentStore.ts';
 import { clearRateLimitsForTests, type ApiRequest, type ApiResponse } from './security.ts';
-import { handleCatalog, handleCronSync } from './siteHandlers.ts';
+import { handleCatalog, handleCronSync, invalidateCatalogCache } from './siteHandlers.ts';
 
 function makeSession(overrides: Partial<QrSessionRecord> = {}): QrSessionRecord {
   const now = Date.now();
@@ -639,3 +639,147 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
     else process.env.CRON_SECRET = prevCron;
   }
 });
+
+test('[MOCKED POOL] Performance optimizations: catalog Cache-Control header, batch lookup eliminates N+1 sync queries, and batch claims use single WHERE ANY query', async () => {
+  clearRateLimitsForTests();
+  const prevCron = process.env.CRON_SECRET;
+  process.env.CRON_SECRET = 'perf_cron_secret_123456';
+  try {
+    const { pool } = createMockPgPool();
+    const store = new NeonPaymentStore(pool);
+
+    // 1) Catalog sends public SWR Cache-Control header
+    const catRes = makeRes();
+    await handleCatalog(makeReq({ method: 'GET' }), catRes.res, { store });
+    assert.equal(catRes.statusCode, 200);
+    assert.equal(
+      catRes.headers.get('cache-control'),
+      'public, max-age=60, s-maxage=120, stale-while-revalidate=300'
+    );
+
+    // 2) Private endpoints strictly keep no-store cache isolation header
+    const ordersUnauth = makeRes();
+    await handleOrders(makeReq({ method: 'GET' }), ordersUnauth.res, {
+      store,
+      verifyUser: async () => null,
+    });
+    assert.equal(ordersUnauth.statusCode, 401);
+    assert.match(ordersUnauth.headers.get('cache-control') || '', /no-store/);
+    assert.match(ordersUnauth.headers.get('cache-control') || '', /private/);
+
+    // 3) Cron sync uses listBatchedOrderIds instead of N+1 listOrderBatches per candidate order
+    await store.saveSession(makeSession({ sessionId: 'QRPERF01', externalOrderId: 'FG_PERF_1' }));
+    await store.applyServerVerifiedCreditAtomic({
+      sessionId: 'QRPERF01',
+      gatewayOrderId: 'FG_PERF_1',
+      transactionReference: 'UTR_PERF_01',
+      verifiedAmountPaise: 250000,
+      currency: 'INR',
+      source: 'webhook',
+    });
+
+    const aliceVerify = async () => ({ uid: 'user_alice', email: 'alice@example.com' });
+    for (let i = 0; i < 3; i++) {
+      const ord = makeRes();
+      await handleOrders(
+        makeReq({
+          method: 'POST',
+          rawBody: JSON.stringify({
+            action: 'create',
+            serviceId: 2068,
+            link: `https://www.instagram.com/reel/perf_${i}/`,
+            quantity: 1000,
+          }),
+        }),
+        ord.res,
+        {
+          store,
+          verifyUser: aliceVerify,
+          luvsmmConfig: { apiKey: 'k_test', apiUrl: 'https://luvsmm.com/api/v2' },
+          fetchImpl: (async () =>
+            new Response(JSON.stringify({ order: 880000 + i }), { status: 200 })) as typeof fetch,
+        }
+      );
+      assert.equal(ord.statusCode, 200);
+    }
+
+    let perOrderBatchCalls = 0;
+    let bulkBatchedIdsCalls = 0;
+    const instrumentedStore = Object.assign(Object.create(Object.getPrototypeOf(store)), store, {
+      listOrderBatches: async (orderId: number) => {
+        perOrderBatchCalls += 1;
+        return store.listOrderBatches(orderId);
+      },
+      listBatchedOrderIds: async (orderIds: number[]) => {
+        bulkBatchedIdsCalls += 1;
+        return store.listBatchedOrderIds(orderIds);
+      },
+    }) as NeonPaymentStore;
+
+    const cronRes = makeRes();
+    await handleCronSync(
+      makeReq({ method: 'GET', headers: { authorization: 'Bearer perf_cron_secret_123456' } }),
+      cronRes.res,
+      {
+        store: instrumentedStore,
+        luvsmmConfig: { apiKey: 'k_test', apiUrl: 'https://luvsmm.com/api/v2' },
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({
+              '880000': { status: 'In progress', charge: '0.20', start_count: '5', remains: '500', currency: 'USD' },
+              '880001': { status: 'In progress', charge: '0.20', start_count: '5', remains: '500', currency: 'USD' },
+              '880002': { status: 'In progress', charge: '0.20', start_count: '5', remains: '500', currency: 'USD' },
+            }),
+            { status: 200 }
+          )) as typeof fetch,
+      }
+    );
+    assert.equal(cronRes.statusCode, 200);
+    assert.equal(perOrderBatchCalls, 0);
+    assert.equal(bulkBatchedIdsCalls, 1);
+
+    // 4) NeonPaymentStore listBatchedOrderIds returns Set<number> safely for empty/populated inputs
+    const emptySet = await store.listBatchedOrderIds([]);
+    assert.equal(emptySet.size, 0);
+
+    // 5) Catalog server TTL cache + concurrent single-flight stampede guard + invalidation
+    invalidateCatalogCache();
+    let listCatalogCalls = 0;
+    const cachedStore = Object.assign(Object.create(Object.getPrototypeOf(store)), store, {
+      listCatalogServices: async (opts?: { activeOnly?: boolean }) => {
+        listCatalogCalls += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        return store.listCatalogServices(opts);
+      },
+    }) as NeonPaymentStore;
+
+    const c1 = makeRes();
+    const c2 = makeRes();
+    const c3 = makeRes();
+    await Promise.all([
+      handleCatalog(makeReq({ method: 'GET' }), c1.res, { store: cachedStore, useCache: true }),
+      handleCatalog(makeReq({ method: 'GET' }), c2.res, { store: cachedStore, useCache: true }),
+      handleCatalog(makeReq({ method: 'GET' }), c3.res, { store: cachedStore, useCache: true }),
+    ]);
+    assert.equal(c1.statusCode, 200);
+    assert.equal(c2.statusCode, 200);
+    assert.equal(c3.statusCode, 200);
+    assert.equal(listCatalogCalls, 1);
+
+    // Repeat hit within TTL uses cache (no DB call)
+    const c4 = makeRes();
+    await handleCatalog(makeReq({ method: 'GET' }), c4.res, { store: cachedStore, useCache: true });
+    assert.equal(listCatalogCalls, 1);
+
+    // Invalidation clears cache so next call refreshes from store
+    invalidateCatalogCache();
+    const c5 = makeRes();
+    await handleCatalog(makeReq({ method: 'GET' }), c5.res, { store: cachedStore, useCache: true });
+    assert.equal(listCatalogCalls, 2);
+    invalidateCatalogCache();
+  } finally {
+    if (prevCron === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = prevCron;
+  }
+});
+

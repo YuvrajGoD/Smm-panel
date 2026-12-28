@@ -242,6 +242,10 @@ CREATE INDEX IF NOT EXISTS idx_smm_orders_uid_created
 CREATE INDEX IF NOT EXISTS idx_smm_orders_dispatch_status
   ON smm_orders (dispatch_status, status);
 
+CREATE INDEX IF NOT EXISTS idx_smm_orders_pending_sync
+  ON smm_orders (last_synced_at ASC NULLS FIRST, order_id ASC)
+  WHERE provider_order_id IS NOT NULL AND status NOT IN ('Completed', 'Cancelled', 'Failed');
+
 CREATE SEQUENCE IF NOT EXISTS order_status_history_id_seq START WITH 1;
 
 CREATE TABLE IF NOT EXISTS order_status_history (
@@ -339,6 +343,10 @@ CREATE INDEX IF NOT EXISTS idx_order_batches_due
 
 CREATE INDEX IF NOT EXISTS idx_order_batches_order_id
   ON order_batches (order_id, batch_index ASC);
+
+CREATE INDEX IF NOT EXISTS idx_order_batches_active_sync
+  ON order_batches (synced_at ASC NULLS FIRST, batch_id ASC)
+  WHERE status IN ('dispatched', 'partial') AND provider_order_id IS NOT NULL;
 
 DO $$
 BEGIN

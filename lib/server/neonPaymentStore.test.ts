@@ -595,6 +595,15 @@ export function createMockPgPool(
       return { rows: [], rowCount: 0 };
     }
 
+    if (sql.includes('FROM smm_orders WHERE order_id = ANY($1::bigint[])')) {
+      const ids = Array.isArray(values[0]) ? (values[0] as unknown[]).map(Number) : [];
+      const rows = ids
+        .map((id) => db.smmOrders.get(id))
+        .filter((r): r is Record<string, unknown> => Boolean(r))
+        .map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+
     if (sql.includes('FROM smm_orders WHERE order_id = $1') && !sql.includes('uid =')) {
       const row = db.smmOrders.get(Number(values[0]));
       return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };

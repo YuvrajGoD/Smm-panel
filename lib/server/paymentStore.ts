@@ -370,6 +370,7 @@ export interface PaymentStore {
   // Automated organic batch delivery queue
   createOrderBatches(orderId: number, batches: PlannedBatch[]): Promise<OrderBatchRecord[]>;
   listOrderBatches(orderId: number): Promise<OrderBatchRecord[]>;
+  listBatchedOrderIds(orderIds: number[]): Promise<Set<number>>;
   claimDueOrderBatches(
     limit?: number,
     options?: { batchId?: number; forceNow?: boolean }
@@ -1822,6 +1823,15 @@ export class EphemeralSerializedStore implements PaymentStore {
   async listOrderBatches(orderId: number): Promise<OrderBatchRecord[]> {
     const list = this.batchesByOrderId.get(orderId) ?? [];
     return [...list].sort((a, b) => a.batchIndex - b.batchIndex).map((b) => ({ ...b }));
+  }
+
+  async listBatchedOrderIds(orderIds: number[]): Promise<Set<number>> {
+    const batched = new Set<number>();
+    for (const id of orderIds) {
+      const list = this.batchesByOrderId.get(id);
+      if (list && list.length > 0) batched.add(id);
+    }
+    return batched;
   }
 
   async claimDueOrderBatches(

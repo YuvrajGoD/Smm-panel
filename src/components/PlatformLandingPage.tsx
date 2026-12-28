@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Lock } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
+import { PLATFORM_PAGES } from '../data/siteContent';
 import type { PlatformPageConfig } from '../types/smm';
 import { calculateMinimumOrderCost, formatCurrency } from '../utils/panelLogic';
 
@@ -8,9 +9,13 @@ const PLATFORM_SWITCH_LINKS = [
   { label: 'Instagram', href: '/instagram-smm-panel' },
 ];
 
-export const PlatformLandingPage: React.FC<{ config: PlatformPageConfig }> = ({ config }) => {
+export const PlatformLandingPage: React.FC<{ slug?: string; config?: PlatformPageConfig }> = ({ slug, config: explicitConfig }) => {
   const { user, navigate, currency, setLoginModalOpen, catalogServices } = usePanel();
   const [openFaq, setOpenFaq] = React.useState<number | null>(0);
+  const config =
+    explicitConfig ||
+    (slug ? PLATFORM_PAGES[slug === '/youtube-views' ? '/youtube-smm-panel' : slug] : undefined) ||
+    PLATFORM_PAGES['/instagram-smm-panel'];
   const matchingServices = catalogServices.filter((s) => s.platform === config.platform);
 
   const handleOrderAction = (svcId?: number) => {

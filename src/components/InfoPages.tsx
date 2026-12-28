@@ -177,6 +177,10 @@ export const AboutPage: React.FC = () => {
         <img
           src={ASSETS.authorSarthak}
           alt="Sarthak Singla"
+          width={96}
+          height={96}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           className="h-24 w-24 rounded-2xl object-cover border border-slate-200 shrink-0"
         />
@@ -533,6 +537,9 @@ export const AuthorPage: React.FC = () => {
         <img
           src={ASSETS.authorSarthak}
           alt="Sarthak Singla"
+          width={144}
+          height={144}
+          decoding="async"
           referrerPolicy="no-referrer"
           className="h-36 w-36 rounded-2xl object-cover border border-slate-200 shrink-0"
         />

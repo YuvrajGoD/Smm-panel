@@ -538,13 +538,22 @@ export async function syncUserOrdersWithLuvSmm(params: {
     return { orders: existingOrders, syncedCount: 0, statusChangedCount: 0 };
   }
 
+  const openOrders = existingOrders.filter(
+    (o) =>
+      (!params.targetOrderId || o.id === params.targetOrderId) &&
+      o.status !== 'Completed' &&
+      o.status !== 'Cancelled' &&
+      o.status !== 'Failed'
+  );
+  const batchedOrderSet =
+    openOrders.length > 0
+      ? await params.store.listBatchedOrderIds(openOrders.map((o) => o.id))
+      : new Set<number>();
+
   const batchedOrderIds = new Set<number>();
   const nonBatchedCandidates: SmmOrder[] = [];
-  for (const o of existingOrders) {
-    if (params.targetOrderId && o.id !== params.targetOrderId) continue;
-    if (o.status === 'Completed' || o.status === 'Cancelled' || o.status === 'Failed') continue;
-    const batches = await params.store.listOrderBatches(o.id);
-    if (batches.length > 0) {
+  for (const o of openOrders) {
+    if (batchedOrderSet.has(o.id)) {
       batchedOrderIds.add(o.id);
     } else if (o.providerOrderId) {
       nonBatchedCandidates.push(o);

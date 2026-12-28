@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useDeferredValue, useMemo, useState } from 'react';
 import {
   ArrowRight,
   ChevronDown,
@@ -48,17 +48,19 @@ export const ServicesPage: React.FC = () => {
     return ['All Categories', ...Array.from(new Set(base.map((s) => s.category)))];
   }, [catalogServices, platform]);
 
+  const deferredSearch = useDeferredValue(search);
+
   const filtered = useMemo(
     () =>
       filterAndSortServices(catalogServices, {
         platform,
         category,
-        search,
+        search: deferredSearch,
         refillOnly,
         cancelOnly,
         sort,
       }),
-    [catalogServices, platform, category, search, refillOnly, cancelOnly, sort]
+    [catalogServices, platform, category, deferredSearch, refillOnly, cancelOnly, sort]
   );
 
   const grouped = useMemo(() => groupServicesByCategory(filtered), [filtered]);

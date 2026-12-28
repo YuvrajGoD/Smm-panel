@@ -12,6 +12,7 @@ import {
 import { usePanel } from '../context/PanelContext';
 import { formatCurrency } from '../utils/panelLogic';
 import { safeHttpsUrl } from '../utils/paymentLogic';
+import { prefetchRouteChunk } from '../utils/routePrefetch';
 import { InstagramLogo, MoneyAmount } from './BrandIcons';
 
 const PRIMARY_NAV = [
@@ -71,6 +72,8 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                 <a
                   key={item.href}
                   href={item.href}
+                  onMouseEnter={() => prefetchRouteChunk(item.href)}
+                  onFocus={() => prefetchRouteChunk(item.href)}
                   onClick={(e) => handleLink(e, item.href)}
                   className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors hover:text-violet-700 relative py-1 ${
                     active ? 'text-violet-700' : 'text-slate-600'
@@ -95,6 +98,8 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                   {isAdmin && (
                     <button
                       type="button"
+                      onMouseEnter={() => prefetchRouteChunk('/admin')}
+                      onFocus={() => prefetchRouteChunk('/admin')}
                       onClick={() => navigate('/admin')}
                       className={`px-3 py-2 rounded-lg border text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                         pathname === '/admin'
@@ -107,6 +112,8 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                   )}
                   <button
                     type="button"
+                    onMouseEnter={() => prefetchRouteChunk('/dashboard')}
+                    onFocus={() => prefetchRouteChunk('/dashboard')}
                     onClick={() => navigate('/dashboard')}
                     className="anim-press inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-violet-600 text-white text-sm font-semibold hover:bg-violet-700 whitespace-nowrap shrink-0 cursor-pointer"
                   >
@@ -114,6 +121,9 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                       <img
                         src={safeHttpsUrl(user.photoURL)!}
                         alt={user.username}
+                        width={20}
+                        height={20}
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="h-5 w-5 rounded-full object-cover border border-white/40"
                       />
@@ -128,6 +138,8 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                 <>
                   <a
                     href="/signup"
+                    onMouseEnter={() => prefetchRouteChunk('/signup')}
+                    onFocus={() => prefetchRouteChunk('/signup')}
                     onClick={(e) => handleLink(e, '/signup')}
                     className="px-3 py-2 text-sm font-semibold text-slate-700 hover:text-violet-700 transition-colors whitespace-nowrap shrink-0"
                   >

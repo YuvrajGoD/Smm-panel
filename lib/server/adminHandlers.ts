@@ -48,6 +48,7 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from './security.ts';
+import { invalidateCatalogCache } from './siteHandlers.ts';
 
 const VALID_ORDER_STATUSES = new Set<OrderStatus>([
   'Pending',
@@ -1065,6 +1066,7 @@ export async function handleAdmin(
           description: existing.description,
           isActive: nextActive,
         });
+        invalidateCatalogCache();
         await store.logAdminAction({
           actorEmail: auth.admin.email,
           action: nextActive ? 'catalog_enable_service' : 'catalog_disable_service',
@@ -1263,6 +1265,7 @@ export async function handleAdmin(
           description: existing.description,
           isActive: Boolean(existing.isActive),
         });
+        invalidateCatalogCache();
         await store.logAdminAction({
           actorEmail: auth.admin.email,
           action: 'catalog_quick_update_pricing',
@@ -1394,6 +1397,7 @@ export async function handleAdmin(
             ? Math.max(1, Math.min(min, Math.floor(Number(body.batchMinQuantity))))
             : null,
       });
+      invalidateCatalogCache();
       await store.logAdminAction({
         actorEmail: auth.admin.email,
         action: 'catalog_upsert_service',

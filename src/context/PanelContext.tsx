@@ -14,6 +14,30 @@ import {
   OperationType,
 } from '../lib/firebase';
 import { getActiveCatalogServices } from '../data/services';
+
+const API_TIMEOUT_MS = 15_000;
+const CATALOG_CACHE_TTL_MS = 60_000;
+
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs = API_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const outerSignal = init.signal;
+  if (outerSignal?.aborted) {
+    controller.abort(outerSignal.reason);
+  }
+  const onOuterAbort = () => controller.abort(outerSignal?.reason);
+  outerSignal?.addEventListener('abort', onOuterAbort, { once: true });
+  const timer = globalThis.setTimeout(() => controller.abort(new Error('Request timed out')), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    globalThis.clearTimeout(timer);
+    outerSignal?.removeEventListener('abort', onOuterAbort);
+  }
+}
 import type {
   ChildPanelOrder,
   CurrencyCode,
@@ -259,7 +283,7 @@ interface PanelContextValue {
   childPanels: ChildPanelOrder[];
   catalogServices: SmmService[];
   catalogLoading: boolean;
-  refreshCatalog: () => Promise<void>;
+  refreshCatalog: (force?: boolean) => Promise<void>;
   notifications: OrderNotification[];
   dismissNotifications: (ids?: number[]) => Promise<void>;
   isAdmin: boolean;
@@ -336,6 +360,10 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [serverWallet, setServerWallet] = useState<ServerWalletSummary | null>(null);
   const lastSyncRef = useRef<number>(0);
   const lastSyncedApiKeyRef = useRef<string>('');
+  const catalogLastFetchedRef = useRef<number>(0);
+  const catalogInFlightRef = useRef<Promise<void> | null>(null);
+  const walletAbortRef = useRef<AbortController | null>(null);
+  const walletRequestSeqRef = useRef<number>(0);
 
   const setCurrency = useCallback((nextCurrency: CurrencyCode) => {
     setCurrencyState(nextCurrency);
@@ -367,7 +395,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       try {
         const idToken = await fbUser.getIdToken();
-        const res = await fetch('/api/wallet/summary', {
+        const res = await fetchWithTimeout('/api/wallet/summary', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -401,21 +429,36 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     []
   );
 
-  const refreshCatalog = useCallback(async () => {
-    setCatalogLoading(true);
-    try {
-      const res = await fetch('/api/catalog');
-      if (res.ok) {
-        const data = (await res.json()) as { services?: SmmService[] };
-        if (Array.isArray(data.services)) {
-          setCatalogServices(getActiveCatalogServices(data.services));
-        }
-      }
-    } catch {
-      // Keep bundled default active services if catalog endpoint unreachable
-    } finally {
-      setCatalogLoading(false);
+  const refreshCatalog = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (!force && catalogLastFetchedRef.current > 0 && now - catalogLastFetchedRef.current < CATALOG_CACHE_TTL_MS) {
+      return;
     }
+    if (catalogInFlightRef.current) {
+      return catalogInFlightRef.current;
+    }
+
+    const request = (async () => {
+      setCatalogLoading(true);
+      try {
+        const res = await fetchWithTimeout('/api/catalog', {}, 10_000);
+        if (res.ok) {
+          const data = (await res.json()) as { services?: SmmService[] };
+          if (Array.isArray(data.services)) {
+            setCatalogServices(getActiveCatalogServices(data.services));
+            catalogLastFetchedRef.current = Date.now();
+          }
+        }
+      } catch {
+        // Keep bundled default active services if catalog endpoint unreachable
+      } finally {
+        catalogInFlightRef.current = null;
+        setCatalogLoading(false);
+      }
+    })();
+
+    catalogInFlightRef.current = request;
+    return request;
   }, []);
 
   useEffect(() => {
@@ -425,6 +468,9 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const refreshServerWallet = useCallback(async () => {
     const fbUser = auth.currentUser;
     if (!fbUser || !fbUser.emailVerified) {
+      walletAbortRef.current?.abort();
+      walletAbortRef.current = null;
+      walletRequestSeqRef.current += 1;
       setServerWallet(null);
       setOrders([]);
       setTickets([]);
@@ -432,20 +478,34 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setNotifications([]);
       setIsAdmin(false);
       setAdminRole(null);
+      setWalletLoading(false);
       return;
     }
+
+    walletAbortRef.current?.abort();
+    const controller = new AbortController();
+    walletAbortRef.current = controller;
+    const seq = ++walletRequestSeqRef.current;
+    const targetUid = fbUser.uid;
+
     setWalletLoading(true);
     try {
       const idToken = await fbUser.getIdToken();
+      if (controller.signal.aborted || seq !== walletRequestSeqRef.current) return;
       const headers = { Authorization: `Bearer ${idToken}` };
+      const reqInit: RequestInit = { headers, signal: controller.signal };
       const [walletRes, ordersRes, ticketsRes, panelsRes, notifRes, adminRes] = await Promise.all([
-        fetch('/api/wallet/summary', { headers }),
-        fetch('/api/orders', { headers }),
-        fetch('/api/tickets', { headers }),
-        fetch('/api/child-panels', { headers }),
-        fetch('/api/notifications', { headers }),
-        fetch('/api/admin?route=session', { headers }),
+        fetchWithTimeout('/api/wallet/summary', reqInit),
+        fetchWithTimeout('/api/orders', reqInit),
+        fetchWithTimeout('/api/tickets', reqInit),
+        fetchWithTimeout('/api/child-panels', reqInit),
+        fetchWithTimeout('/api/notifications', reqInit),
+        fetchWithTimeout('/api/admin?route=session', reqInit),
       ]);
+
+      if (controller.signal.aborted || seq !== walletRequestSeqRef.current || auth.currentUser?.uid !== targetUid) {
+        return;
+      }
 
       if (walletRes.ok) {
         const walletData = (await walletRes.json()) as ServerWalletSummary;
@@ -487,9 +547,11 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       lastSyncRef.current = Date.now();
     } catch {
-      // Keep existing serverWallet on transient network hiccup so visible balance never drops to 0
+      // Ignore abort errors or transient network hiccups so visible balance never drops to 0
     } finally {
-      setWalletLoading(false);
+      if (seq === walletRequestSeqRef.current) {
+        setWalletLoading(false);
+      }
     }
   }, []);
 
@@ -630,7 +692,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!fbUser || !fbUser.emailVerified) return;
     try {
       const idToken = await fbUser.getIdToken();
-      const res = await fetch('/api/notifications', {
+      const res = await fetchWithTimeout('/api/notifications', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -657,7 +719,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!silent) setSyncingOrders(true);
       try {
         const idToken = await fbUser.getIdToken();
-        const res = await fetch('/api/orders', {
+        const res = await fetchWithTimeout('/api/orders', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -715,7 +777,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       try {
         const idToken = await fbUser.getIdToken();
-        const res = await fetch('/api/orders', {
+        const res = await fetchWithTimeout('/api/orders', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -757,7 +819,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       try {
         const idToken = await fbUser.getIdToken();
-        const res = await fetch('/api/orders', {
+        const res = await fetchWithTimeout('/api/orders', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -826,7 +888,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       try {
         const idToken = await fbUser.getIdToken();
-        const res = await fetch('/api/orders', {
+        const res = await fetchWithTimeout('/api/orders', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -889,7 +951,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!fbUser || !fbUser.emailVerified) return;
       try {
         const idToken = await fbUser.getIdToken();
-        const res = await fetch('/api/orders', {
+        const res = await fetchWithTimeout('/api/orders', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -970,7 +1032,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       try {
         const idToken = await fbUser.getIdToken();
-        const res = await fetch('/api/tickets', {
+        const res = await fetchWithTimeout('/api/tickets', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1008,7 +1070,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       try {
         const idToken = await fbUser.getIdToken();
-        const res = await fetch('/api/tickets', {
+        const res = await fetchWithTimeout('/api/tickets', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1045,7 +1107,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       try {
         const idToken = await fbUser.getIdToken();
-        const res = await fetch('/api/child-panels', {
+        const res = await fetchWithTimeout('/api/child-panels', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1123,46 +1185,87 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return profileUser;
   }, [profileUser, serverWallet]);
 
-  const value: PanelContextValue = {
-    pathname,
-    searchParams,
-    navigate,
-    currency,
-    setCurrency,
-    user: effectiveUser,
-    authReady,
-    authLoading,
-    walletLoading,
-    orders,
-    tickets,
-    childPanels,
-    catalogServices,
-    catalogLoading,
-    refreshCatalog,
-    notifications,
-    dismissNotifications,
-    isAdmin,
-    adminRole,
-    syncingOrders,
-    syncMyOrders,
-    fetchOrderDetails,
-    loginModalOpen,
-    setLoginModalOpen,
-    loginWithGoogle,
-    logout,
-    placeOrder,
-    placeMassOrders,
-    requestRefill,
-    cancelOrder,
-    regenerateApiKey,
-    createTicket,
-    replyTicket,
-    orderChildPanel,
-    serverWallet,
-    refreshServerWallet,
-    toast,
-    toasts,
-  };
+  const value = useMemo<PanelContextValue>(
+    () => ({
+      pathname,
+      searchParams,
+      navigate,
+      currency,
+      setCurrency,
+      user: effectiveUser,
+      authReady,
+      authLoading,
+      walletLoading,
+      orders,
+      tickets,
+      childPanels,
+      catalogServices,
+      catalogLoading,
+      refreshCatalog,
+      notifications,
+      dismissNotifications,
+      isAdmin,
+      adminRole,
+      syncingOrders,
+      syncMyOrders,
+      fetchOrderDetails,
+      loginModalOpen,
+      setLoginModalOpen,
+      loginWithGoogle,
+      logout,
+      placeOrder,
+      placeMassOrders,
+      requestRefill,
+      cancelOrder,
+      regenerateApiKey,
+      createTicket,
+      replyTicket,
+      orderChildPanel,
+      serverWallet,
+      refreshServerWallet,
+      toast,
+      toasts,
+    }),
+    [
+      pathname,
+      searchParams,
+      navigate,
+      currency,
+      setCurrency,
+      effectiveUser,
+      authReady,
+      authLoading,
+      walletLoading,
+      orders,
+      tickets,
+      childPanels,
+      catalogServices,
+      catalogLoading,
+      refreshCatalog,
+      notifications,
+      dismissNotifications,
+      isAdmin,
+      adminRole,
+      syncingOrders,
+      syncMyOrders,
+      fetchOrderDetails,
+      loginModalOpen,
+      loginWithGoogle,
+      logout,
+      placeOrder,
+      placeMassOrders,
+      requestRefill,
+      cancelOrder,
+      regenerateApiKey,
+      createTicket,
+      replyTicket,
+      orderChildPanel,
+      serverWallet,
+      refreshServerWallet,
+      toast,
+      toasts,
+    ]
+  );
 
   return <PanelContext.Provider value={value}>{children}</PanelContext.Provider>;
 };

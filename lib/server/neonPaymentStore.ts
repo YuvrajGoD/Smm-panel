@@ -537,6 +537,7 @@ export function getOrCreateNeonPool(databaseUrl: string): pg.Pool {
     max: 5,
     idleTimeoutMillis: 15_000,
     connectionTimeoutMillis: 15_000,
+    statement_timeout: 15_000,
     keepAlive: true,
     ssl: isLocalDatabaseUrl(databaseUrl) ? false : { rejectUnauthorized: true },
   });
@@ -1642,7 +1643,8 @@ export class NeonPaymentStore implements PaymentStore {
         // ignore cleanup error if catalog has not been populated yet
       }
       const toSeed = SMM_SERVICES;
-      for (const svc of toSeed) {
+      let batchColChecked = false;
+      const seedService = async (svc: (typeof toSeed)[number]) => {
         const providerRatePaise = Math.round((svc.providerRatePer1kInr ?? svc.ratePer1kInr) * 100);
         const customerRatePaise = Math.round(svc.ratePer1kInr * 100);
         await this.pool.query(
@@ -1720,7 +1722,10 @@ export class NeonPaymentStore implements PaymentStore {
             const code = (err as { code?: string })?.code;
             if (code === '42703') {
               try {
-                await this.ensureBatchSchema();
+                if (!batchColChecked) {
+                  batchColChecked = true;
+                  await this.ensureBatchSchema();
+                }
                 await this.pool.query(
                   `UPDATE service_catalog
                    SET batch_min_quantity = COALESCE(batch_min_quantity, $2)
@@ -1733,7 +1738,8 @@ export class NeonPaymentStore implements PaymentStore {
             }
           }
         }
-      }
+      };
+      await Promise.all(toSeed.map(seedService));
       this.catalogSeeded = true;
     })().finally(() => {
       this.catalogSeedPromise = null;
@@ -1809,6 +1815,11 @@ export class NeonPaymentStore implements PaymentStore {
     );
     await this.pool.query(
       `CREATE INDEX IF NOT EXISTS idx_order_batches_order_id ON order_batches (order_id, batch_index ASC)`
+    );
+    await this.pool.query(
+      `CREATE INDEX IF NOT EXISTS idx_order_batches_active_sync
+       ON order_batches (synced_at ASC NULLS FIRST, batch_id ASC)
+       WHERE status IN ('dispatched', 'partial') AND provider_order_id IS NOT NULL`
     );
   }
 
@@ -2382,6 +2393,23 @@ export class NeonPaymentStore implements PaymentStore {
       [orderId]
     );
     return res.rows[0] ? mapOrderRow(res.rows[0]) : null;
+  }
+
+  private async fetchOrdersMapByIds(orderIds: number[]): Promise<Map<number, SmmOrder>> {
+    const uniqueIds = Array.from(new Set(orderIds.filter((id) => Number.isSafeInteger(id) && id > 0)));
+    const map = new Map<number, SmmOrder>();
+    if (uniqueIds.length === 0) return map;
+    const res = await this.pool.query(
+      `SELECT ${ORDER_SELECT_COLUMNS}
+       FROM smm_orders
+       WHERE order_id = ANY($1::bigint[])`,
+      [uniqueIds]
+    );
+    for (const row of res.rows) {
+      const order = mapOrderRow(row);
+      map.set(order.id, order);
+    }
+    return map;
   }
 
   async adminUpdateOrderStatus(input: {
@@ -2990,6 +3018,21 @@ export class NeonPaymentStore implements PaymentStore {
     }
   }
 
+  async listBatchedOrderIds(orderIds: number[]): Promise<Set<number>> {
+    const uniqueIds = Array.from(new Set(orderIds.filter((id) => Number.isSafeInteger(id) && id > 0)));
+    if (uniqueIds.length === 0) return new Set();
+    try {
+      const res = await this.pool.query(
+        `SELECT DISTINCT order_id FROM order_batches WHERE order_id = ANY($1::bigint[])`,
+        [uniqueIds]
+      );
+      return new Set(res.rows.map((r) => Number(r.order_id)));
+    } catch (err) {
+      if ((err as { code?: string })?.code === '42P01') return new Set();
+      throw err;
+    }
+  }
+
   async claimDueOrderBatches(
     limit = 20,
     options?: { batchId?: number; forceNow?: boolean }
@@ -3039,10 +3082,11 @@ export class NeonPaymentStore implements PaymentStore {
         await client.query('COMMIT');
         inTx = false;
 
+        const batches = updateRes.rows.map(mapBatchRow);
+        const ordersMap = await this.fetchOrdersMapByIds(batches.map((b) => b.orderId));
         const out: Array<OrderBatchRecord & { order: SmmOrder }> = [];
-        for (const row of updateRes.rows) {
-          const batch = mapBatchRow(row);
-          const order = await this.getOrderByIdForAdmin(batch.orderId);
+        for (const batch of batches) {
+          const order = ordersMap.get(batch.orderId);
           if (order && order.status !== 'Cancelled') {
             out.push({ ...batch, order });
           }
@@ -3110,14 +3154,11 @@ export class NeonPaymentStore implements PaymentStore {
                LIMIT $1`,
               [safeLimit]
             );
+      const batches = res.rows.map(mapBatchRow);
+      const ordersMap = await this.fetchOrdersMapByIds(batches.map((b) => b.orderId));
       const out: Array<OrderBatchRecord & { order: SmmOrder }> = [];
-      const orderCache = new Map<number, SmmOrder | null>();
-      for (const row of res.rows) {
-        const batch = mapBatchRow(row);
-        if (!orderCache.has(batch.orderId)) {
-          orderCache.set(batch.orderId, await this.getOrderByIdForAdmin(batch.orderId));
-        }
-        const order = orderCache.get(batch.orderId);
+      for (const batch of batches) {
+        const order = ordersMap.get(batch.orderId);
         if (order) out.push({ ...batch, order });
       }
       return out;

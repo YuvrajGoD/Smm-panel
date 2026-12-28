@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import QRCode from 'qrcode';
 import {
   AlertCircle,
   CheckCircle2,
@@ -509,6 +508,7 @@ export const AddFundsPanel: React.FC = () => {
       const safeUpi = safeUpiUri(data.upiDeepLink) || undefined;
       const safeCheckout = safeHttpsUrl(data.checkoutUrl) || undefined;
       if (!qrImageUrl && safeUpi) {
+        const QRCode = (await import('qrcode')).default;
         qrImageUrl = await QRCode.toDataURL(safeUpi, {
           width: 240,
           margin: 2,
@@ -812,20 +812,25 @@ export const AddFundsPanel: React.FC = () => {
                     <img
                       src={safeQrImageUrl(qrSession.qrImageUrl) || undefined}
                       alt={`UPI QR code to pay ₹${(qrSession.payableAmountInr ?? qrSession.amountInr).toFixed(2)}`}
+                      width={220}
+                      height={220}
+                      decoding="async"
                       onError={() => {
                         const safeFallbackUpi = safeUpiUri(qrSession.upiDeepLink);
                         if (safeFallbackUpi && !qrSession.qrImageUrl.startsWith('data:')) {
-                          void QRCode.toDataURL(safeFallbackUpi, {
-                            width: 240,
-                            margin: 2,
-                            color: { dark: '#0f172a', light: '#ffffff' },
-                          }).then((dataUrl) => {
-                            setQrSession((prev) =>
-                              prev && prev.sessionId === qrSession.sessionId
-                                ? { ...prev, qrImageUrl: dataUrl }
-                                : prev
-                            );
-                          });
+                          void import('qrcode').then(({ default: QRCode }) =>
+                            QRCode.toDataURL(safeFallbackUpi, {
+                              width: 240,
+                              margin: 2,
+                              color: { dark: '#0f172a', light: '#ffffff' },
+                            }).then((dataUrl) => {
+                              setQrSession((prev) =>
+                                prev && prev.sessionId === qrSession.sessionId
+                                  ? { ...prev, qrImageUrl: dataUrl }
+                                  : prev
+                              );
+                            })
+                          );
                         }
                       }}
                       className={`w-full h-full object-contain ${

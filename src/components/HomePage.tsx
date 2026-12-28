@@ -14,7 +14,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
-import { PAYMENT_GATEWAYS, TESTIMONIALS } from '../data/siteContent';
+import { PAYMENT_GATEWAYS, TESTIMONIALS } from '../data/homeContent';
 import { calculateMinimumOrderCost, formatCurrency } from '../utils/panelLogic';
 import { InstagramLogo, MoneyAmount } from './BrandIcons';
 import { ScrollReveal } from './ScrollReveal';

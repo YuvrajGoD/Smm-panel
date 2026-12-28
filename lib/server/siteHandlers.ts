@@ -22,11 +22,26 @@ import {
 } from './security.ts';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const CATALOG_CACHE_TTL_MS = 30_000;
+const CATALOG_CACHE_CONTROL = 'public, max-age=60, s-maxage=120, stale-while-revalidate=300';
+
+let catalogCacheEntry: { services: ReturnType<typeof toPublicService>[]; expiresAt: number } | null = null;
+let catalogInFlightPromise: Promise<ReturnType<typeof toPublicService>[]> | null = null;
+
+export function invalidateCatalogCache(): void {
+  catalogCacheEntry = null;
+  catalogInFlightPromise = null;
+}
+
+async function fetchPublicCatalogUncached(store: PaymentStore): Promise<ReturnType<typeof toPublicService>[]> {
+  const services = await store.listCatalogServices({ activeOnly: true });
+  return services.map(toPublicService);
+}
 
 export async function handleCatalog(
   req: ApiRequest,
   res: ApiResponse,
-  deps?: { store?: PaymentStore }
+  deps?: { store?: PaymentStore; useCache?: boolean }
 ): Promise<void> {
   if (req.method !== 'GET') {
     sendJson(res, 405, { error: 'Method not allowed.' });
@@ -39,31 +54,83 @@ export async function handleCatalog(
     return;
   }
 
+  const useCache = deps?.useCache ?? !deps?.store;
+  const now = Date.now();
+  if (useCache && catalogCacheEntry && catalogCacheEntry.expiresAt > now) {
+    sendJson(
+      res,
+      200,
+      {
+        services: catalogCacheEntry.services,
+        totalActive: catalogCacheEntry.services.length,
+      },
+      { cacheControl: CATALOG_CACHE_CONTROL }
+    );
+    return;
+  }
+
   const store = deps?.store ?? getPaymentStore();
   try {
-    const services = await store.listCatalogServices({ activeOnly: true });
-    const publicServices = services.map(toPublicService);
-    sendJson(res, 200, {
-      services: publicServices,
-      totalActive: publicServices.length,
-    });
+    let publicServices: ReturnType<typeof toPublicService>[];
+    if (useCache) {
+      if (!catalogInFlightPromise) {
+        catalogInFlightPromise = fetchPublicCatalogUncached(store)
+          .then((result) => {
+            catalogCacheEntry = {
+              services: result,
+              expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+            };
+            return result;
+          })
+          .finally(() => {
+            catalogInFlightPromise = null;
+          });
+      }
+      publicServices = await catalogInFlightPromise;
+    } else {
+      publicServices = await fetchPublicCatalogUncached(store);
+    }
+    sendJson(
+      res,
+      200,
+      {
+        services: publicServices,
+        totalActive: publicServices.length,
+      },
+      { cacheControl: CATALOG_CACHE_CONTROL }
+    );
   } catch {
     await new Promise((resolve) => setTimeout(resolve, 250));
     try {
-      const services = await store.listCatalogServices({ activeOnly: true });
-      const publicServices = services.map(toPublicService);
-      sendJson(res, 200, {
-        services: publicServices,
-        totalActive: publicServices.length,
-      });
+      const publicServices = await fetchPublicCatalogUncached(store);
+      if (useCache) {
+        catalogCacheEntry = {
+          services: publicServices,
+          expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+        };
+      }
+      sendJson(
+        res,
+        200,
+        {
+          services: publicServices,
+          totalActive: publicServices.length,
+        },
+        { cacheControl: CATALOG_CACHE_CONTROL }
+      );
     } catch {
       auditLog('catalog_static_fallback', { route: 'catalog' });
       const publicServices = SMM_SERVICES.filter(isCatalogServiceOrderable).map(toPublicService);
-      sendJson(res, 200, {
-        services: publicServices,
-        totalActive: publicServices.length,
-        fallback: true,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          services: publicServices,
+          totalActive: publicServices.length,
+          fallback: true,
+        },
+        { cacheControl: 'public, max-age=15' }
+      );
     }
   }
 }
@@ -244,11 +311,8 @@ export async function handleCronSync(
     });
 
     const rawCandidates = await store.listPendingSyncOrders(50);
-    const candidates: typeof rawCandidates = [];
-    for (const o of rawCandidates) {
-      const batches = await store.listOrderBatches(o.id);
-      if (batches.length === 0) candidates.push(o);
-    }
+    const batchedIds = await store.listBatchedOrderIds(rawCandidates.map((o) => o.id));
+    const candidates = rawCandidates.filter((o) => !batchedIds.has(o.id));
     if (candidates.length === 0) {
       sendJson(res, 200, {
         ok: true,

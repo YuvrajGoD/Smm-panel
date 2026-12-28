@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -557,14 +557,19 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
-  const visibleOrders = orders.filter((o) => {
-    if (statusFilter !== 'All' && o.status !== statusFilter) return false;
-    if (orderSearch.trim()) {
-      const q = orderSearch.trim().toLowerCase();
-      return `${o.id} ${o.serviceName} ${o.link} ${o.platform}`.toLowerCase().includes(q);
-    }
-    return true;
-  });
+  const deferredOrderSearch = useDeferredValue(orderSearch);
+  const visibleOrders = useMemo(
+    () =>
+      orders.filter((o) => {
+        if (statusFilter !== 'All' && o.status !== statusFilter) return false;
+        if (deferredOrderSearch.trim()) {
+          const q = deferredOrderSearch.trim().toLowerCase();
+          return `${o.id} ${o.serviceName} ${o.link} ${o.platform}`.toLowerCase().includes(q);
+        }
+        return true;
+      }),
+    [orders, statusFilter, deferredOrderSearch]
+  );
 
   const handleCreateTicket = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -776,6 +781,9 @@ export const DashboardPage: React.FC = () => {
               <img
                 src={safeHttpsUrl(user.photoURL) || undefined}
                 alt={user.username}
+                width={36}
+                height={36}
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="h-9 w-9 rounded-xl object-cover border border-white/20 shrink-0"
               />
@@ -846,6 +854,9 @@ export const DashboardPage: React.FC = () => {
               <img
                 src={safeHttpsUrl(user.photoURL) || undefined}
                 alt={user.username}
+                width={56}
+                height={56}
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="h-14 w-14 md:h-12 md:w-12 rounded-2xl object-cover border border-white/20 shrink-0 shadow-md"
               />

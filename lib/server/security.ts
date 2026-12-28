@@ -131,15 +131,24 @@ export function recordSuspiciousSignal(req: ApiRequest, reason: string, subject?
   }
 }
 
-export function applyApiSecurityHeaders(res: ApiResponse): void {
+export function applyApiSecurityHeaders(res: ApiResponse, options?: { cacheControl?: string }): void {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-  res.setHeader('Pragma', 'no-cache');
+  if (options?.cacheControl) {
+    res.setHeader('Cache-Control', options.cacheControl);
+  } else {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+  }
 }
 
-export function sendJson(res: ApiResponse, statusCode: number, body: unknown): void {
-  applyApiSecurityHeaders(res);
+export function sendJson(
+  res: ApiResponse,
+  statusCode: number,
+  body: unknown,
+  options?: { cacheControl?: string }
+): void {
+  applyApiSecurityHeaders(res, options);
   if (typeof res.status === 'function' && typeof res.json === 'function') {
     const nextRes = res.status(statusCode);
     nextRes.json?.(body);
