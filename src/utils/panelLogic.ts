@@ -12,16 +12,30 @@ export const CURRENCY_RATES: Record<CurrencyCode, { symbol: string; rate: number
   INR: { symbol: '₹', rate: 1, label: 'INR ₹' },
   USD: { symbol: '$', rate: 0.0119, label: 'USD $' },
   EUR: { symbol: '€', rate: 0.011, label: 'EUR €' },
+  GBP: { symbol: '£', rate: 0.0094, label: 'GBP £' },
   PKR: { symbol: '₨', rate: 3.31, label: 'PKR ₨' },
+  AED: { symbol: 'AED ', rate: 0.0437, label: 'AED' },
+  SAR: { symbol: 'SAR ', rate: 0.0446, label: 'SAR' },
+  BDT: { symbol: '৳', rate: 1.42, label: 'BDT ৳' },
+  NPR: { symbol: 'रू ', rate: 1.6, label: 'NPR' },
+  CAD: { symbol: 'C$', rate: 0.0166, label: 'CAD C$' },
+  AUD: { symbol: 'A$', rate: 0.0183, label: 'AUD A$' },
+  SGD: { symbol: 'S$', rate: 0.016, label: 'SGD S$' },
+  MYR: { symbol: 'RM ', rate: 0.0525, label: 'MYR RM' },
+  IDR: { symbol: 'Rp ', rate: 190, label: 'IDR Rp' },
+  TRY: { symbol: '₺', rate: 0.42, label: 'TRY ₺' },
+  BRL: { symbol: 'R$', rate: 0.069, label: 'BRL R$' },
+  NGN: { symbol: '₦', rate: 18.5, label: 'NGN ₦' },
 };
 
 export function convertCurrency(amountInr: number, currency: CurrencyCode): number {
   const safe = Number.isFinite(amountInr) ? amountInr : 0;
-  return safe * CURRENCY_RATES[currency].rate;
+  const cfg = CURRENCY_RATES[currency] ?? CURRENCY_RATES.INR;
+  return safe * cfg.rate;
 }
 
 export function formatCurrency(amountInr: number, currency: CurrencyCode, decimals?: number): string {
-  const cfg = CURRENCY_RATES[currency];
+  const cfg = CURRENCY_RATES[currency] ?? CURRENCY_RATES.INR;
   const converted = convertCurrency(amountInr, currency);
   const precision =
     decimals !== undefined
@@ -30,7 +44,9 @@ export function formatCurrency(amountInr: number, currency: CurrencyCode, decima
         ? currency === 'INR'
           ? 2
           : 4
-        : 2;
+        : currency === 'IDR'
+          ? 0
+          : 2;
 
   const formatted = converted.toLocaleString(currency === 'INR' ? 'en-IN' : 'en-US', {
     minimumFractionDigits: precision,
@@ -45,7 +61,7 @@ export function formatCurrencyParts(
   currency: CurrencyCode,
   decimals?: number
 ): { symbol: string; number: string; full: string } {
-  const cfg = CURRENCY_RATES[currency];
+  const cfg = CURRENCY_RATES[currency] ?? CURRENCY_RATES.INR;
   const converted = convertCurrency(amountInr, currency);
   const precision =
     decimals !== undefined
@@ -54,7 +70,9 @@ export function formatCurrencyParts(
         ? currency === 'INR'
           ? 2
           : 4
-        : 2;
+        : currency === 'IDR'
+          ? 0
+          : 2;
 
   const formatted = converted.toLocaleString(currency === 'INR' ? 'en-IN' : 'en-US', {
     minimumFractionDigits: precision,
@@ -81,6 +99,42 @@ export function calculateMinimumOrderCost(ratePer1kInr: number, minQuantity: num
     return 0;
   }
   return calculateOrderCharge(ratePer1kInr, minQuantity, 1);
+}
+
+export const LAUNCH_DISCOUNT_PERCENT = 50;
+
+export function calculateCompareAtOriginalPrice(
+  discountedPriceInr: number,
+  discountPercent = LAUNCH_DISCOUNT_PERCENT
+): number {
+  if (!Number.isFinite(discountedPriceInr) || discountedPriceInr <= 0) {
+    return 0;
+  }
+  const safeDiscount = Number.isFinite(discountPercent)
+    ? Math.max(0, Math.min(95, discountPercent))
+    : LAUNCH_DISCOUNT_PERCENT;
+  const multiplier = 1 / (1 - safeDiscount / 100);
+  return Math.round(discountedPriceInr * multiplier * 10000) / 10000;
+}
+
+export function getServicePricingSummary(
+  svc: Pick<PublicSmmService, 'ratePer1kInr' | 'min'>,
+  discountPercent = LAUNCH_DISCOUNT_PERCENT
+): {
+  discountPercent: number;
+  minOrderPriceInr: number;
+  originalMinOrderPriceInr: number;
+  ratePer1kInr: number;
+  originalRatePer1kInr: number;
+} {
+  const minOrderPriceInr = calculateMinimumOrderCost(svc.ratePer1kInr, svc.min);
+  return {
+    discountPercent,
+    minOrderPriceInr,
+    originalMinOrderPriceInr: calculateCompareAtOriginalPrice(minOrderPriceInr, discountPercent),
+    ratePer1kInr: svc.ratePer1kInr,
+    originalRatePer1kInr: calculateCompareAtOriginalPrice(svc.ratePer1kInr, discountPercent),
+  };
 }
 
 export function orderChargeInrToPaise(chargeInr: number): number {

@@ -15,8 +15,14 @@ import {
 } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
 import { PAYMENT_GATEWAYS, TESTIMONIALS } from '../data/homeContent';
-import { calculateMinimumOrderCost, formatCurrency } from '../utils/panelLogic';
+import {
+  CURRENCY_RATES,
+  calculateCompareAtOriginalPrice,
+  formatCurrency,
+  getServicePricingSummary,
+} from '../utils/panelLogic';
 import { InstagramLogo, MoneyAmount } from './BrandIcons';
+import { OfferPrice } from './OfferPrice';
 import { ScrollReveal } from './ScrollReveal';
 
 const INSTAGRAM_CATEGORIES = [
@@ -75,7 +81,7 @@ const HOME_FAQS = [
   },
   {
     q: 'Where can I view prices and place orders?',
-    a: 'Create an account or sign in to view live ₹ service rates, submit target Instagram links and quantities, fund your wallet, and track order progress in real time.',
+    a: 'Create an account or sign in to view live service rates in your local currency, submit target Instagram links and quantities, fund your wallet, and track order progress in real time.',
   },
   {
     q: 'Is ordering from PulseSMM safe?',
@@ -121,16 +127,19 @@ export const HomePage: React.FC = () => {
             <div className="anim-rise-in inline-flex items-center justify-center lg:justify-start gap-2.5 text-xs font-bold text-slate-800">
               <InstagramLogo size={22} title="Instagram" />
               <span>
-                Focused <span className="ig-gradient-text">Instagram Growth</span> · Automated Delivery
+                Focused <span className="ig-gradient-text">Instagram Growth</span> · Starting at{' '}
+                {formatCurrency(1.25, currency)}
               </span>
             </div>
 
-            <h1 className="anim-rise-in anim-stagger-1 text-3xl sm:text-5xl lg:text-[52px] font-extrabold leading-[1.1] tracking-tight text-slate-900">
-              PulseSMM Panel for <span className="ig-gradient-text">Instagram</span> Growth
+            <h1 className="anim-rise-in anim-stagger-1 text-3xl sm:text-5xl lg:text-[52px] font-extrabold leading-[1.08] tracking-tight text-slate-900">
+              Real <span className="ig-gradient-text">Instagram</span> Growth From{' '}
+              <span className="text-violet-700">{formatCurrency(1.25, currency)}</span>
             </h1>
 
             <p className="anim-rise-in anim-stagger-2 text-sm sm:text-[17px] leading-relaxed text-slate-600 max-w-xl mx-auto lg:mx-0">
-              Launch Instagram views, organic likes, custom comments, and comment likes from one fast dashboard with live wallet tracking and instant order updates.
+              Order starter Instagram views, organic likes, reposts, and comments at{' '}
+              <strong className="text-slate-900">50% OFF launch pricing</strong>—with real-time order tracking and 0% fee UPI deposits.
             </p>
 
             {/* 4 Value Micro-Cards */}
@@ -228,10 +237,9 @@ export const HomePage: React.FC = () => {
                 <div className="flex flex-col sm:flex-row items-center gap-3 min-w-0">
                   <InstagramLogo size={36} title="Instagram" className="rounded-xl shadow-md" />
                   <div className="min-w-0">
-                    <div className="text-sm font-extrabold truncate">PulseSMM Quick Launch</div>
-                    <div className="text-[11px] text-violet-200 truncate inline-flex items-center gap-1.5">
-                      <span className="anim-pulse-dot" aria-hidden="true" />
-                      <span>{instagramServices.length} live Instagram services ready</span>
+                    <div className="text-sm font-extrabold truncate">Starter Instagram Pricing</div>
+                    <div className="text-[11px] text-violet-200 truncate">
+                      {instagramServices.length} live services · 50% OFF vs standard rates
                     </div>
                   </div>
                 </div>
@@ -251,44 +259,56 @@ export const HomePage: React.FC = () => {
                     onClick={() => setLoginModalOpen(true)}
                     className="anim-press min-h-[40px] px-4 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Unlock <span className="rupee-symbol">₹</span> Rates
+                    Order From {formatCurrency(1.25, currency)}
                   </button>
                 )}
               </div>
 
-              <div className="p-4 sm:p-5 space-y-2.5 bg-slate-50/50">
-                {instagramServices.map((svc, idx) => {
-                  const minCost = calculateMinimumOrderCost(svc.ratePer1kInr, svc.min);
-                  return (
-                  <button
-                    key={svc.id}
-                    type="button"
-                    onClick={() => openServiceOrder(svc.id)}
-                    className={`anim-rise-in anim-stagger-${Math.min(6, idx + 1)} w-full text-left rounded-2xl border border-slate-200/90 bg-white hover:border-violet-300 hover:shadow-sm px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 transition-all cursor-pointer group`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <InstagramLogo size={20} title="" />
-                      <div className="min-w-0">
-                        <div className="text-xs sm:text-sm font-bold text-slate-900 truncate group-hover:text-violet-700">
-                          {svc.name}
+              <div className="p-4 sm:p-5 divide-y divide-slate-200/80 bg-white">
+                {[...instagramServices]
+                  .sort(
+                    (a, b) =>
+                      getServicePricingSummary(a).minOrderPriceInr -
+                      getServicePricingSummary(b).minOrderPriceInr
+                  )
+                  .map((svc) => {
+                    const pricing = getServicePricingSummary(svc);
+                    return (
+                      <button
+                        key={svc.id}
+                        type="button"
+                        onClick={() => openServiceOrder(svc.id)}
+                        className="w-full text-left py-3 first:pt-1 last:pb-1 flex items-center justify-between gap-3 hover:bg-violet-50/50 rounded-xl px-2.5 -mx-1 transition-colors cursor-pointer group"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <InstagramLogo size={20} title="" className="shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs sm:text-sm font-bold text-slate-900 truncate group-hover:text-violet-700">
+                              {svc.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500 tabular-nums truncate mt-0.5">
+                              <span>Starts min {svc.min.toLocaleString()}</span>
+                              <span aria-hidden="true"> · </span>
+                              <span className="line-through text-slate-400">
+                                {formatCurrency(pricing.originalRatePer1kInr, currency)}
+                              </span>{' '}
+                              <span>{formatCurrency(pricing.ratePer1kInr, currency)} / 1k</span>
+                            </div>
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-500 font-mono tabular-nums truncate">
-                          #{svc.id} · Min {svc.min.toLocaleString()} · Min {formatCurrency(minCost, currency)}
+                        <div className="shrink-0 text-right">
+                          <OfferPrice
+                            priceInr={pricing.minOrderPriceInr}
+                            currency={currency}
+                            size="sm"
+                            layout="stacked"
+                            align="right"
+                            priceClassName="text-violet-700"
+                          />
                         </div>
-                      </div>
-                    </div>
-                    <div className="shrink-0 text-right">
-                      <MoneyAmount
-                        amountInr={svc.ratePer1kInr}
-                        currency={currency}
-                        countUp={false}
-                        className="text-sm font-extrabold text-violet-700"
-                      />
-                      <div className="text-[10px] font-semibold text-slate-500">/ 1,000</div>
-                    </div>
-                  </button>
-                  );
-                })}
+                      </button>
+                    );
+                  })}
               </div>
 
               <div className="px-4 sm:px-5 py-3.5 bg-white border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-center sm:text-left">
@@ -320,8 +340,8 @@ export const HomePage: React.FC = () => {
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
                     {user
-                      ? 'Pick any service below to jump straight into your New Order form.'
-                      : 'Explore live active Instagram services. Sign in to unlock exact ₹ rates.'}
+                      ? 'Low starting minimums with 50% OFF vs standard pricing. Pick any service to launch.'
+                      : `Start small from ${formatCurrency(1.25, currency)} with 50% OFF launch pricing across every Instagram service.`}
                   </p>
                 </div>
               </div>
@@ -336,51 +356,65 @@ export const HomePage: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {instagramServices.map((svc, idx) => {
-                const minCost = calculateMinimumOrderCost(svc.ratePer1kInr, svc.min);
-                return (
-                <button
-                  key={svc.id}
-                  type="button"
-                  onClick={() => openServiceOrder(svc.id)}
-                  className={`anim-rise-in anim-stagger-${Math.min(6, idx + 1)} anim-card-lift text-center sm:text-left rounded-2xl border border-slate-200 bg-slate-50/70 hover:bg-white hover:border-violet-300 p-4 flex flex-col justify-between gap-3 cursor-pointer`}
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-center sm:justify-between gap-2">
-                      <span className="font-mono text-[11px] font-bold text-violet-700">#{svc.id}</span>
-                      <InstagramLogo size={16} title="" />
-                    </div>
-                    <h3 className="text-sm font-bold text-slate-900 leading-snug line-clamp-2">
-                      {svc.name}
-                    </h3>
-                    <div className="text-[11px] text-slate-500 tabular-nums">
-                      Min {svc.min.toLocaleString()} · Max {svc.max.toLocaleString()}
-                    </div>
-                    <div className="rounded-lg bg-violet-50 border border-violet-200/70 px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-1">
-                      <span className="font-semibold text-violet-700">Min Amt</span>
-                      <MoneyAmount
-                        amountInr={minCost}
-                        currency={currency}
-                        countUp={false}
-                        className="font-extrabold text-violet-800"
-                      />
-                    </div>
-                  </div>
-                  <div className="pt-2.5 border-t border-slate-200/70 flex items-center justify-center sm:justify-between gap-2">
-                    <div>
-                      <MoneyAmount
-                        amountInr={svc.ratePer1kInr}
-                        currency={currency}
-                        countUp={false}
-                        className="text-sm font-extrabold text-slate-900"
-                      />
-                      <span className="text-[10px] font-semibold text-slate-500 ml-1">/ 1,000</span>
-                    </div>
-                    <ArrowRight className="h-3.5 w-3.5 text-violet-600 shrink-0" aria-hidden="true" />
-                  </div>
-                </button>
-                );
-              })}
+              {[...instagramServices]
+                .sort(
+                  (a, b) =>
+                    getServicePricingSummary(a).minOrderPriceInr -
+                    getServicePricingSummary(b).minOrderPriceInr
+                )
+                .map((svc) => {
+                  const pricing = getServicePricingSummary(svc);
+                  return (
+                    <button
+                      key={svc.id}
+                      type="button"
+                      onClick={() => openServiceOrder(svc.id)}
+                      className="anim-card-lift text-left rounded-2xl border border-slate-200 bg-white hover:border-violet-300 p-5 flex flex-col justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                          <span className="font-mono font-bold text-violet-700 tabular-nums">
+                            #{svc.id} · Min {svc.min.toLocaleString()}
+                          </span>
+                          <span className="font-bold text-emerald-700 whitespace-nowrap">
+                            {pricing.discountPercent}% OFF
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-bold text-slate-900 leading-snug line-clamp-2">
+                          {svc.name}
+                        </h3>
+                        <p className="text-xs text-slate-500 tabular-nums">
+                          {svc.avgTime} avg · {svc.refillLabel}
+                        </p>
+                      </div>
+                      <div className="pt-3 border-t border-slate-100 flex items-end justify-between gap-3">
+                        <div>
+                          <div className="text-[11px] font-semibold text-slate-500">
+                            Starts at ({svc.min.toLocaleString()} min)
+                          </div>
+                          <OfferPrice
+                            priceInr={pricing.minOrderPriceInr}
+                            currency={currency}
+                            size="lg"
+                            layout="inline"
+                            showPercentLabel={false}
+                            priceClassName="text-slate-900"
+                          />
+                          <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                            <span className="line-through text-slate-400">
+                              {formatCurrency(pricing.originalRatePer1kInr, currency)}
+                            </span>{' '}
+                            <span className="font-semibold text-slate-700">
+                              {formatCurrency(pricing.ratePer1kInr, currency)}
+                            </span>{' '}
+                            / 1,000
+                          </div>
+                        </div>
+                        <ArrowRight className="h-4 w-4 text-violet-600 shrink-0 mb-1" aria-hidden="true" />
+                      </div>
+                    </button>
+                  );
+                })}
             </div>
           </div>
           </ScrollReveal>
@@ -406,18 +440,30 @@ export const HomePage: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {INSTAGRAM_CATEGORIES.map((cat) => {
             const Icon = cat.icon;
+            const matchedSvc = catalogServices.find((s) => s.id === cat.serviceId);
+            const pricing = matchedSvc ? getServicePricingSummary(matchedSvc) : null;
             return (
               <button
                 key={cat.name}
                 type="button"
                 onClick={() => openServiceOrder(cat.serviceId)}
-                className="anim-card-lift text-center sm:text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-violet-300 flex flex-col items-center sm:items-start justify-between gap-4 cursor-pointer group"
+                className="anim-card-lift text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-violet-300 flex flex-col items-start justify-between gap-4 cursor-pointer group"
               >
-                <div className="space-y-3 flex flex-col items-center sm:items-start">
-                  <div className="flex items-center gap-2.5">
+                <div className="space-y-2.5 w-full">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="h-10 w-10 rounded-xl ig-gradient-bg text-white inline-flex items-center justify-center shadow-sm">
                       <Icon className="h-5 w-5" aria-hidden="true" />
                     </span>
+                    {pricing && (
+                      <div className="text-right tabular-nums">
+                        <span className="text-[10px] line-through text-slate-400 mr-1">
+                          {formatCurrency(calculateCompareAtOriginalPrice(pricing.minOrderPriceInr), currency)}
+                        </span>
+                        <span className="text-xs font-extrabold text-violet-700">
+                          From {formatCurrency(pricing.minOrderPriceInr, currency)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <h3 className="text-base font-extrabold text-slate-900 group-hover:text-violet-700">
                     {cat.name}
@@ -567,7 +613,7 @@ export const HomePage: React.FC = () => {
             Ready to Scale Your Instagram Growth?
           </h2>
           <p className="text-sm sm:text-base text-violet-100 max-w-xl mx-auto">
-            Create your account or sign in to access your private dashboard, live ₹ pricing, and real-time order tracking.
+            Create your account or sign in to access your private dashboard, live {CURRENCY_RATES[currency].symbol} pricing, and real-time order tracking.
           </p>
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 pt-1 max-w-xs sm:max-w-none mx-auto">
             {user ? (

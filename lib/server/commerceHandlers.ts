@@ -6,6 +6,7 @@ import {
   planOrderBatches,
 } from '../../src/utils/batchPlanner.ts';
 import {
+  CURRENCY_RATES,
   calculateResellerEconomics,
   toCustomerSafeOrder,
 } from '../../src/utils/panelLogic.ts';
@@ -49,7 +50,7 @@ const VALID_TICKET_CATEGORIES = new Set<SupportTicket['category']>([
   'Child Panel',
   'Other',
 ]);
-const VALID_CURRENCIES = new Set<CurrencyCode>(['INR', 'USD', 'EUR', 'PKR']);
+const VALID_CURRENCIES = new Set<CurrencyCode>(Object.keys(CURRENCY_RATES) as CurrencyCode[]);
 const CHILD_PANEL_MONTHLY_PRICE_PAISE = 210_000; // ₹2,100.00 fixed server price
 
 function sanitizeOrderForCustomer(order: SmmOrder): SmmOrder {

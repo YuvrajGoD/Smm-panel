@@ -194,9 +194,9 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
   );
   assert.equal(createRes.statusCode, 200);
   const createdOrder = createRes.jsonBody.order as { id: number; chargeInr: number };
-  assert.equal(createdOrder.chargeInr, 40);
-  assert.equal(createRes.jsonBody.balancePaise, 246000);
-  assert.equal(createRes.jsonBody.spentInr, 40);
+  assert.equal(createdOrder.chargeInr, 20);
+  assert.equal(createRes.jsonBody.balancePaise, 248000);
+  assert.equal(createRes.jsonBody.spentInr, 20);
   assert.equal(createRes.jsonBody.totalOrders, 1);
 
   // Simulate page reload / serverless cold start with a fresh NeonPaymentStore pointing at same DB
@@ -218,8 +218,8 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
   );
   assert.equal(c1.statusCode, 400);
   const finalWallet = await freshStore.getWalletSummary('user_alice');
-  assert.equal(finalWallet.balancePaise, 246000);
-  assert.equal(finalWallet.spentPaise, 4000);
+  assert.equal(finalWallet.balancePaise, 248000);
+  assert.equal(finalWallet.spentPaise, 2000);
   assert.equal(finalWallet.totalDepositedPaise, 250000);
   assert.ok(finalWallet.transactions.length >= 1);
 
@@ -251,7 +251,7 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
     { store: freshStore, verifyUser: aliceVerify }
   );
   assert.equal(brokeRes.statusCode, 402);
-  assert.equal((await freshStore.getWalletSummary('user_alice')).balancePaise, 246000);
+  assert.equal((await freshStore.getWalletSummary('user_alice')).balancePaise, 248000);
 });
 
 test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlencoded workflow succeed end-to-end', async () => {
@@ -331,7 +331,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
     { store }
   );
   assert.equal(stRes.statusCode, 200);
-  assert.equal(stRes.jsonBody.charge, '40.00');
+  assert.equal(stRes.jsonBody.charge, '20.00');
   assert.equal(stRes.jsonBody.status, 'Pending');
 
   // Tickets create + reply
@@ -365,7 +365,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
   assert.equal(tReply.statusCode, 200);
   assert.equal((tReply.jsonBody.ticket as { messages: unknown[] }).messages.length, 2);
 
-  // Child panel ₹2,100 debit -> 200 (balance left: 2500 - 40.00 - 2100 = 360.00)
+  // Child panel ₹2,100 debit -> 200 (balance left: 2500 - 20.00 - 2100 = 380.00)
   const cpRes = makeRes();
   await handleChildPanels(
     makeReq({
@@ -376,7 +376,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
     { store, verifyUser: aliceVerify }
   );
   assert.equal(cpRes.statusCode, 200);
-  assert.equal(cpRes.jsonBody.balanceInr, 360);
+  assert.equal(cpRes.jsonBody.balanceInr, 380);
 
   // Duplicate domain by another funded user -> 409 domain_taken
   await store.saveSession(makeSession({ sessionId: 'QRCOM0002', uid: 'user_bob', externalOrderId: 'FG_COM_2' }));

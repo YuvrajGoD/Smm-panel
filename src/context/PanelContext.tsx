@@ -50,23 +50,46 @@ import type {
   WalletTransactionEntry,
 } from '../types/smm';
 import type { DeliveryCurveKey } from '../utils/batchPlanner';
+import {
+  detectCountryAndCurrencyFromBrowser,
+  isValidCurrencyCode,
+  type GeoDetectionSource,
+} from '../utils/geoCurrency';
 import { generateApiKey, normalizePath } from '../utils/panelLogic';
 
 const CURRENCY_STORAGE_KEY = 'pulsesmm_currency_v1';
 const LEGACY_STORAGE_KEY = 'pulsesmm_panel_state_v1';
 
-function loadSavedCurrency(): CurrencyCode {
+interface InitialCurrencyResolution {
+  currency: CurrencyCode;
+  detectedCountry: string | null;
+  source: GeoDetectionSource;
+  isManual: boolean;
+}
+
+function resolveInitialCurrencyState(): InitialCurrencyResolution {
   try {
-    const saved = localStorage.getItem(CURRENCY_STORAGE_KEY);
-    if (saved === 'INR' || saved === 'USD' || saved === 'EUR' || saved === 'PKR') {
-      return saved;
-    }
-    // Remove legacy client-side financial cache so stale local balances never confuse users
     localStorage.removeItem(LEGACY_STORAGE_KEY);
+    const saved = localStorage.getItem(CURRENCY_STORAGE_KEY);
+    if (isValidCurrencyCode(saved)) {
+      const browserGeo = detectCountryAndCurrencyFromBrowser();
+      return {
+        currency: saved,
+        detectedCountry: browserGeo.countryCode,
+        source: 'manual',
+        isManual: true,
+      };
+    }
   } catch {
     // Ignore storage errors
   }
-  return 'INR';
+  const browserGeo = detectCountryAndCurrencyFromBrowser();
+  return {
+    currency: browserGeo.currency,
+    detectedCountry: browserGeo.countryCode,
+    source: browserGeo.source,
+    isManual: false,
+  };
 }
 
 function clampStr(value: string | null | undefined, maxLen: number): string {
@@ -273,7 +296,10 @@ interface PanelContextValue {
   searchParams: URLSearchParams;
   navigate: (to: string, options?: NavigateOptions) => void;
   currency: CurrencyCode;
+  detectedCountry: string | null;
+  isManualCurrency: boolean;
   setCurrency: (c: CurrencyCode) => void;
+  resetCurrencyToAuto: () => void;
   user: UserAccount | null;
   authReady: boolean;
   authLoading: boolean;
@@ -338,7 +364,19 @@ interface PanelContextValue {
 const PanelContext = createContext<PanelContextValue | null>(null);
 
 export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [currency, setCurrencyState] = useState<CurrencyCode>(() => loadSavedCurrency());
+  const initialCurrencyRef = useRef<InitialCurrencyResolution | null>(null);
+  if (!initialCurrencyRef.current) {
+    initialCurrencyRef.current = resolveInitialCurrencyState();
+  }
+  const [currency, setCurrencyState] = useState<CurrencyCode>(() => initialCurrencyRef.current!.currency);
+  const [detectedCountry, setDetectedCountry] = useState<string | null>(
+    () => initialCurrencyRef.current!.detectedCountry
+  );
+  const [isManualCurrency, setIsManualCurrency] = useState<boolean>(
+    () => initialCurrencyRef.current!.isManual
+  );
+  const isManualCurrencyRef = useRef<boolean>(initialCurrencyRef.current.isManual);
+  const clientGeoSourceRef = useRef<GeoDetectionSource>(initialCurrencyRef.current.source);
   const [profileUser, setProfileUser] = useState<UserAccount | null>(null);
   const [orders, setOrders] = useState<SmmOrder[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
@@ -365,7 +403,44 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const walletAbortRef = useRef<AbortController | null>(null);
   const walletRequestSeqRef = useRef<number>(0);
 
+  const applyServerGeoDetection = useCallback(async () => {
+    try {
+      const res = await fetchWithTimeout('/api/geo', {}, 6_000);
+      if (!res.ok) return;
+      const payload = (await res.json()) as {
+        countryCode?: string | null;
+        currency?: unknown;
+        source?: string;
+      };
+      if (isManualCurrencyRef.current) return;
+      if (payload.countryCode) {
+        setDetectedCountry(payload.countryCode);
+      }
+      if (!isValidCurrencyCode(payload.currency)) return;
+      const serverSource = payload.source;
+      const shouldOverrideBrowser =
+        serverSource === 'geo_header' ||
+        (serverSource === 'accept_language' && clientGeoSourceRef.current === 'fallback');
+      if (shouldOverrideBrowser) {
+        clientGeoSourceRef.current = serverSource === 'geo_header' ? 'geo_header' : 'accept_language';
+        setCurrencyState(payload.currency);
+      }
+    } catch {
+      // Keep client timezone/locale currency detection when /api/geo is unavailable
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isManualCurrencyRef.current) {
+      void applyServerGeoDetection();
+    }
+  }, [applyServerGeoDetection]);
+
   const setCurrency = useCallback((nextCurrency: CurrencyCode) => {
+    if (!isValidCurrencyCode(nextCurrency)) return;
+    isManualCurrencyRef.current = true;
+    clientGeoSourceRef.current = 'manual';
+    setIsManualCurrency(true);
     setCurrencyState(nextCurrency);
     try {
       localStorage.setItem(CURRENCY_STORAGE_KEY, nextCurrency);
@@ -373,6 +448,21 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       // Ignore storage quota errors
     }
   }, []);
+
+  const resetCurrencyToAuto = useCallback(() => {
+    isManualCurrencyRef.current = false;
+    setIsManualCurrency(false);
+    try {
+      localStorage.removeItem(CURRENCY_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    const browserGeo = detectCountryAndCurrencyFromBrowser();
+    clientGeoSourceRef.current = browserGeo.source;
+    setDetectedCountry(browserGeo.countryCode);
+    setCurrencyState(browserGeo.currency);
+    void applyServerGeoDetection();
+  }, [applyServerGeoDetection]);
 
   const toast = useCallback((message: string, tone: ToastItem['tone'] = 'success') => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
@@ -1191,7 +1281,10 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       searchParams,
       navigate,
       currency,
+      detectedCountry,
+      isManualCurrency,
       setCurrency,
+      resetCurrencyToAuto,
       user: effectiveUser,
       authReady,
       authLoading,
@@ -1231,7 +1324,10 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       searchParams,
       navigate,
       currency,
+      detectedCountry,
+      isManualCurrency,
       setCurrency,
+      resetCurrencyToAuto,
       effectiveUser,
       authReady,
       authLoading,

@@ -28,15 +28,19 @@ import { GoogleSignInButton } from './GoogleSignInButton';
 import { AddFundsPanel } from './AddFundsPanel';
 import { AnimatedInteger, InstagramLogo, MoneyAmount, PlatformMark } from './BrandIcons';
 import { DeliveryCurvePicker } from './DeliveryCurvePicker';
+import { OfferPrice } from './OfferPrice';
+import { OrganicRatioAdvisor } from './OrganicRatioAdvisor';
 import type { CurrencyCode, OrderStatus, OrderStatusHistoryItem, SmmOrder, SupportTicket } from '../types/smm';
 import { getDeliveryCurveProfile, type DeliveryCurveKey } from '../utils/batchPlanner';
 import {
+  calculateCompareAtOriginalPrice,
   calculateMinimumOrderCost,
   calculateOrderCharge,
   calculateOrderProgress,
   CURRENCY_RATES,
   formatCurrency,
   getEffectiveMinQuantity,
+  getServicePricingSummary,
   maskApiKey,
   parseMassOrderLines,
   validateNewOrder,
@@ -62,7 +66,7 @@ const SIGNED_OUT_TAB_META: Record<
   new: {
     badge: 'New Order',
     title: 'Place an Instagram Order',
-    subtitle: 'Sign in with Google to launch views, likes, comments, or reposts with live ₹ pricing.',
+    subtitle: 'Sign in with Google to launch views, likes, comments, or reposts with live local pricing.',
     icon: PlusCircle,
   },
   funds: {
@@ -447,23 +451,29 @@ export const DashboardPage: React.FC = () => {
                 Live Instagram Rates
               </h2>
               <p className="text-xs text-slate-300 leading-relaxed max-w-xs md:max-w-none">
-                {catalogServices.length} active Instagram services with transparent <span className="rupee-symbol">₹</span> pricing and instant UPI QR deposits.
+                {catalogServices.length} active Instagram services with transparent{' '}
+                <span>{CURRENCY_RATES[currency].symbol}</span> pricing and instant UPI QR deposits.
               </p>
             </div>
             <div className="space-y-2 text-xs text-slate-200 text-left">
               {catalogServices.slice(0, 3).map((s) => {
-                const sMinCost = calculateMinimumOrderCost(s.ratePer1kInr, s.min);
+                const sPricing = getServicePricingSummary(s);
                 return (
                 <div key={s.id} className="surface-glass-dark rounded-xl px-3 py-2 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="truncate font-semibold">{s.name}</div>
                     <div className="text-[10px] text-violet-200 tabular-nums">
-                      #{s.id} · Min {s.min.toLocaleString()} · Min {formatCurrency(sMinCost, currency)}
+                      #{s.id} · Min {s.min.toLocaleString()} · 50% OFF
                     </div>
                   </div>
-                  <span className="font-mono text-[11px] font-bold text-white shrink-0 tabular-nums">
-                    {formatCurrency(s.ratePer1kInr, currency)}/1k
-                  </span>
+                  <div className="text-right shrink-0 tabular-nums">
+                    <span className="line-through text-[10px] text-slate-400 mr-1">
+                      {formatCurrency(sPricing.originalMinOrderPriceInr, currency)}
+                    </span>
+                    <span className="font-mono text-xs font-extrabold text-white">
+                      {formatCurrency(sPricing.minOrderPriceInr, currency)}
+                    </span>
+                  </div>
                 </div>
                 );
               })}
@@ -1093,11 +1103,15 @@ export const DashboardPage: React.FC = () => {
                     <div className="flex items-center gap-3 min-w-0">
                       <PlatformMark platform={selectedService.platform} size={32} className="shadow-xs shrink-0" />
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-[11px] font-mono font-bold text-violet-700">
+                        <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] font-mono font-bold text-violet-700">
                           <span>#{selectedService.id}</span>
                           <span aria-hidden="true" className="text-slate-300">·</span>
                           <span className="font-sans font-semibold text-slate-500 tabular-nums">
-                            Min {selectedService.min.toLocaleString()} · Min {formatCurrency(minOrderCost, currency)}
+                            Min {selectedService.min.toLocaleString()} ·{' '}
+                            <span className="line-through text-slate-400">
+                              {formatCurrency(calculateCompareAtOriginalPrice(selectedService.ratePer1kInr), currency)}
+                            </span>{' '}
+                            {formatCurrency(selectedService.ratePer1kInr, currency)} / 1k
                           </span>
                         </div>
                         <div className="text-sm font-extrabold text-slate-900 truncate mt-0.5">
@@ -1108,12 +1122,15 @@ export const DashboardPage: React.FC = () => {
 
                     <div className="flex items-center gap-2.5 shrink-0">
                       <div className="text-right">
-                        <MoneyAmount
-                          amountInr={selectedService.ratePer1kInr}
+                        <div className="text-[10px] font-semibold text-slate-500">Starts at</div>
+                        <OfferPrice
+                          priceInr={minOrderCost}
                           currency={currency}
-                          className="text-sm sm:text-base font-extrabold text-violet-700"
+                          size="sm"
+                          layout="stacked"
+                          align="right"
+                          priceClassName="text-violet-700"
                         />
-                        <div className="text-[10px] font-semibold text-slate-500">/ 1,000</div>
                       </div>
                       <span
                         className={`h-8 w-8 rounded-xl inline-flex items-center justify-center transition-colors ${
@@ -1143,10 +1160,7 @@ export const DashboardPage: React.FC = () => {
                       >
                         <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-slate-200 sm:hidden" aria-hidden="true" />
                         <div className="px-2 pt-0.5 pb-1 flex items-center justify-between text-[11px] font-bold text-slate-500">
-                          <span className="inline-flex items-center gap-2">
-                            <span className="anim-pulse-dot" aria-hidden="true" />
-                            <span>{catalogServices.length} Active Instagram Services</span>
-                          </span>
+                          <span>{catalogServices.length} Active Instagram Services · 50% OFF</span>
                           <button
                             type="button"
                             onClick={() => setServicePickerOpen(false)}
@@ -1158,7 +1172,7 @@ export const DashboardPage: React.FC = () => {
                         {catalogServices.map((s) => {
                           const active = s.id === selectedService.id;
                           const sMin = getEffectiveMinQuantity(s);
-                          const sMinCost = calculateMinimumOrderCost(s.ratePer1kInr, s.min);
+                          const sPricing = getServicePricingSummary(s);
                           return (
                             <button
                               key={s.id}
@@ -1186,29 +1200,32 @@ export const DashboardPage: React.FC = () => {
                                     </span>
                                   )}
                                 </span>
-                                <span className="text-right">
-                                  <MoneyAmount
-                                    amountInr={s.ratePer1kInr}
-                                    currency={currency}
-                                    countUp={false}
-                                    className="text-sm font-extrabold text-slate-900"
-                                  />
-                                  <span className="text-[10px] font-semibold text-slate-500 ml-1">/ 1,000</span>
-                                </span>
+                                <OfferPrice
+                                  priceInr={sPricing.minOrderPriceInr}
+                                  currency={currency}
+                                  size="sm"
+                                  layout="inline"
+                                  align="right"
+                                  suffix={`min ${s.min.toLocaleString()}`}
+                                  priceClassName="text-violet-700"
+                                />
                               </div>
                               <div className="text-xs sm:text-sm font-bold text-slate-900 leading-snug">
                                 {s.name}
                               </div>
-                              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 tabular-nums bg-white/80 rounded-lg px-2.5 py-1.5 border border-slate-200/60">
-                                <span>Min Order: <strong className="text-slate-900">{s.min.toLocaleString()}</strong></span>
-                                <span className="font-bold text-violet-700">
-                                  Min Amt: <strong className="money-font">{formatCurrency(sMinCost, currency)}</strong>
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 tabular-nums pt-1 border-t border-slate-200/60">
+                                <span>
+                                  Rate:{' '}
+                                  <span className="line-through text-slate-400">
+                                    {formatCurrency(sPricing.originalRatePer1kInr, currency)}
+                                  </span>{' '}
+                                  <strong className="text-slate-900">
+                                    {formatCurrency(sPricing.ratePer1kInr, currency)}
+                                  </strong>{' '}
+                                  / 1k
                                 </span>
-                              </div>
-                              <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
-                                <span>Avg Time: {s.avgTime}</span>
                                 <span className="font-semibold text-violet-700">
-                                  {active ? 'Selected' : 'Tap to select'}
+                                  {active ? 'Selected' : 'Select'}
                                 </span>
                               </div>
                             </button>
@@ -1222,37 +1239,41 @@ export const DashboardPage: React.FC = () => {
                 {/* Highly Visible Minimum Order Cost Summary */}
                 <div className="grid grid-cols-3 gap-2 sm:gap-3 rounded-2xl bg-violet-50/90 border border-violet-200/90 p-3 sm:p-3.5 text-center sm:text-left">
                   <div>
-                    <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                      Price / 1,000
+                    <div className="text-[10px] font-bold text-violet-700">
+                      Starts At ({selectedService.min.toLocaleString()} min)
                     </div>
                     <div className="mt-0.5">
-                      <MoneyAmount
-                        amountInr={selectedService.ratePer1kInr}
+                      <OfferPrice
+                        priceInr={minOrderCost}
                         currency={currency}
-                        countUp={false}
-                        className="text-xs sm:text-base font-extrabold text-slate-900"
+                        size="sm"
+                        layout="inline"
+                        showPercentLabel={false}
+                        priceClassName="text-violet-800"
                       />
                     </div>
                   </div>
                   <div className="border-x border-violet-200/70 px-2">
-                    <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                      Minimum Order
+                    <div className="text-[10px] font-bold text-slate-500">
+                      Price / 1,000
                     </div>
-                    <div className="text-xs sm:text-base font-extrabold text-slate-900 money-font tabular-nums mt-0.5">
-                      {selectedService.min.toLocaleString()}
+                    <div className="mt-0.5">
+                      <OfferPrice
+                        priceInr={selectedService.ratePer1kInr}
+                        currency={currency}
+                        size="sm"
+                        layout="inline"
+                        showPercentLabel={false}
+                        priceClassName="text-slate-900"
+                      />
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] font-bold uppercase tracking-wide text-violet-700">
-                      Min Required
+                    <div className="text-[10px] font-bold text-emerald-700">
+                      Launch Offer
                     </div>
-                    <div className="mt-0.5">
-                      <MoneyAmount
-                        amountInr={minOrderCost}
-                        currency={currency}
-                        countUp={false}
-                        className="text-xs sm:text-base font-extrabold text-violet-800"
-                      />
+                    <div className="text-xs sm:text-sm font-extrabold text-emerald-700 tabular-nums mt-0.5">
+                      50% OFF Applied
                     </div>
                   </div>
                 </div>
@@ -1312,11 +1333,13 @@ export const DashboardPage: React.FC = () => {
                     <div className="rounded-xl bg-violet-50/80 border border-violet-200/80 px-4 py-2.5 flex flex-col justify-center">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-violet-700">Order Charge</span>
-                        <MoneyAmount
-                          amountInr={orderCharge}
+                        <OfferPrice
+                          priceInr={orderCharge}
                           currency={currency}
-                          countUp={false}
-                          className="text-xl font-extrabold text-violet-800"
+                          size="md"
+                          layout="inline"
+                          align="right"
+                          priceClassName="text-violet-800"
                         />
                       </div>
                       <div className="flex items-center justify-between text-[11px] mt-0.5">
@@ -1429,6 +1452,36 @@ export const DashboardPage: React.FC = () => {
                   />
                 )}
 
+                <OrganicRatioAdvisor
+                  selectedService={selectedService}
+                  quantity={orderQty}
+                  catalogServices={catalogServices}
+                  currency={currency}
+                  onSelectCompanion={(nextServiceId, recommendedQty) => {
+                    const targetSvc = catalogServices.find((s) => s.id === nextServiceId);
+                    if (!targetSvc) return;
+                    const safeMin = getEffectiveMinQuantity(targetSvc);
+                    const nextQty = Math.max(safeMin, Math.min(targetSvc.max, recommendedQty));
+                    setServiceId(nextServiceId);
+                    setOrderQty(nextQty);
+                    setOrderQtyRaw(String(nextQty));
+                    setOrderError('');
+                    toast(`Loaded ${nextQty.toLocaleString()} × ${targetSvc.name}`, 'info');
+                  }}
+                  onLoadMassBundle={(bundle) => {
+                    const targetLink = orderLink.trim() || 'https://www.instagram.com/reel/YOUR_REEL_CODE/';
+                    const lines = bundle.map((item) => `${item.serviceId} | ${targetLink} | ${item.quantity}`);
+                    setMassText(lines.join('\n'));
+                    selectTab('mass', { scroll: true });
+                    toast(
+                      orderLink.trim()
+                        ? `Loaded ${bundle.length}-part organic mix for your link into Mass Order.`
+                        : 'Loaded full organic mix — replace YOUR_REEL_CODE with your Instagram link.',
+                      'info'
+                    );
+                  }}
+                />
+
                 <button
                   type="submit"
                   disabled={submittingOrder || orderCooldown > 0 || qtyInvalid || insufficientForOrder}
@@ -1467,13 +1520,16 @@ export const DashboardPage: React.FC = () => {
                   <span className="text-slate-500">Service ID</span>
                   <span className="font-mono font-bold text-slate-900">#{selectedService.id}</span>
                 </div>
-                <div className="flex justify-between py-1.5 border-b border-slate-200/70">
+                <div className="flex justify-between items-center py-1.5 border-b border-slate-200/70">
                   <span className="text-slate-500">Price / 1,000</span>
-                  <MoneyAmount
-                    amountInr={selectedService.ratePer1kInr}
+                  <OfferPrice
+                    priceInr={selectedService.ratePer1kInr}
                     currency={currency}
-                    countUp={false}
-                    className="font-extrabold text-violet-700 text-sm"
+                    size="sm"
+                    layout="inline"
+                    align="right"
+                    showPercentLabel={false}
+                    priceClassName="text-slate-900"
                   />
                 </div>
                 <div className="flex justify-between py-1.5 border-b border-slate-200/70">
@@ -1483,12 +1539,14 @@ export const DashboardPage: React.FC = () => {
                   </span>
                 </div>
                 <div className="flex justify-between items-center py-2 px-2.5 -mx-1 rounded-lg bg-violet-50 border border-violet-200/80">
-                  <span className="font-bold text-violet-800">Min Amount Required</span>
-                  <MoneyAmount
-                    amountInr={minOrderCost}
+                  <span className="font-bold text-violet-800">Starts At (Min)</span>
+                  <OfferPrice
+                    priceInr={minOrderCost}
                     currency={currency}
-                    countUp={false}
-                    className="font-extrabold text-violet-800 text-sm"
+                    size="sm"
+                    layout="stacked"
+                    align="right"
+                    priceClassName="text-violet-800"
                   />
                 </div>
                 <div className="flex justify-between py-1.5 border-b border-slate-200/70">
@@ -2099,7 +2157,7 @@ export const DashboardPage: React.FC = () => {
                   >
                     {submittingChild
                       ? 'Deploying...'
-                      : formatCooldownLabel('Deploy Child Panel (₹2,100/mo)', childCooldown)}
+                      : formatCooldownLabel(`Deploy Child Panel (${formatCurrency(2100, currency)}/mo)`, childCooldown)}
                   </button>
                   {childCooldown > 0 && (
                     <p className="text-[11px] text-amber-700 tabular-nums">

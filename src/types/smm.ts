@@ -1,6 +1,23 @@
 import type { DeliveryCurveKey } from '../utils/batchPlanner';
 
-export type CurrencyCode = 'INR' | 'USD' | 'EUR' | 'PKR';
+export type CurrencyCode =
+  | 'INR'
+  | 'USD'
+  | 'EUR'
+  | 'PKR'
+  | 'GBP'
+  | 'AED'
+  | 'SAR'
+  | 'BDT'
+  | 'NPR'
+  | 'CAD'
+  | 'AUD'
+  | 'SGD'
+  | 'MYR'
+  | 'IDR'
+  | 'TRY'
+  | 'BRL'
+  | 'NGN';
 
 export type PlatformKey =
   | 'All'

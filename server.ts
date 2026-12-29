@@ -22,6 +22,7 @@ import {
   handleCatalog,
   handleContact,
   handleCronSync,
+  handleGeo,
   handleNotifications,
 } from './lib/server/siteHandlers.ts';
 import type { ApiRequest, ApiResponse } from './lib/server/security.ts';
@@ -208,6 +209,10 @@ app.post('/api/child-panels', (req: Request, res: Response) => {
 
 app.post('/api/v2', (req: Request, res: Response) => {
   void handleApiV2(req as unknown as ApiRequest, res as unknown as ApiResponse);
+});
+
+app.get('/api/geo', (req: Request, res: Response) => {
+  void handleGeo(req as unknown as ApiRequest, res as unknown as ApiResponse);
 });
 
 app.get('/api/catalog', (req: Request, res: Response) => {

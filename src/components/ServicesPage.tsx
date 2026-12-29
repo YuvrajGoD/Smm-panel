@@ -1,4 +1,5 @@
 import React, { useDeferredValue, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowRight,
   ChevronDown,
@@ -12,21 +13,26 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
 import type { CurrencyCode, PlatformKey, SmmService } from '../types/smm';
 import {
   CURRENCY_RATES,
-  calculateMinimumOrderCost,
+  calculateCompareAtOriginalPrice,
   filterAndSortServices,
+  formatCurrency,
+  getServicePricingSummary,
   groupServicesByCategory,
   type ServiceSortKey,
 } from '../utils/panelLogic';
-import { InstagramLogo, MoneyAmount, PlatformMark } from './BrandIcons';
+import { InstagramLogo, PlatformMark } from './BrandIcons';
+import { OfferPrice } from './OfferPrice';
+import { OrganicRatioAdvisor } from './OrganicRatioAdvisor';
 
 export const ServicesPage: React.FC = () => {
-  const { user, currency, setCurrency, navigate, setLoginModalOpen, toast, catalogServices } = usePanel();
+  const { user, currency, detectedCountry, isManualCurrency, setCurrency, resetCurrencyToAuto, navigate, setLoginModalOpen, toast, catalogServices } = usePanel();
   const [platform, setPlatform] = useState<PlatformKey>('All');
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('All Categories');
@@ -37,6 +43,12 @@ export const ServicesPage: React.FC = () => {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [activeService, setActiveService] = useState<SmmService | null>(null);
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
+  const [showOrganicGuide, setShowOrganicGuide] = useState(false);
+  const [guideViewsQty, setGuideViewsQty] = useState<number>(1000);
+  const viewsBaseService = useMemo(
+    () => catalogServices.find((s) => s.id === 2068) ?? catalogServices[0],
+    [catalogServices]
+  );
 
   const availablePlatforms = useMemo<PlatformKey[]>(() => {
     const distinct = Array.from(new Set(catalogServices.map((s) => s.platform)));
@@ -110,31 +122,41 @@ export const ServicesPage: React.FC = () => {
               Instagram Services
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 mt-0.5 sm:mt-1.5 max-w-xl">
-              Live <span className="rupee-symbol">₹</span> rates per 1,000, min order, and min amount required.
+              Starter orders from <strong className="text-white">{formatCurrency(1.25, currency)}</strong> ·{' '}
+              <span className="text-emerald-300 font-semibold">50% OFF launch pricing</span> vs standard rates.
             </p>
           </div>
         </div>
 
-        <div className={`grid gap-2.5 sm:gap-3 shrink-0 w-full lg:w-auto ${user ? 'grid-cols-3' : 'grid-cols-2'}`}>
-          {user && (
-            <div className="surface-glass-dark rounded-xl sm:rounded-2xl px-3 sm:px-4 py-2 sm:py-3 text-center lg:text-left">
+        <div className="grid grid-cols-3 gap-2.5 sm:gap-3 shrink-0 w-full lg:w-auto">
+          <div className="surface-glass-dark rounded-xl sm:rounded-2xl px-3 sm:px-4 py-2 sm:py-3 text-center lg:text-left">
+            <div className="flex items-center justify-center lg:justify-between gap-1.5">
               <label htmlFor="services-currency" className="block text-[10px] sm:text-[11px] font-semibold text-violet-200">
-                Currency
+                {detectedCountry && !isManualCurrency ? `Currency · ${detectedCountry}` : 'Currency'}
               </label>
-              <select
-                id="services-currency"
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                className="mt-0.5 bg-transparent text-xs sm:text-sm font-bold text-white focus:outline-none cursor-pointer [&>option]:text-slate-900"
-              >
-                {(Object.keys(CURRENCY_RATES) as CurrencyCode[]).map((c) => (
-                  <option key={c} value={c}>
-                    {CURRENCY_RATES[c].label}
-                  </option>
-                ))}
-              </select>
+              {isManualCurrency && (
+                <button
+                  type="button"
+                  onClick={resetCurrencyToAuto}
+                  className="text-[10px] font-semibold text-emerald-300 hover:underline cursor-pointer"
+                >
+                  Auto
+                </button>
+              )}
             </div>
-          )}
+            <select
+              id="services-currency"
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+              className="mt-0.5 bg-transparent text-xs sm:text-sm font-bold text-white focus:outline-none cursor-pointer [&>option]:text-slate-900"
+            >
+              {(Object.keys(CURRENCY_RATES) as CurrencyCode[]).map((c) => (
+                <option key={c} value={c}>
+                  {CURRENCY_RATES[c].label}
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="surface-glass-dark rounded-xl sm:rounded-2xl px-3 sm:px-4 py-2 sm:py-3 text-center lg:text-left">
             <div className="text-[10px] sm:text-[11px] font-semibold text-violet-200">Services</div>
             <div className="text-sm sm:text-base font-extrabold text-white money-font tabular-nums mt-0.5">
@@ -152,34 +174,49 @@ export const ServicesPage: React.FC = () => {
 
       {/* Filters Panel */}
       <div className="surface-elevated rounded-2xl border border-slate-200/80 p-3 sm:p-5 space-y-3 sm:space-y-4">
-        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-600">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-600">
           <div className="inline-flex items-center gap-2 min-w-0">
             <InstagramLogo size={18} title="Instagram" />
             <span className="font-bold text-slate-800 truncate">Active Catalog</span>
           </div>
-          <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setViewMode('cards')}
-              aria-pressed={viewMode === 'cards'}
-              className={`anim-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
-                viewMode === 'cards' ? 'bg-white text-violet-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              onClick={() => setShowOrganicGuide((v) => !v)}
+              aria-expanded={showOrganicGuide}
+              className={`anim-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer whitespace-nowrap ${
+                showOrganicGuide
+                  ? 'border-violet-300 bg-violet-50 text-violet-700'
+                  : 'border-slate-200 bg-white text-slate-700 hover:border-violet-300'
               }`}
             >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              <span>Cards</span>
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Organic Ratio Guide</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('table')}
-              aria-pressed={viewMode === 'table'}
-              className={`anim-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
-                viewMode === 'table' ? 'bg-white text-violet-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <List className="h-3.5 w-3.5" />
-              <span>Table</span>
-            </button>
+            <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setViewMode('cards')}
+                aria-pressed={viewMode === 'cards'}
+                className={`anim-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
+                  viewMode === 'cards' ? 'bg-white text-violet-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>Cards</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                aria-pressed={viewMode === 'table'}
+                className={`anim-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
+                  viewMode === 'table' ? 'bg-white text-violet-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                <span>Table</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -287,6 +324,67 @@ export const ServicesPage: React.FC = () => {
           </div>
         </div>
 
+        {viewsBaseService && !showOrganicGuide && (
+          <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div className="flex items-start sm:items-center gap-2 text-slate-700 min-w-0">
+              <Sparkles className="h-3.5 w-3.5 text-violet-600 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+              <span className="leading-snug">
+                <strong className="text-slate-900">Organic Mix Tip:</strong> For{' '}
+                <strong className="tabular-nums">1,000</strong> Views ({formatCurrency(viewsBaseService.ratePer1kInr, currency, currency === 'INR' ? 0 : 2)}), pair{' '}
+                <strong className="tabular-nums">~60</strong> Likes +{' '}
+                <strong className="tabular-nums">~10</strong> Reposts +{' '}
+                <strong className="tabular-nums">10</strong> Comments to look 100% real.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowOrganicGuide(true)}
+              className="self-start sm:self-auto shrink-0 text-xs font-bold text-violet-700 hover:underline cursor-pointer"
+            >
+              Open Ratio Calculator →
+            </button>
+          </div>
+        )}
+
+        {showOrganicGuide && viewsBaseService && (
+          <div className="pt-2 border-t border-slate-100 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-800">
+                Planning views? Adjust Views target to see how many Likes, Reposts &amp; Comments look 100% real:
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[1000, 2500, 5000, 10000, 25000].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setGuideViewsQty(preset)}
+                    className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold border tabular-nums cursor-pointer ${
+                      guideViewsQty === preset
+                        ? 'bg-violet-600 border-violet-600 text-white'
+                        : 'bg-white border-slate-200 text-slate-700 hover:border-violet-300'
+                    }`}
+                  >
+                    {preset >= 1000 ? `${preset / 1000}K Views` : preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <OrganicRatioAdvisor
+              selectedService={viewsBaseService}
+              quantity={guideViewsQty}
+              catalogServices={catalogServices}
+              currency={currency}
+              onSelectCompanion={(svcId, qty) => {
+                if (!user) {
+                  setLoginModalOpen(true);
+                  return;
+                }
+                navigate(`/dashboard?tab=new&service=${svcId}&qty=${qty}`);
+              }}
+            />
+          </div>
+        )}
+
         {showFilters && (
           <div className="flex flex-wrap items-center gap-5 pt-2 border-t border-slate-100 text-xs font-semibold text-slate-700">
             <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -384,68 +482,48 @@ export const ServicesPage: React.FC = () => {
                 </button>
 
                 {!isCollapsed && viewMode === 'cards' && (
-                  <div className="p-3.5 sm:p-5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5 sm:gap-4 bg-slate-50/70">
+                  <div className="p-3.5 sm:p-5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 bg-slate-50/70">
                     {group.items.map((svc) => {
-                      const minOrderCost = calculateMinimumOrderCost(svc.ratePer1kInr, svc.min);
+                      const pricing = getServicePricingSummary(svc);
                       return (
                       <article
                         key={svc.id}
-                        className="anim-card-lift rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5 flex flex-col justify-between gap-3.5 sm:gap-4 hover:border-violet-300"
+                        className="anim-card-lift rounded-2xl border border-slate-200/90 bg-white p-5 flex flex-col justify-between gap-4 hover:border-violet-300"
                       >
                         <div className="space-y-3">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center justify-between gap-2 text-xs">
                             <button
                               type="button"
                               onClick={() => copyId(svc.id)}
-                              className="inline-flex items-center gap-1 min-h-[36px] px-1 -ml-1 font-mono text-xs font-bold text-violet-700 hover:underline cursor-pointer"
+                              className="inline-flex items-center gap-1 min-h-[36px] px-1 -ml-1 font-mono font-bold text-violet-700 hover:underline cursor-pointer"
                               title="Copy Service ID"
                             >
                               <span>#{svc.id}</span>
                               <Copy className="h-3 w-3 opacity-60" />
                             </button>
-                            <PlatformMark platform={svc.platform} size={20} />
+                            <span className="font-bold text-emerald-700 tabular-nums whitespace-nowrap">
+                              {pricing.discountPercent}% OFF
+                            </span>
                           </div>
 
-                          <h3 className="text-sm font-extrabold text-slate-900 leading-snug">
+                          <h3 className="text-sm sm:text-[15px] font-bold text-slate-900 leading-snug">
                             {svc.name}
                           </h3>
 
-                          <div className="grid grid-cols-2 gap-2 text-[11px] bg-slate-50 rounded-xl p-3 border border-slate-100">
-                            <div>
-                              <div className="text-slate-500">Min / Max</div>
-                              <div className="font-mono font-bold text-slate-900 tabular-nums mt-0.5">
-                                {svc.min.toLocaleString()} – {svc.max.toLocaleString()}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-slate-500 inline-flex items-center gap-1">
-                                <Clock className="h-3 w-3" aria-hidden="true" />
-                                <span>Avg Time</span>
-                              </div>
-                              <div className="font-bold text-slate-900 mt-0.5">{svc.avgTime}</div>
-                            </div>
-                          </div>
-
-                          <div className="rounded-xl bg-violet-50/90 border border-violet-200/80 px-3 py-2.5 flex items-center justify-between gap-2">
-                            <div>
-                              <div className="text-[10px] font-bold uppercase tracking-wide text-violet-700">
-                                Minimum Amount Required
-                              </div>
-                              <div className="text-[11px] text-slate-600 tabular-nums">
-                                For min {svc.min.toLocaleString()} units
-                              </div>
-                            </div>
-                            <MoneyAmount
-                              amountInr={minOrderCost}
-                              currency={currency}
-                              countUp={false}
-                              className="text-base font-extrabold text-violet-800"
-                            />
-                          </div>
-
-                          <div className="flex items-center justify-between text-xs text-slate-500">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
+                            <span>
+                              Min <strong className="text-slate-700">{svc.min.toLocaleString()}</strong>–{svc.max.toLocaleString()}
+                            </span>
+                            <span aria-hidden="true">·</span>
                             <span className="inline-flex items-center gap-1">
-                              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                              <Clock className="h-3 w-3" aria-hidden="true" />
+                              <span>{svc.avgTime}</span>
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
+                            <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>{svc.refillLabel}</span>
                             </span>
                             <button
@@ -458,26 +536,39 @@ export const ServicesPage: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
-                          <div>
-                            <div className="text-[10px] font-semibold text-slate-500">Price / 1,000</div>
-                            <MoneyAmount
-                              amountInr={svc.ratePer1kInr}
+                        <div className="pt-3.5 border-t border-slate-100 flex items-end justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-semibold text-slate-500">
+                              Starts at ({svc.min.toLocaleString()} min)
+                            </div>
+                            <OfferPrice
+                              priceInr={pricing.minOrderPriceInr}
                               currency={currency}
-                              countUp={false}
-                              className="text-lg font-extrabold text-violet-700"
+                              size="lg"
+                              layout="inline"
+                              showPercentLabel={false}
+                              priceClassName="text-violet-700"
                             />
+                            <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                              <span className="line-through text-slate-400">
+                                {formatCurrency(pricing.originalRatePer1kInr, currency)}
+                              </span>{' '}
+                              <span className="font-semibold text-slate-700">
+                                {formatCurrency(pricing.ratePer1kInr, currency)}
+                              </span>{' '}
+                              / 1,000
+                            </div>
                           </div>
                           <button
                             type="button"
                             onClick={() => handleOrderClick(svc.id)}
-                            className={`anim-press min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap ${
+                            className={`anim-press min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 ${
                               user
                                 ? 'bg-slate-900 text-white hover:bg-violet-600'
                                 : 'bg-violet-600 text-white hover:bg-violet-700'
                             }`}
                           >
-                            <span>{user ? 'Order Now' : 'Sign In to Order'}</span>
+                            <span>{user ? 'Order Now' : 'Sign In'}</span>
                             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
                         </div>
@@ -494,16 +585,16 @@ export const ServicesPage: React.FC = () => {
                         <tr className="text-[11px] font-bold text-slate-500 border-b border-slate-100 bg-slate-50/70">
                           <th className="py-3 px-5 w-24">ID</th>
                           <th className="py-3 px-5">Service Name</th>
-                          <th className="py-3 px-5 w-32 text-right">Price / 1,000</th>
+                          <th className="py-3 px-5 w-44 text-right">Starting Min Order</th>
+                          <th className="py-3 px-5 w-40 text-right">Price / 1,000</th>
                           <th className="py-3 px-5 w-36 text-right">Min / Max</th>
-                          <th className="py-3 px-5 w-36 text-right">Min Amount</th>
                           <th className="py-3 px-5 w-32">Avg Time</th>
                           <th className="py-3 px-5 w-36 text-right">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {group.items.map((svc) => {
-                          const minOrderCost = calculateMinimumOrderCost(svc.ratePer1kInr, svc.min);
+                          const pricing = getServicePricingSummary(svc);
                           return (
                           <tr key={svc.id} className="hover:bg-violet-50/40 transition-colors">
                             <td className="py-3.5 px-5 font-mono text-xs font-bold text-violet-700 tabular-nums">
@@ -534,23 +625,28 @@ export const ServicesPage: React.FC = () => {
                               </div>
                             </td>
                             <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                              <MoneyAmount
-                                amountInr={svc.ratePer1kInr}
+                              <OfferPrice
+                                priceInr={pricing.minOrderPriceInr}
                                 currency={currency}
-                                countUp={false}
-                                className="text-sm font-extrabold text-violet-700"
+                                size="sm"
+                                layout="stacked"
+                                align="right"
+                                priceClassName="text-violet-700"
+                              />
+                            </td>
+                            <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                              <OfferPrice
+                                priceInr={pricing.ratePer1kInr}
+                                currency={currency}
+                                size="sm"
+                                layout="inline"
+                                align="right"
+                                showPercentLabel={false}
+                                priceClassName="text-slate-900"
                               />
                             </td>
                             <td className="py-3.5 px-5 text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
                               {svc.min.toLocaleString()} / {svc.max.toLocaleString()}
-                            </td>
-                            <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                              <MoneyAmount
-                                amountInr={minOrderCost}
-                                currency={currency}
-                                countUp={false}
-                                className="text-sm font-extrabold text-slate-900"
-                              />
                             </td>
                             <td className="py-3.5 px-5 text-xs text-slate-600 whitespace-nowrap">
                               {svc.avgTime}
@@ -583,7 +679,7 @@ export const ServicesPage: React.FC = () => {
       )}
 
       {/* Service Description Modal */}
-      {activeService && (
+      {activeService && typeof document !== 'undefined' && createPortal(
         <div
           className="anim-backdrop-enter fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 lg:backdrop-blur-xs p-0 sm:p-4"
           role="dialog"
@@ -618,41 +714,56 @@ export const ServicesPage: React.FC = () => {
             </div>
             <div className="p-6 space-y-5">
               <p className="text-sm text-slate-600 leading-relaxed">{activeService.description}</p>
-              <div className="rounded-2xl bg-violet-50 border border-violet-200 px-4 py-3 flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-[11px] font-bold uppercase tracking-wide text-violet-700">
-                    Minimum Amount Required
-                  </div>
-                  <div className="text-xs text-slate-600 tabular-nums mt-0.5">
-                    ({activeService.min.toLocaleString()} ÷ 1,000) × {CURRENCY_RATES[currency].symbol}
-                    {(activeService.ratePer1kInr * CURRENCY_RATES[currency].rate).toLocaleString(currency === 'INR' ? 'en-IN' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </div>
-                </div>
-                <MoneyAmount
-                  amountInr={calculateMinimumOrderCost(activeService.ratePer1kInr, activeService.min)}
-                  currency={currency}
-                  countUp={false}
-                  className="text-xl font-extrabold text-violet-800"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3 text-xs">
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <div className="text-slate-500">Price / 1,000</div>
-                  <div className="mt-0.5">
-                    <MoneyAmount
-                      amountInr={activeService.ratePer1kInr}
-                      currency={currency}
-                      countUp={false}
-                      className="text-base font-extrabold text-violet-700"
-                    />
-                  </div>
-                </div>
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <div className="text-slate-500">Min / Max Order</div>
-                  <div className="font-mono font-bold text-slate-900 text-sm mt-0.5 tabular-nums">
-                    {activeService.min.toLocaleString()} / {activeService.max.toLocaleString()}
-                  </div>
-                </div>
+              {(() => {
+                const modalPricing = getServicePricingSummary(activeService);
+                return (
+                  <>
+                    <div className="rounded-2xl bg-violet-50 border border-violet-200 px-4 py-3.5 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[11px] font-bold text-violet-700">
+                          Starting Order ({activeService.min.toLocaleString()} min) ·{' '}
+                          <span className="text-emerald-700">{modalPricing.discountPercent}% OFF</span>
+                        </div>
+                        <div className="text-xs text-slate-600 tabular-nums mt-0.5">
+                          Rate:{' '}
+                          <span className="line-through text-slate-400">
+                            {formatCurrency(calculateCompareAtOriginalPrice(activeService.ratePer1kInr), currency)}
+                          </span>{' '}
+                          <strong className="text-slate-900">
+                            {formatCurrency(activeService.ratePer1kInr, currency)}
+                          </strong>{' '}
+                          / 1,000
+                        </div>
+                      </div>
+                      <OfferPrice
+                        priceInr={modalPricing.minOrderPriceInr}
+                        currency={currency}
+                        size="lg"
+                        layout="stacked"
+                        align="right"
+                        showPercentLabel={false}
+                        priceClassName="text-violet-800"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div className="rounded-xl bg-slate-50 p-3">
+                        <div className="text-slate-500">Price / 1,000</div>
+                        <div className="mt-0.5">
+                          <OfferPrice
+                            priceInr={modalPricing.ratePer1kInr}
+                            currency={currency}
+                            size="md"
+                            showPercentLabel={false}
+                            priceClassName="text-violet-700"
+                          />
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-slate-50 p-3">
+                        <div className="text-slate-500">Min / Max Order</div>
+                        <div className="font-mono font-bold text-slate-900 text-sm mt-0.5 tabular-nums">
+                          {activeService.min.toLocaleString()} / {activeService.max.toLocaleString()}
+                        </div>
+                      </div>
                 <div className="rounded-xl bg-slate-50 p-3">
                   <div className="text-slate-500">Start Time</div>
                   <div className="font-bold text-slate-900 mt-0.5">{activeService.startTime}</div>
@@ -665,13 +776,31 @@ export const ServicesPage: React.FC = () => {
                   <div className="text-slate-500">Refill Warranty</div>
                   <div className="font-bold text-emerald-700 mt-0.5">{activeService.refillLabel}</div>
                 </div>
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <div className="text-slate-500">Cancel Support</div>
-                  <div className="font-bold text-slate-900 mt-0.5">
-                    Submit a Support Ticket for review
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <div className="text-slate-500">Cancel Support</div>
+                    <div className="font-bold text-slate-900 mt-0.5">
+                      Submit a Support Ticket for review
+                    </div>
                   </div>
                 </div>
-              </div>
+                  </>
+                );
+              })()}
+              <OrganicRatioAdvisor
+                selectedService={activeService}
+                quantity={activeService.min}
+                catalogServices={catalogServices}
+                currency={currency}
+                compact
+                onSelectCompanion={(svcId, qty) => {
+                  setActiveService(null);
+                  if (!user) {
+                    setLoginModalOpen(true);
+                    return;
+                  }
+                  navigate(`/dashboard?tab=new&service=${svcId}&qty=${qty}`);
+                }}
+              />
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button
                   type="button"
@@ -694,7 +823,8 @@ export const ServicesPage: React.FC = () => {
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

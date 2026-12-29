@@ -54,6 +54,10 @@
       "destination": "/api/admin?route=:path*"
     },
     {
+      "source": "/api/geo",
+      "destination": "/api/site?route=geo"
+    },
+    {
       "source": "/api/catalog",
       "destination": "/api/site?route=catalog"
     },

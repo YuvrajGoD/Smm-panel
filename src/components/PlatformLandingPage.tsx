@@ -3,7 +3,8 @@ import { ArrowLeft, ArrowRight, Check, ChevronDown, Lock } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
 import { PLATFORM_PAGES } from '../data/siteContent';
 import type { PlatformPageConfig } from '../types/smm';
-import { calculateMinimumOrderCost, formatCurrency } from '../utils/panelLogic';
+import { formatCurrency, getServicePricingSummary } from '../utils/panelLogic';
+import { OfferPrice } from './OfferPrice';
 
 const PLATFORM_SWITCH_LINKS = [
   { label: 'Instagram', href: '/instagram-smm-panel' },
@@ -156,28 +157,40 @@ export const PlatformLandingPage: React.FC<{ slug?: string; config?: PlatformPag
               <tr className="bg-slate-50 text-xs font-bold text-slate-500 border-b border-slate-200">
                 <th className="py-3 px-5">ID</th>
                 <th className="py-3 px-5">Service</th>
+                <th className="py-3 px-5 text-right">Starting Min Order</th>
                 <th className="py-3 px-5 text-right">Price / 1,000</th>
                 <th className="py-3 px-5 text-right">Min / Max</th>
-                <th className="py-3 px-5 text-right">Min Amount</th>
                 <th className="py-3 px-5">Warranty</th>
                 <th className="py-3 px-5 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {matchingServices.map((svc) => {
-                const minCost = calculateMinimumOrderCost(svc.ratePer1kInr, svc.min);
+                const pricing = getServicePricingSummary(svc);
                 return (
                 <tr key={svc.id} className="hover:bg-slate-50/70">
                   <td className="py-3.5 px-5 font-mono text-xs font-bold text-violet-700 tabular-nums">#{svc.id}</td>
                   <td className="py-3.5 px-5 font-semibold text-slate-900">{svc.name}</td>
-                  <td className="py-3.5 px-5 text-right font-mono font-bold text-violet-700 tabular-nums whitespace-nowrap">
-                    {formatCurrency(svc.ratePer1kInr, currency)}
+                  <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                    <OfferPrice
+                      priceInr={pricing.minOrderPriceInr}
+                      currency={currency}
+                      size="sm"
+                      layout="stacked"
+                      align="right"
+                      priceClassName="text-violet-700"
+                    />
+                  </td>
+                  <td className="py-3.5 px-5 text-right font-mono tabular-nums whitespace-nowrap">
+                    <span className="line-through text-xs text-slate-400 mr-1.5">
+                      {formatCurrency(pricing.originalRatePer1kInr, currency)}
+                    </span>
+                    <span className="font-bold text-slate-900">
+                      {formatCurrency(pricing.ratePer1kInr, currency)}
+                    </span>
                   </td>
                   <td className="py-3.5 px-5 text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
                     {svc.min.toLocaleString()} / {svc.max.toLocaleString()}
-                  </td>
-                  <td className="py-3.5 px-5 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
-                    {formatCurrency(minCost, currency)}
                   </td>
                   <td className="py-3.5 px-5 text-xs font-semibold text-emerald-700 whitespace-nowrap">
                     {svc.refillLabel}

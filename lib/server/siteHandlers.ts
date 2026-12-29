@@ -1,4 +1,5 @@
 import { isCatalogServiceOrderable, SMM_SERVICES } from '../../src/data/services.ts';
+import { detectCountryAndCurrencyFromHeaders } from '../../src/utils/geoCurrency.ts';
 import { toPublicService } from '../../src/utils/panelLogic.ts';
 import { processDueOrderBatches, syncBatchedOrdersProgress } from './commerceHandlers.ts';
 import { fetchLuvSmmOrderStatus } from './luvsmmClient.ts';
@@ -31,6 +32,25 @@ let catalogInFlightPromise: Promise<ReturnType<typeof toPublicService>[]> | null
 export function invalidateCatalogCache(): void {
   catalogCacheEntry = null;
   catalogInFlightPromise = null;
+}
+
+export async function handleGeo(req: ApiRequest, res: ApiResponse): Promise<void> {
+  if (req.method !== 'GET') {
+    sendJson(res, 405, { error: 'Method not allowed.' });
+    return;
+  }
+  if (!enforceRateLimit(req, res, 'geo_ip', 120, 60_000)) return;
+  const detected = detectCountryAndCurrencyFromHeaders(req.headers);
+  sendJson(
+    res,
+    200,
+    {
+      countryCode: detected.countryCode,
+      currency: detected.currency,
+      source: detected.source,
+    },
+    { cacheControl: 'private, no-store' }
+  );
 }
 
 async function fetchPublicCatalogUncached(store: PaymentStore): Promise<ReturnType<typeof toPublicService>[]> {
@@ -406,6 +426,10 @@ export async function handleSiteRoute(
 ): Promise<void> {
   const rawRoute = Array.isArray(req.query?.route) ? req.query?.route[0] : req.query?.route;
   const route = (rawRoute || '').trim().toLowerCase().replace(/^\/+/, '');
+  if (route === 'geo') {
+    await handleGeo(req, res);
+    return;
+  }
   if (route === 'catalog') {
     await handleCatalog(req, res, deps);
     return;

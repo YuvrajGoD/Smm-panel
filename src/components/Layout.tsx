@@ -10,7 +10,8 @@ import {
   X,
 } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
-import { formatCurrency } from '../utils/panelLogic';
+import type { CurrencyCode } from '../types/smm';
+import { CURRENCY_RATES, formatCurrency } from '../utils/panelLogic';
 import { safeHttpsUrl } from '../utils/paymentLogic';
 import { prefetchRouteChunk } from '../utils/routePrefetch';
 import { InstagramLogo, MoneyAmount } from './BrandIcons';
@@ -34,7 +35,20 @@ export const BrandLogo: React.FC<{ dark?: boolean }> = ({ dark = false }) => (
 );
 
 export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { pathname, searchParams, navigate, user, isAdmin, currency, setLoginModalOpen, toasts } = usePanel();
+  const {
+    pathname,
+    searchParams,
+    navigate,
+    user,
+    isAdmin,
+    currency,
+    detectedCountry,
+    isManualCurrency,
+    setCurrency,
+    resetCurrencyToAuto,
+    setLoginModalOpen,
+    toasts,
+  } = usePanel();
   const [mobileOpen, setMobileOpen] = useState(false);
   const currentTab = pathname === '/dashboard' ? searchParams.get('tab') || 'new' : '';
 
@@ -48,7 +62,7 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
     <div className="min-h-screen flex flex-col bg-luv-grid text-slate-900">
       {/* Top Bar (hidden on small mobile so sticky chrome stays compact) */}
       <div className="hidden sm:block bg-gradient-to-r from-violet-700 via-purple-600 to-indigo-600 text-white text-xs sm:text-[13px] font-medium py-2 px-4 text-center">
-        Automated social media campaign management with real-time order tracking and 24/7 support.
+        Instagram growth starting from {formatCurrency(1.25, currency)} · 50% OFF launch pricing applied across all active services.
       </div>
 
       {/* Single-Row Clean Sticky Header */}
@@ -361,7 +375,35 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
 
           <div className="pt-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400 text-center">
             <div>© 2026 PulseSMM. All rights reserved.</div>
-            <div className="flex flex-wrap items-center justify-center gap-6">
+            <div className="flex flex-wrap items-center justify-center gap-5 sm:gap-6">
+              <div className="inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1.5">
+                <label htmlFor="footer-currency" className="text-[11px] font-semibold text-slate-400">
+                  {detectedCountry && !isManualCurrency ? `Currency (${detectedCountry})` : 'Currency'}
+                </label>
+                <select
+                  id="footer-currency"
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                  aria-label="Footer display currency"
+                  className="bg-transparent text-xs font-bold text-white focus:outline-none cursor-pointer [&>option]:text-slate-900"
+                >
+                  {(Object.keys(CURRENCY_RATES) as CurrencyCode[]).map((c) => (
+                    <option key={c} value={c}>
+                      {CURRENCY_RATES[c].label}
+                    </option>
+                  ))}
+                </select>
+                {isManualCurrency && (
+                  <button
+                    type="button"
+                    onClick={resetCurrencyToAuto}
+                    className="text-[11px] font-semibold text-violet-300 hover:text-white cursor-pointer"
+                    title="Switch back to country automatic currency"
+                  >
+                    Auto
+                  </button>
+                )}
+              </div>
               <a href="/about-us" onClick={(e) => handleLink(e, '/about-us')} className="hover:text-white">About</a>
               <a href="/contact-us" onClick={(e) => handleLink(e, '/contact-us')} className="hover:text-white">Contact</a>
               <a href="/policies" onClick={(e) => handleLink(e, '/policies')} className="hover:text-white">Policies</a>

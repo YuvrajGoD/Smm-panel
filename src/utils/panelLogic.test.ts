@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  calculateCompareAtOriginalPrice,
   calculateMinimumOrderCost,
   calculateOrderCharge,
   calculateOrderProgress,
@@ -10,6 +11,8 @@ import {
   formatCurrency,
   formatCurrencyParts,
   generateApiKey,
+  getServicePricingSummary,
+  LAUNCH_DISCOUNT_PERCENT,
   maskApiKey,
   normalizePath,
   parseMassOrderLines,
@@ -108,12 +111,12 @@ test('calculateMinimumOrderCost matches exact formula across all 5 active Instag
   );
 
   const expected: Record<number, { rate: number; min: number; minCost: number }> = {
-    385: { rate: 600, min: 10, minCost: 6 },
-    2067: { rate: 400, min: 50, minCost: 20 },
-    2068: { rate: 40, min: 1000, minCost: 40 },
-    2541: { rate: 700, min: 20, minCost: 14 },
-    2726: { rate: 1000, min: 10, minCost: 10 },
-    4036: { rate: 800, min: 5, minCost: 4 },
+    385: { rate: 280, min: 10, minCost: 2.8 },
+    2067: { rate: 180, min: 50, minCost: 9 },
+    2068: { rate: 20, min: 1000, minCost: 20 },
+    2541: { rate: 280, min: 20, minCost: 5.6 },
+    2726: { rate: 180, min: 10, minCost: 1.8 },
+    4036: { rate: 250, min: 5, minCost: 1.25 },
   };
 
   for (const svc of active) {
@@ -846,4 +849,41 @@ test('formatCurrencyParts separates ₹ glyph cleanly and maskApiKey hides secre
   assert.equal(masked.includes(secretSuffix.slice(0, 8)), false);
   assert.equal(masked.includes(secretSuffix.slice(-6)), false);
 });
+
+test('50% off anchor pricing helpers compute crossed-out original and starting minimum prices cleanly', async () => {
+  assert.equal(LAUNCH_DISCOUNT_PERCENT, 50);
+  assert.equal(calculateCompareAtOriginalPrice(20), 40);
+  assert.equal(calculateCompareAtOriginalPrice(1.8), 3.6);
+  assert.equal(calculateCompareAtOriginalPrice(1.25), 2.5);
+  assert.equal(calculateCompareAtOriginalPrice(0), 0);
+
+  const { getActiveCatalogServices } = await import('../data/services');
+  const active = getActiveCatalogServices();
+  const views = active.find((s) => s.id === 2068)!;
+  const likes = active.find((s) => s.id === 2726)!;
+  const reposts = active.find((s) => s.id === 4036)!;
+
+  assert.deepEqual(getServicePricingSummary(views), {
+    discountPercent: 50,
+    minOrderPriceInr: 20,
+    originalMinOrderPriceInr: 40,
+    ratePer1kInr: 20,
+    originalRatePer1kInr: 40,
+  });
+  assert.deepEqual(getServicePricingSummary(likes), {
+    discountPercent: 50,
+    minOrderPriceInr: 1.8,
+    originalMinOrderPriceInr: 3.6,
+    ratePer1kInr: 180,
+    originalRatePer1kInr: 360,
+  });
+  assert.deepEqual(getServicePricingSummary(reposts), {
+    discountPercent: 50,
+    minOrderPriceInr: 1.25,
+    originalMinOrderPriceInr: 2.5,
+    ratePer1kInr: 250,
+    originalRatePer1kInr: 500,
+  });
+});
+
 
