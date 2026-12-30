@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
 import type { CurrencyCode } from '../types/smm';
-import { CURRENCY_RATES, formatCurrency } from '../utils/panelLogic';
+import { CURRENCY_RATES, formatCurrency, getLowestStarterPriceInr } from '../utils/panelLogic';
 import { safeHttpsUrl } from '../utils/paymentLogic';
 import { prefetchRouteChunk } from '../utils/routePrefetch';
 import { InstagramLogo, MoneyAmount } from './BrandIcons';
@@ -46,11 +46,13 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
     isManualCurrency,
     setCurrency,
     resetCurrencyToAuto,
+    catalogServices,
     setLoginModalOpen,
     toasts,
   } = usePanel();
   const [mobileOpen, setMobileOpen] = useState(false);
   const currentTab = pathname === '/dashboard' ? searchParams.get('tab') || 'new' : '';
+  const starterPriceInr = getLowestStarterPriceInr(catalogServices);
 
   const handleLink = (e: React.MouseEvent, href: string) => {
     e.preventDefault();
@@ -62,7 +64,7 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
     <div className="min-h-screen flex flex-col bg-luv-grid text-slate-900">
       {/* Top Bar (hidden on small mobile so sticky chrome stays compact) */}
       <div className="hidden sm:block bg-gradient-to-r from-violet-700 via-purple-600 to-indigo-600 text-white text-xs sm:text-[13px] font-medium py-2 px-4 text-center">
-        Instagram growth starting from {formatCurrency(1.25, currency)} · 50% OFF launch pricing applied across all active services.
+        Instagram growth starting from {formatCurrency(starterPriceInr, currency)} · 50% OFF launch pricing applied across all active services.
       </div>
 
       {/* Single-Row Clean Sticky Header */}

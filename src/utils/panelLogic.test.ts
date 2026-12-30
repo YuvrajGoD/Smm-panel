@@ -14,6 +14,7 @@ import {
   formatCurrency,
   formatCurrencyParts,
   generateApiKey,
+  getLowestStarterPriceInr,
   getServicePricingSummary,
   LAUNCH_DISCOUNT_PERCENT,
   maskApiKey,
@@ -116,12 +117,12 @@ test('calculateMinimumOrderCost matches exact formula across all 5 active Instag
   );
 
   const expected: Record<number, { rate: number; min: number; minCost: number }> = {
-    385: { rate: 280, min: 10, minCost: 2.8 },
-    2067: { rate: 180, min: 50, minCost: 9 },
-    2068: { rate: 20, min: 1000, minCost: 20 },
-    2541: { rate: 280, min: 20, minCost: 5.6 },
-    2726: { rate: 180, min: 10, minCost: 1.8 },
-    4036: { rate: 250, min: 5, minCost: 1.25 },
+    385: { rate: 750, min: 10, minCost: 7.5 },
+    2067: { rate: 130, min: 50, minCost: 6.5 },
+    2068: { rate: 8, min: 1000, minCost: 8 },
+    2541: { rate: 480, min: 20, minCost: 9.6 },
+    2726: { rate: 72, min: 10, minCost: 0.72 },
+    4036: { rate: 100, min: 5, minCost: 0.5 },
   };
 
   for (const svc of active) {
@@ -859,9 +860,9 @@ test('formatCurrencyParts separates ₹ glyph cleanly and maskApiKey hides secre
 
 test('50% off anchor pricing helpers compute crossed-out original and starting minimum prices cleanly', async () => {
   assert.equal(LAUNCH_DISCOUNT_PERCENT, 50);
-  assert.equal(calculateCompareAtOriginalPrice(20), 40);
-  assert.equal(calculateCompareAtOriginalPrice(1.8), 3.6);
-  assert.equal(calculateCompareAtOriginalPrice(1.25), 2.5);
+  assert.equal(calculateCompareAtOriginalPrice(8), 16);
+  assert.equal(calculateCompareAtOriginalPrice(0.72), 1.44);
+  assert.equal(calculateCompareAtOriginalPrice(0.5), 1);
   assert.equal(calculateCompareAtOriginalPrice(0), 0);
 
   const { getActiveCatalogServices } = await import('../data/services');
@@ -870,26 +871,29 @@ test('50% off anchor pricing helpers compute crossed-out original and starting m
   const likes = active.find((s) => s.id === 2726)!;
   const reposts = active.find((s) => s.id === 4036)!;
 
+  assert.equal(getLowestStarterPriceInr(active), 0.5);
+  assert.equal(getLowestStarterPriceInr([], 0.5), 0.5);
+
   assert.deepEqual(getServicePricingSummary(views), {
     discountPercent: 50,
-    minOrderPriceInr: 20,
-    originalMinOrderPriceInr: 40,
-    ratePer1kInr: 20,
-    originalRatePer1kInr: 40,
+    minOrderPriceInr: 8,
+    originalMinOrderPriceInr: 16,
+    ratePer1kInr: 8,
+    originalRatePer1kInr: 16,
   });
   assert.deepEqual(getServicePricingSummary(likes), {
     discountPercent: 50,
-    minOrderPriceInr: 1.8,
-    originalMinOrderPriceInr: 3.6,
-    ratePer1kInr: 180,
-    originalRatePer1kInr: 360,
+    minOrderPriceInr: 0.72,
+    originalMinOrderPriceInr: 1.44,
+    ratePer1kInr: 72,
+    originalRatePer1kInr: 144,
   });
   assert.deepEqual(getServicePricingSummary(reposts), {
     discountPercent: 50,
-    minOrderPriceInr: 1.25,
-    originalMinOrderPriceInr: 2.5,
-    ratePer1kInr: 250,
-    originalRatePer1kInr: 500,
+    minOrderPriceInr: 0.5,
+    originalMinOrderPriceInr: 1,
+    ratePer1kInr: 100,
+    originalRatePer1kInr: 200,
   });
 });
 

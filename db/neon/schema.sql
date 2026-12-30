@@ -440,13 +440,21 @@ CREATE TABLE IF NOT EXISTS support_tickets (
   status TEXT NOT NULL DEFAULT 'Open' CHECK (status IN ('Open', 'Under Review', 'Awaiting Customer', 'Answered', 'Resolved', 'Closed')),
   messages_json JSONB NOT NULL DEFAULT '[]'::jsonb,
   internal_notes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  locked_at TIMESTAMPTZ,
+  closed_by TEXT CHECK (closed_by IN ('customer', 'admin')),
+  customer_seen_closed_at TIMESTAMPTZ,
+  customer_deleted_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- Upgrade existing support_tickets installations safely
 ALTER TABLE support_tickets
-  ADD COLUMN IF NOT EXISTS internal_notes_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+  ADD COLUMN IF NOT EXISTS internal_notes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS locked_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS closed_by TEXT,
+  ADD COLUMN IF NOT EXISTS customer_seen_closed_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS customer_deleted_at TIMESTAMPTZ;
 
 DO $$
 BEGIN

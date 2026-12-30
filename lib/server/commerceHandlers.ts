@@ -1006,6 +1006,12 @@ export async function handleTickets(
     }
     try {
       const ticket = await store.replyTicket(user.uid, ticketId, text);
+      if (ticket === 'locked') {
+        sendJson(res, 400, {
+          error: 'This ticket is closed and locked. Open a new support ticket if you need more help.',
+        });
+        return;
+      }
       if (!ticket) {
         sendJson(res, 404, { error: 'Support ticket not found.' });
         return;
@@ -1034,6 +1040,40 @@ export async function handleTickets(
       sendJson(res, 200, { ticket: safeTicket });
     } catch {
       sendJson(res, 503, { error: 'Unable to close support ticket right now.' });
+    }
+    return;
+  }
+
+  if (body.action === 'mark_closed_seen') {
+    const rawIds = Array.isArray(body.ticketIds) ? body.ticketIds : [];
+    const ticketIds = rawIds
+      .map((id) => Number(id))
+      .filter((id) => Number.isSafeInteger(id) && id > 0)
+      .slice(0, 50);
+    try {
+      await store.markClosedTicketsSeen(user.uid, ticketIds);
+      sendJson(res, 200, { ok: true });
+    } catch {
+      sendJson(res, 503, { error: 'Unable to record closed ticket view right now.' });
+    }
+    return;
+  }
+
+  if (body.action === 'dismiss_closed') {
+    const ticketId = Number(body.ticketId);
+    if (!Number.isSafeInteger(ticketId) || ticketId <= 0) {
+      sendJson(res, 400, { error: 'Invalid ticketId.' });
+      return;
+    }
+    try {
+      const dismissed = await store.dismissClosedTicket(user.uid, ticketId);
+      if (!dismissed) {
+        sendJson(res, 404, { error: 'Closed support ticket not found.' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, ticketId });
+    } catch {
+      sendJson(res, 503, { error: 'Unable to clear closed support ticket right now.' });
     }
     return;
   }

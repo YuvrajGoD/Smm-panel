@@ -611,3 +611,18 @@ export function countTicketsByBucket(
   return { open, resolved, history };
 }
 
+export function getLowestStarterPriceInr(
+  services: readonly Pick<PublicSmmService, 'ratePer1kInr' | 'min'>[],
+  fallback = 0.5
+): number {
+  let lowest = Number.POSITIVE_INFINITY;
+  for (const svc of services) {
+    const minCost = calculateMinimumOrderCost(svc.ratePer1kInr, svc.min);
+    if (minCost > 0 && minCost < lowest) {
+      lowest = minCost;
+    }
+  }
+  return Number.isFinite(lowest) ? lowest : fallback;
+}
+
+

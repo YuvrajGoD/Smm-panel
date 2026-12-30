@@ -1026,6 +1026,10 @@ export function createMockPgPool(
       return { rows, rowCount: rows.length };
     }
 
+    if (sql.startsWith('ALTER TABLE support_tickets')) {
+      return { rows: [], rowCount: 0 };
+    }
+
     if (sql.startsWith('INSERT INTO support_tickets')) {
       const ticketId = db.nextTicketId++;
       const [uid, subject, category, order_id, messagesJson, now] = values;
@@ -1036,6 +1040,10 @@ export function createMockPgPool(
         category: String(category),
         order_id: order_id ?? null,
         status: 'Open',
+        locked_at: null,
+        closed_by: null,
+        customer_seen_closed_at: null,
+        customer_deleted_at: null,
         messages_json: JSON.parse(String(messagesJson)),
         internal_notes_json: [],
         updated_at: now,
@@ -1044,9 +1052,21 @@ export function createMockPgPool(
       return { rows: [{ ...row }], rowCount: 1 };
     }
 
-    if (sql.includes('FROM support_tickets WHERE uid = $1')) {
+    if (sql.includes('FROM support_tickets') && sql.includes('WHERE ticket_id = $1 AND uid = $2')) {
+      const row = db.supportTickets.get(Number(values[0]));
+      if (!row || row.uid !== String(values[1])) return { rows: [], rowCount: 0 };
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.includes('FROM support_tickets') && sql.includes('WHERE ticket_id = $1 LIMIT 1')) {
+      const row = db.supportTickets.get(Number(values[0]));
+      return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
+    }
+
+    if (sql.includes('FROM support_tickets') && sql.includes('WHERE uid = $1')) {
+      const excludeDeleted = sql.includes('customer_deleted_at IS NULL');
       const rows = Array.from(db.supportTickets.values())
-        .filter((r) => r.uid === String(values[0]))
+        .filter((r) => r.uid === String(values[0]) && (!excludeDeleted || r.customer_deleted_at == null))
         .sort((a, b) => Number(b.ticket_id) - Number(a.ticket_id))
         .map((r) => ({ ...r }));
       return { rows, rowCount: rows.length };
@@ -1057,6 +1077,50 @@ export function createMockPgPool(
         .sort((a, b) => new Date(b.updated_at as Date).getTime() - new Date(a.updated_at as Date).getTime())
         .map((r) => ({ ...r }));
       return { rows, rowCount: rows.length };
+    }
+
+    if (sql.startsWith('DELETE FROM support_tickets') && sql.includes('WHERE ticket_id = $1')) {
+      const ticketId = Number(values[0]);
+      const existed = db.supportTickets.get(ticketId);
+      if (!existed) return { rows: [], rowCount: 0 };
+      db.supportTickets.delete(ticketId);
+      return { rows: [{ ticket_id: ticketId }], rowCount: 1 };
+    }
+
+    if (sql.startsWith('UPDATE support_tickets') && sql.includes('customer_seen_closed_at IS NOT NULL') && sql.includes('customer_deleted_at IS NULL')) {
+      const [uid, now] = values;
+      let count = 0;
+      for (const row of db.supportTickets.values()) {
+        if (row.uid === String(uid) && row.status === 'Closed' && row.customer_seen_closed_at != null && row.customer_deleted_at == null) {
+          row.customer_deleted_at = now;
+          count += 1;
+        }
+      }
+      return { rows: [], rowCount: count };
+    }
+
+    if (sql.startsWith('UPDATE support_tickets') && sql.includes('ticket_id = ANY($2::bigint[])')) {
+      const [uid, ticketIds, now] = values;
+      const idSet = new Set((Array.isArray(ticketIds) ? ticketIds : []).map((n) => Number(n)));
+      let count = 0;
+      for (const row of db.supportTickets.values()) {
+        if (row.uid === String(uid) && idSet.has(Number(row.ticket_id)) && row.status === 'Closed' && row.customer_deleted_at == null) {
+          row.customer_seen_closed_at = row.customer_seen_closed_at ?? now;
+          count += 1;
+        }
+      }
+      return { rows: [], rowCount: count };
+    }
+
+    if (sql.startsWith('UPDATE support_tickets') && sql.includes('SET customer_seen_closed_at') && sql.includes('WHERE uid = $2 AND ticket_id = $1')) {
+      const [ticketId, uid, now] = values;
+      const row = db.supportTickets.get(Number(ticketId));
+      if (!row || row.uid !== String(uid) || row.status !== 'Closed') {
+        return { rows: [], rowCount: 0 };
+      }
+      row.customer_seen_closed_at = row.customer_seen_closed_at ?? now;
+      row.customer_deleted_at = row.customer_deleted_at ?? now;
+      return { rows: [{ ticket_id: row.ticket_id }], rowCount: 1 };
     }
 
     if (sql.startsWith('UPDATE support_tickets') && sql.includes('internal_notes_json = COALESCE')) {
@@ -1073,10 +1137,12 @@ export function createMockPgPool(
     if (sql.startsWith('UPDATE support_tickets') && sql.includes('WHERE uid = $2 AND ticket_id = $1')) {
       const [ticketId, uid, now] = values;
       const row = db.supportTickets.get(Number(ticketId));
-      if (!row || row.uid !== String(uid)) {
+      if (!row || row.uid !== String(uid) || row.customer_deleted_at != null) {
         return { rows: [], rowCount: 0 };
       }
       row.status = 'Closed';
+      row.locked_at = row.locked_at ?? now;
+      row.closed_by = row.closed_by ?? 'customer';
       row.updated_at = now;
       return { rows: [{ ...row }], rowCount: 1 };
     }
@@ -1084,7 +1150,7 @@ export function createMockPgPool(
     if (sql.startsWith('UPDATE support_tickets') && sql.includes('WHERE ticket_id = $1 AND uid = $2')) {
       const [ticketId, uid, now, msgJson] = values;
       const row = db.supportTickets.get(Number(ticketId));
-      if (!row || row.uid !== String(uid)) {
+      if (!row || row.uid !== String(uid) || row.customer_deleted_at != null || row.status === 'Closed' || row.locked_at != null) {
         return { rows: [], rowCount: 0 };
       }
       const prevMsgs = Array.isArray(row.messages_json) ? row.messages_json : [];
@@ -1095,14 +1161,29 @@ export function createMockPgPool(
       return { rows: [{ ...row }], rowCount: 1 };
     }
 
-    if (sql.startsWith('UPDATE support_tickets') && sql.includes('WHERE ticket_id = $1')) {
-      const [ticketId, nextStatus, now, msgJson] = values;
+    if (sql.startsWith('UPDATE support_tickets') && sql.includes("closed_by = COALESCE(closed_by, 'admin')") && sql.includes('WHERE ticket_id = $1') && !sql.includes('messages_json =')) {
+      const [ticketId, now] = values;
       const row = db.supportTickets.get(Number(ticketId));
       if (!row) return { rows: [], rowCount: 0 };
+      row.status = 'Closed';
+      row.locked_at = row.locked_at ?? now;
+      row.closed_by = row.closed_by ?? 'admin';
+      row.updated_at = now;
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.startsWith('UPDATE support_tickets') && sql.includes('WHERE ticket_id = $1')) {
+      const [ticketId, nextStatus, now, msgJson, isClosing] = values;
+      const row = db.supportTickets.get(Number(ticketId));
+      if (!row || row.status === 'Closed' || row.locked_at != null) return { rows: [], rowCount: 0 };
       const prevMsgs = Array.isArray(row.messages_json) ? row.messages_json : [];
       const added = JSON.parse(String(msgJson)) as unknown[];
       row.messages_json = [...prevMsgs, ...added];
       row.status = String(nextStatus);
+      if (Boolean(isClosing) || String(nextStatus) === 'Closed') {
+        row.locked_at = row.locked_at ?? now;
+        row.closed_by = row.closed_by ?? 'admin';
+      }
       row.updated_at = now;
       return { rows: [{ ...row }], rowCount: 1 };
     }
@@ -2134,12 +2215,58 @@ test('NeonPaymentStore creates, authorizes, and closes customer support tickets'
   const closed = await store.closeTicket('user_ticket_owner', created.id);
   assert.ok(closed);
   assert.equal(closed.status, 'Closed');
+  assert.equal(closed.isLocked, true);
+
+  // Customer reply on closed/locked ticket cannot reopen it
+  const lockedReply = await store.replyTicket('user_ticket_owner', created.id, 'Please reopen');
+  assert.equal(lockedReply, 'locked');
 
   const reclosed = await store.closeTicket('user_ticket_owner', created.id);
   assert.ok(reclosed);
   assert.equal(reclosed.status, 'Closed');
 
-  const list = await store.listTickets('user_ticket_owner');
-  assert.equal(list[0]?.status, 'Closed');
+  // Customer sees closed ticket once before markClosedTicketsSeen + auto-delete
+  const firstView = await store.listTickets('user_ticket_owner');
+  assert.equal(firstView[0]?.status, 'Closed');
+  await store.markClosedTicketsSeen('user_ticket_owner', [created.id]);
+
+  // Next listTickets call auto-deletes from customer side
+  const afterSeenView = await store.listTickets('user_ticket_owner');
+  assert.equal(afterSeenView.some((t) => t.id === created.id), false);
+
+  // Admin History still holds it and can permanently delete it
+  const adminList = await store.listAllTicketsForAdmin(50);
+  assert.equal(adminList.some((t) => t.id === created.id && t.status === 'Closed'), true);
+
+  const deletedByAdmin = await store.adminDeleteTicket({
+    ticketId: created.id,
+    actorEmail: 'owner@pulsesmm.local',
+  });
+  assert.equal(deletedByAdmin, true);
+  const adminAfterDelete = await store.listAllTicketsForAdmin(50);
+  assert.equal(adminAfterDelete.some((t) => t.id === created.id), false);
+
+  // Admin one-click close & lock
+  const second = await store.createTicket('user_ticket_owner', {
+    subject: 'Second ticket',
+    category: 'Payment Issue',
+    message: 'Checking UPI settlement',
+  });
+  const adminClosed = await store.adminCloseTicket({
+    ticketId: second.id,
+    actorEmail: 'owner@pulsesmm.local',
+  });
+  assert.ok(adminClosed);
+  assert.equal(adminClosed.status, 'Closed');
+  assert.equal(adminClosed.isLocked, true);
+  assert.equal(
+    await store.adminReplyTicket({
+      ticketId: second.id,
+      text: 'Late reply',
+      status: 'Open',
+      actorEmail: 'owner@pulsesmm.local',
+    }),
+    'locked'
+  );
 });
 

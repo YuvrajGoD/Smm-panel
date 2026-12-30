@@ -950,6 +950,32 @@ export async function handleAdmin(
         return;
       }
 
+      if (action === 'close') {
+        const closed = await store.adminCloseTicket({
+          ticketId,
+          actorEmail: auth.admin.email,
+        });
+        if (!closed) {
+          sendJson(res, 404, { error: 'Ticket not found.' });
+          return;
+        }
+        sendJson(res, 200, { ticket: closed });
+        return;
+      }
+
+      if (action === 'delete') {
+        const deleted = await store.adminDeleteTicket({
+          ticketId,
+          actorEmail: auth.admin.email,
+        });
+        if (!deleted) {
+          sendJson(res, 404, { error: 'Ticket not found.' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, ticketId });
+        return;
+      }
+
       const text = typeof body?.text === 'string' ? body.text.trim() : '';
       const status = typeof body?.status === 'string' ? (body.status as SupportTicket['status']) : undefined;
       if (!text || text.length > 2000) {
@@ -966,6 +992,10 @@ export async function handleAdmin(
         status,
         actorEmail: auth.admin.email,
       });
+      if (updated === 'locked') {
+        sendJson(res, 400, { error: 'Ticket is already closed and locked.' });
+        return;
+      }
       if (!updated) {
         sendJson(res, 404, { error: 'Ticket not found.' });
         return;

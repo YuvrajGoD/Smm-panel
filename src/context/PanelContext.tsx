@@ -351,6 +351,8 @@ interface PanelContextValue {
   ) => Promise<{ ok: boolean; ticketId?: number; error?: string }>;
   replyTicket: (ticketId: number, text: string) => Promise<{ ok: boolean; error?: string }>;
   closeTicket: (ticketId: number) => Promise<{ ok: boolean; error?: string }>;
+  markClosedTicketsSeen: (ticketIds: number[]) => Promise<void>;
+  dismissClosedTicket: (ticketId: number) => Promise<{ ok: boolean; error?: string }>;
   orderChildPanel: (
     domain: string,
     currency: CurrencyCode,
@@ -1207,10 +1209,73 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return { ok: false, error: data.error };
         }
         setTickets((prev) => prev.map((t) => (t.id === ticketId ? data.ticket! : t)));
-        toast(`Support ticket #${ticketId} closed and moved to History.`, 'info');
+        toast(`Support ticket #${ticketId} closed & locked. View once before auto-clear.`, 'info');
         return { ok: true };
       } catch {
         toast('Network error while closing ticket.', 'error');
+        return { ok: false, error: 'Network error' };
+      }
+    },
+    [toast]
+  );
+
+  const markClosedTicketsSeen = useCallback(async (ticketIds: number[]): Promise<void> => {
+    const cleanIds = ticketIds.filter((id) => Number.isSafeInteger(id) && id > 0);
+    if (cleanIds.length === 0) return;
+    const fbUser = auth.currentUser;
+    if (!fbUser || !fbUser.emailVerified) return;
+    try {
+      const idToken = await fbUser.getIdToken();
+      const res = await fetchWithTimeout('/api/tickets', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ action: 'mark_closed_seen', ticketIds: cleanIds }),
+      });
+      if (res.ok) {
+        const seenIso = new Date().toISOString();
+        const idSet = new Set(cleanIds);
+        setTickets((prev) =>
+          prev.map((t) =>
+            idSet.has(t.id) && !t.customerSeenClosedAt
+              ? { ...t, customerSeenClosedAt: seenIso }
+              : t
+          )
+        );
+      }
+    } catch {
+      // Non-blocking: will retry on next ticket tab open
+    }
+  }, []);
+
+  const dismissClosedTicket = useCallback(
+    async (ticketId: number): Promise<{ ok: boolean; error?: string }> => {
+      const fbUser = auth.currentUser;
+      if (!fbUser || !fbUser.emailVerified) {
+        return { ok: false, error: 'Authentication required.' };
+      }
+      try {
+        const idToken = await fbUser.getIdToken();
+        const res = await fetchWithTimeout('/api/tickets', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ action: 'dismiss_closed', ticketId }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        if (!res.ok) {
+          toast(data.error || 'Unable to clear closed ticket.', 'error');
+          return { ok: false, error: data.error };
+        }
+        setTickets((prev) => prev.filter((t) => t.id !== ticketId));
+        toast(`Ticket #${ticketId} cleared from your view.`, 'info');
+        return { ok: true };
+      } catch {
+        toast('Network error while clearing closed ticket.', 'error');
         return { ok: false, error: 'Network error' };
       }
     },
@@ -1347,6 +1412,8 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       createTicket,
       replyTicket,
       closeTicket,
+      markClosedTicketsSeen,
+      dismissClosedTicket,
       orderChildPanel,
       serverWallet,
       refreshServerWallet,
@@ -1390,6 +1457,8 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       createTicket,
       replyTicket,
       closeTicket,
+      markClosedTicketsSeen,
+      dismissClosedTicket,
       orderChildPanel,
       serverWallet,
       refreshServerWallet,

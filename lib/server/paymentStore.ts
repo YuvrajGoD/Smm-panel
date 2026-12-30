@@ -276,8 +276,10 @@ export interface PaymentStore {
     uid: string,
     input: { subject: string; category: SupportTicket['category']; orderId?: string; message: string }
   ): Promise<SupportTicket>;
-  replyTicket(uid: string, ticketId: number, text: string): Promise<SupportTicket | null>;
+  replyTicket(uid: string, ticketId: number, text: string): Promise<SupportTicket | 'locked' | null>;
   closeTicket(uid: string, ticketId: number): Promise<SupportTicket | null>;
+  markClosedTicketsSeen(uid: string, ticketIds: number[]): Promise<void>;
+  dismissClosedTicket(uid: string, ticketId: number): Promise<boolean>;
   listChildPanels(uid: string): Promise<ChildPanelOrder[]>;
   createChildPanelAtomic(
     uid: string,
@@ -361,7 +363,16 @@ export interface PaymentStore {
     text: string;
     status?: SupportTicket['status'];
     actorEmail: string;
+  }): Promise<SupportTicket | 'locked' | null>;
+  adminCloseTicket(input: {
+    ticketId: number;
+    actorEmail: string;
+    note?: string;
   }): Promise<SupportTicket | null>;
+  adminDeleteTicket(input: {
+    ticketId: number;
+    actorEmail: string;
+  }): Promise<boolean>;
   adminAddTicketInternalNote(input: {
     ticketId: number;
     text: string;
@@ -1166,7 +1177,17 @@ export class EphemeralSerializedStore implements PaymentStore {
   }
 
   async listTickets(uid: string): Promise<SupportTicket[]> {
-    return (this.ticketsByUid.get(uid) ?? []).map(({ internalNotes: _internalNotes, ...rest }) => ({
+    const list = this.ticketsByUid.get(uid) ?? [];
+    const remaining: Array<SupportTicket & { customerDeletedAt?: string | null }> = [];
+    for (const t of list as Array<SupportTicket & { customerDeletedAt?: string | null }>) {
+      // Auto-delete closed tickets after user has viewed them once
+      if (t.status === 'Closed' && t.customerSeenClosedAt && !t.customerDeletedAt) {
+        t.customerDeletedAt = new Date().toISOString();
+      }
+      if (t.customerDeletedAt) continue;
+      remaining.push(t);
+    }
+    return remaining.map(({ internalNotes: _internalNotes, customerDeletedAt: _deleted, ...rest }) => ({
       ...rest,
       messages: [...rest.messages],
     }));
@@ -1183,6 +1204,10 @@ export class EphemeralSerializedStore implements PaymentStore {
       category: input.category,
       orderId: input.orderId?.trim() || undefined,
       status: 'Open',
+      isLocked: false,
+      lockedAt: null,
+      closedBy: null,
+      customerSeenClosedAt: null,
       updatedAt: now,
       messages: [{ sender: 'user', text: input.message.trim(), time: now }],
     };
@@ -1191,10 +1216,15 @@ export class EphemeralSerializedStore implements PaymentStore {
     return { ...ticket, messages: [...ticket.messages] };
   }
 
-  async replyTicket(uid: string, ticketId: number, text: string): Promise<SupportTicket | null> {
+  async replyTicket(uid: string, ticketId: number, text: string): Promise<SupportTicket | 'locked' | null> {
     const list = this.ticketsByUid.get(uid) ?? [];
-    const ticket = list.find((t) => t.id === ticketId);
-    if (!ticket) return null;
+    const ticket = list.find((t) => t.id === ticketId) as
+      | (SupportTicket & { customerDeletedAt?: string | null })
+      | undefined;
+    if (!ticket || ticket.customerDeletedAt) return null;
+    if (ticket.status === 'Closed' || ticket.isLocked) {
+      return 'locked';
+    }
     const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
     ticket.status = 'Open';
     ticket.updatedAt = now;
@@ -1204,14 +1234,44 @@ export class EphemeralSerializedStore implements PaymentStore {
 
   async closeTicket(uid: string, ticketId: number): Promise<SupportTicket | null> {
     const list = this.ticketsByUid.get(uid) ?? [];
-    const ticket = list.find((t) => t.id === ticketId);
-    if (!ticket) return null;
+    const ticket = list.find((t) => t.id === ticketId) as
+      | (SupportTicket & { customerDeletedAt?: string | null })
+      | undefined;
+    if (!ticket || ticket.customerDeletedAt) return null;
     if (ticket.status !== 'Closed') {
-      const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      const nowIso = new Date().toISOString();
+      const now = nowIso.slice(0, 16).replace('T', ' ');
       ticket.status = 'Closed';
+      ticket.isLocked = true;
+      ticket.lockedAt = ticket.lockedAt ?? nowIso;
+      ticket.closedBy = ticket.closedBy ?? 'customer';
       ticket.updatedAt = now;
     }
     return { ...ticket, messages: [...ticket.messages] };
+  }
+
+  async markClosedTicketsSeen(uid: string, ticketIds: number[]): Promise<void> {
+    if (ticketIds.length === 0) return;
+    const set = new Set(ticketIds);
+    const list = this.ticketsByUid.get(uid) ?? [];
+    const nowIso = new Date().toISOString();
+    for (const t of list) {
+      if (set.has(t.id) && t.status === 'Closed' && !t.customerSeenClosedAt) {
+        t.customerSeenClosedAt = nowIso;
+      }
+    }
+  }
+
+  async dismissClosedTicket(uid: string, ticketId: number): Promise<boolean> {
+    const list = this.ticketsByUid.get(uid) ?? [];
+    const hit = list.find((t) => t.id === ticketId) as
+      | (SupportTicket & { customerDeletedAt?: string | null })
+      | undefined;
+    if (!hit || hit.status !== 'Closed') return false;
+    const nowIso = new Date().toISOString();
+    hit.customerSeenClosedAt = hit.customerSeenClosedAt ?? nowIso;
+    hit.customerDeletedAt = nowIso;
+    return true;
   }
 
   async listChildPanels(uid: string): Promise<ChildPanelOrder[]> {
@@ -1748,12 +1808,21 @@ export class EphemeralSerializedStore implements PaymentStore {
     text: string;
     status?: SupportTicket['status'];
     actorEmail: string;
-  }): Promise<SupportTicket | null> {
+  }): Promise<SupportTicket | 'locked' | null> {
     for (const [uid, list] of this.ticketsByUid.entries()) {
       const hit = list.find((t) => t.id === input.ticketId);
       if (!hit) continue;
-      const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      if (hit.status === 'Closed' || hit.isLocked) {
+        return 'locked';
+      }
+      const nowIso = new Date().toISOString();
+      const now = nowIso.slice(0, 16).replace('T', ' ');
       hit.status = input.status ?? 'Awaiting Customer';
+      if (hit.status === 'Closed') {
+        hit.isLocked = true;
+        hit.lockedAt = hit.lockedAt ?? nowIso;
+        hit.closedBy = hit.closedBy ?? 'admin';
+      }
       hit.updatedAt = now;
       hit.messages = [...hit.messages, { sender: 'support', text: input.text.trim(), time: now }];
       this.pushNotification(
@@ -1772,6 +1841,62 @@ export class EphemeralSerializedStore implements PaymentStore {
       return { ...hit, messages: [...hit.messages], internalNotes: hit.internalNotes ? [...hit.internalNotes] : [] };
     }
     return null;
+  }
+
+  async adminCloseTicket(input: {
+    ticketId: number;
+    actorEmail: string;
+    note?: string;
+  }): Promise<SupportTicket | null> {
+    for (const [uid, list] of this.ticketsByUid.entries()) {
+      const hit = list.find((t) => t.id === input.ticketId);
+      if (!hit) continue;
+      const nowIso = new Date().toISOString();
+      const now = nowIso.slice(0, 16).replace('T', ' ');
+      hit.status = 'Closed';
+      hit.isLocked = true;
+      hit.lockedAt = hit.lockedAt ?? nowIso;
+      hit.closedBy = hit.closedBy ?? 'admin';
+      hit.updatedAt = now;
+      if (input.note && input.note.trim()) {
+        hit.messages = [...hit.messages, { sender: 'support', text: input.note.trim(), time: now }];
+      }
+      this.pushNotification(
+        uid,
+        'ticket_replied',
+        `Ticket #${hit.id} was closed & locked by support. View the final notice once in Support Tickets.`,
+        null
+      );
+      await this.logAdminAction({
+        actorEmail: input.actorEmail,
+        action: 'ticket_closed_locked',
+        targetType: 'support_ticket',
+        targetId: String(input.ticketId),
+      });
+      return { ...hit, messages: [...hit.messages], internalNotes: hit.internalNotes ? [...hit.internalNotes] : [] };
+    }
+    return null;
+  }
+
+  async adminDeleteTicket(input: {
+    ticketId: number;
+    actorEmail: string;
+  }): Promise<boolean> {
+    for (const [uid, list] of this.ticketsByUid.entries()) {
+      const idx = list.findIndex((t) => t.id === input.ticketId);
+      if (idx === -1) continue;
+      if (list[idx].status !== 'Closed') return false;
+      list.splice(idx, 1);
+      this.ticketsByUid.set(uid, list);
+      await this.logAdminAction({
+        actorEmail: input.actorEmail,
+        action: 'ticket_deleted_from_history',
+        targetType: 'support_ticket',
+        targetId: String(input.ticketId),
+      });
+      return true;
+    }
+    return false;
   }
 
   async adminAddTicketInternalNote(input: {

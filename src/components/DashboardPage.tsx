@@ -13,6 +13,7 @@ import {
   LifeBuoy,
   ListOrdered,
   Loader2,
+  Lock,
   LogOut,
   MessageSquare,
   PlusCircle,
@@ -162,6 +163,8 @@ export const DashboardPage: React.FC = () => {
     createTicket,
     replyTicket,
     closeTicket,
+    markClosedTicketsSeen,
+    dismissClosedTicket,
     orderChildPanel,
     toast,
   } = usePanel();
@@ -251,6 +254,8 @@ export const DashboardPage: React.FC = () => {
   const [submittingTicket, setSubmittingTicket] = useState(false);
   const [submittingReply, setSubmittingReply] = useState(false);
   const [closingTicketId, setClosingTicketId] = useState<number | null>(null);
+  const [dismissingTicketId, setDismissingTicketId] = useState<number | null>(null);
+  const seenClosedSentRef = useRef<Set<number>>(new Set());
 
   // Child Panel
   const [cpDomain, setCpDomain] = useState('');
@@ -727,6 +732,18 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
+  const handleDismissClosedTicket = async (ticketId: number) => {
+    setDismissingTicketId(ticketId);
+    try {
+      const res = await dismissClosedTicket(ticketId);
+      if (res.ok && lastClosedTicketId === ticketId) {
+        setLastClosedTicketId(null);
+      }
+    } finally {
+      setDismissingTicketId(null);
+    }
+  };
+
   const handleCopyApiKey = () => {
     navigator.clipboard?.writeText(user.apiKey).catch(() => {});
     setApiKeyCopied(true);
@@ -774,6 +791,7 @@ export const DashboardPage: React.FC = () => {
 
   const completedOrdersCount = orders.filter((o) => o.status === 'Completed').length;
   const completionRate = orders.length > 0 ? Math.round((completedOrdersCount / orders.length) * 100) : null;
+  const closedNoticeTickets = useMemo(() => tickets.filter((t) => t.status === 'Closed'), [tickets]);
   const ticketCounts = useMemo(() => countTicketsByBucket(tickets), [tickets]);
   const bucketTickets = useMemo(() => filterTicketsByBucket(tickets, ticketBoxTab), [tickets, ticketBoxTab]);
   const visibleTickets = useMemo(() => {
@@ -787,6 +805,16 @@ export const DashboardPage: React.FC = () => {
     );
   }, [bucketTickets, historySearch, ticketBoxTab]);
   const activeTicket = visibleTickets.find((t) => t.id === activeTicketId) ?? visibleTickets[0] ?? null;
+
+  useEffect(() => {
+    if (tab !== 'tickets') return;
+    const unseenIds = closedNoticeTickets
+      .filter((t) => !t.customerSeenClosedAt && !seenClosedSentRef.current.has(t.id))
+      .map((t) => t.id);
+    if (unseenIds.length === 0) return;
+    for (const id of unseenIds) seenClosedSentRef.current.add(id);
+    void markClosedTicketsSeen(unseenIds);
+  }, [closedNoticeTickets, markClosedTicketsSeen, tab]);
   const effectiveMinQty = getEffectiveMinQuantity(selectedService);
   const minOrderCost = selectedService
     ? calculateMinimumOrderCost(selectedService.ratePer1kInr, selectedService.min)
@@ -2066,6 +2094,55 @@ export const DashboardPage: React.FC = () => {
               </form>
 
               <div className="xl:col-span-7 space-y-4">
+                {closedNoticeTickets.length > 0 && (
+                  <div className="rounded-xl border border-slate-300 bg-slate-50 p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
+                        <Lock className="h-3.5 w-3.5 text-slate-700" aria-hidden="true" />
+                        <span>Closed &amp; Locked Ticket Update (One-Time View)</span>
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        Auto-clears from your view after this visit
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      {closedNoticeTickets.map((ct) => {
+                        const lastMsg = ct.messages[ct.messages.length - 1];
+                        return (
+                          <div
+                            key={ct.id}
+                            className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2 text-xs">
+                                <span className="inline-flex items-center gap-1 font-mono font-bold text-slate-900">
+                                  <Lock className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                                  <span>#{ct.id}</span>
+                                </span>
+                                <span className="font-bold text-slate-900 truncate">{ct.subject}</span>
+                              </div>
+                              {lastMsg && (
+                                <p className="text-[11px] text-slate-600 truncate">
+                                  {lastMsg.sender === 'support' ? 'Support: ' : 'Last note: '}
+                                  {lastMsg.text}
+                                </p>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={dismissingTicketId === ct.id}
+                              onClick={() => void handleDismissClosedTicket(ct.id)}
+                              className="min-h-[34px] px-3 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold hover:bg-slate-800 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                            >
+                              {dismissingTicketId === ct.id ? 'Clearing...' : 'Got it, Clear'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
                   <div role="tablist" aria-label="Ticket views" className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 p-1">
                     {(
@@ -2100,7 +2177,7 @@ export const DashboardPage: React.FC = () => {
                       }}
                       className="text-xs font-bold text-violet-700 hover:text-violet-800 cursor-pointer"
                     >
-                      Ticket #{lastClosedTicketId} sent to History →
+                      Ticket #{lastClosedTicketId} locked — view once →
                     </button>
                   )}
                 </div>
@@ -2123,12 +2200,15 @@ export const DashboardPage: React.FC = () => {
                         key={t.id}
                         type="button"
                         onClick={() => setActiveTicketId(t.id)}
-                        className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer border ${
+                        className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer border inline-flex items-center gap-1.5 ${
                           activeTicket?.id === t.id
                             ? 'border-slate-900 bg-slate-900 text-white'
                             : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                         }`}
                       >
+                        {(t.status === 'Closed' || t.isLocked) && (
+                          <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        )}
                         <span className="font-mono">#{t.id}</span> · {t.status}
                       </button>
                     ))}
@@ -2151,25 +2231,39 @@ export const DashboardPage: React.FC = () => {
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span
-                          className={`inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold ${
-                            activeTicket.status === 'Closed'
-                              ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                            activeTicket.status === 'Closed' || activeTicket.isLocked
+                              ? 'bg-slate-100 text-slate-700 border border-slate-300'
                               : activeTicket.status === 'Resolved' || activeTicket.status === 'Answered'
                                 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                 : 'bg-violet-50 text-violet-700 border border-violet-200'
                           }`}
                         >
-                          {activeTicket.status}
+                          {(activeTicket.status === 'Closed' || activeTicket.isLocked) && (
+                            <Lock className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                          )}
+                          <span>{activeTicket.status === 'Closed' ? 'Closed & Locked' : activeTicket.status}</span>
                         </span>
-                        {activeTicket.status !== 'Closed' && (
+                        {activeTicket.status !== 'Closed' && !activeTicket.isLocked ? (
                           <button
                             type="button"
                             disabled={closingTicketId === activeTicket.id}
                             onClick={() => void handleCloseTicket(activeTicket.id)}
                             aria-label={`Close ticket #${activeTicket.id}`}
-                            className="anim-press min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:border-red-300 hover:bg-red-50 hover:text-red-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap"
+                            className="anim-press min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:border-red-300 hover:bg-red-50 hover:text-red-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap inline-flex items-center gap-1.5"
                           >
-                            {closingTicketId === activeTicket.id ? 'Closing...' : 'Close Ticket'}
+                            <Lock className="h-3 w-3" aria-hidden="true" />
+                            <span>{closingTicketId === activeTicket.id ? 'Closing...' : 'Close & Lock'}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={dismissingTicketId === activeTicket.id}
+                            onClick={() => void handleDismissClosedTicket(activeTicket.id)}
+                            aria-label={`Clear closed ticket #${activeTicket.id}`}
+                            className="anim-press min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                          >
+                            {dismissingTicketId === activeTicket.id ? 'Clearing...' : 'Clear from View'}
                           </button>
                         )}
                       </div>
@@ -2189,9 +2283,12 @@ export const DashboardPage: React.FC = () => {
                         </div>
                       ))}
                     </div>
-                    {activeTicket.status === 'Closed' ? (
-                      <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-                        Archived in History under unique ID <span className="font-mono font-bold text-slate-800">#{activeTicket.id}</span>. Open a new ticket on the left if you need further assistance.
+                    {activeTicket.status === 'Closed' || activeTicket.isLocked ? (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 flex items-center gap-2">
+                        <Lock className="h-3.5 w-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                        <span>
+                          Closed &amp; Locked under <span className="font-mono font-bold text-slate-800">#{activeTicket.id}</span> — it cannot be reopened and will auto-delete from your side after this view.
+                        </span>
                       </div>
                     ) : (
                       <div className="flex gap-2">

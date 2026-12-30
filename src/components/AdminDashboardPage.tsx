@@ -30,6 +30,7 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Trash2,
   TrendingUp,
   Users,
   Wallet,
@@ -374,6 +375,8 @@ export const AdminDashboardPage: React.FC = () => {
   const [ticketReplyText, setTicketReplyText] = useState('');
   const [ticketReplyStatus, setTicketReplyStatus] = useState<SupportTicket['status']>('Under Review');
   const [sendingReply, setSendingReply] = useState(false);
+  const [closingAdminTicketId, setClosingAdminTicketId] = useState<number | null>(null);
+  const [deletingAdminTicketId, setDeletingAdminTicketId] = useState<number | null>(null);
   const [ticketInternalNote, setTicketInternalNote] = useState('');
   const [savingInternalNote, setSavingInternalNote] = useState(false);
   const [inquiryNotes, setInquiryNotes] = useState<Record<number, string>>({});
@@ -703,7 +706,7 @@ export const AdminDashboardPage: React.FC = () => {
           orderHistory: res.orderHistory ?? [],
         });
         setTickets((prev) => prev.map((t) => (t.id === res.ticket.id ? res.ticket : t)));
-        setTicketReplyStatus(res.ticket.status);
+        setTicketReplyStatus(res.ticket.status === 'Open' ? 'Answered' : res.ticket.status);
       })
       .catch(() => {
         if (active) setTicketDetails(null);
@@ -1269,12 +1272,14 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
-  // Ticket Reply & Internal Notes
+  // Ticket Reply, Close & Lock, Delete & Internal Notes
   const handleAdminReplyTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTicket || !ticketReplyText.trim()) return;
     setSendingReply(true);
     try {
+      const wasOpenBucket =
+        selectedTicket.status !== 'Resolved' && selectedTicket.status !== 'Closed';
       const res = await adminFetch<{ ticket: SupportTicket }>('tickets', {
         method: 'POST',
         body: JSON.stringify({
@@ -1285,12 +1290,84 @@ export const AdminDashboardPage: React.FC = () => {
         }),
       });
       setTickets((prev) => prev.map((t) => (t.id === res.ticket.id ? res.ticket : t)));
+      if (wasOpenBucket && (res.ticket.status === 'Closed' || res.ticket.status === 'Resolved')) {
+        setOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                stats: {
+                  ...prev.stats,
+                  openTickets: Math.max(0, prev.stats.openTickets - 1),
+                },
+              }
+            : prev
+        );
+      }
       setTicketReplyText('');
-      toast(`Reply sent on ticket #${res.ticket.id}.`, 'success');
+      toast(
+        res.ticket.status === 'Closed'
+          ? `Ticket #${res.ticket.id} replied, locked, and moved to History.`
+          : `Reply sent on ticket #${res.ticket.id}.`,
+        'success'
+      );
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to send reply.', 'error');
     } finally {
       setSendingReply(false);
+    }
+  };
+
+  const handleAdminCloseTicket = async (ticket: SupportTicket) => {
+    setClosingAdminTicketId(ticket.id);
+    const wasOpenBucket = ticket.status !== 'Resolved' && ticket.status !== 'Closed';
+    try {
+      const res = await adminFetch<{ ticket: SupportTicket }>('tickets', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'close',
+          ticketId: ticket.id,
+        }),
+      });
+      setTickets((prev) => prev.map((t) => (t.id === res.ticket.id ? res.ticket : t)));
+      if (wasOpenBucket) {
+        setOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                stats: {
+                  ...prev.stats,
+                  openTickets: Math.max(0, prev.stats.openTickets - 1),
+                },
+              }
+            : prev
+        );
+      }
+      setSelectedTicketId(null);
+      toast(`Ticket #${ticket.id} closed, locked, and moved to History.`, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to close ticket.', 'error');
+    } finally {
+      setClosingAdminTicketId(null);
+    }
+  };
+
+  const handleAdminDeleteTicket = async (ticket: SupportTicket) => {
+    setDeletingAdminTicketId(ticket.id);
+    try {
+      await adminFetch<{ ok: boolean; ticketId: number }>('tickets', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'delete',
+          ticketId: ticket.id,
+        }),
+      });
+      setTickets((prev) => prev.filter((t) => t.id !== ticket.id));
+      setSelectedTicketId(null);
+      toast(`Ticket #${ticket.id} deleted from History.`, 'info');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to delete ticket.', 'error');
+    } finally {
+      setDeletingAdminTicketId(null);
     }
   };
 
@@ -3627,7 +3704,12 @@ export const AdminDashboardPage: React.FC = () => {
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2 text-xs">
-                              <span className="font-mono font-bold text-slate-900">#{t.id}</span>
+                              <span className="inline-flex items-center gap-1 font-mono font-bold text-slate-900">
+                                {(t.status === 'Closed' || t.isLocked) && (
+                                  <Lock className="h-3 w-3 text-slate-500 shrink-0" aria-hidden="true" />
+                                )}
+                                <span>#{t.id}</span>
+                              </span>
                               <span className="font-semibold text-slate-600">{t.status}</span>
                             </div>
                             <div className="text-xs font-semibold text-slate-800 truncate mt-1">{t.subject}</div>
@@ -3653,10 +3735,54 @@ export const AdminDashboardPage: React.FC = () => {
                                   {selectedTicket.uid ? ` · UID: ${selectedTicket.uid}` : ''}
                                 </p>
                               </div>
-                              <div className="flex items-center gap-2">
-                                <span className="text-xs font-semibold px-2 py-0.5 rounded border border-slate-200">
-                                  {selectedTicket.status}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded border ${
+                                    selectedTicket.status === 'Closed' || selectedTicket.isLocked
+                                      ? 'border-slate-300 bg-slate-100 text-slate-700'
+                                      : 'border-slate-200 text-slate-700'
+                                  }`}
+                                >
+                                  {(selectedTicket.status === 'Closed' || selectedTicket.isLocked) && (
+                                    <Lock className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                                  )}
+                                  <span>{selectedTicket.status === 'Closed' ? 'Closed & Locked' : selectedTicket.status}</span>
                                 </span>
+                                {selectedTicket.status !== 'Closed' && !selectedTicket.isLocked ? (
+                                  <button
+                                    type="button"
+                                    disabled={closingAdminTicketId === selectedTicket.id}
+                                    onClick={() => void handleAdminCloseTicket(selectedTicket)}
+                                    aria-label={`Close and lock ticket #${selectedTicket.id}`}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-red-200 bg-red-50 text-red-700 text-[11px] font-semibold hover:bg-red-100 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                                  >
+                                    {closingAdminTicketId === selectedTicket.id ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                    ) : (
+                                      <Lock className="h-3 w-3" aria-hidden="true" />
+                                    )}
+                                    <span>
+                                      {closingAdminTicketId === selectedTicket.id ? 'Closing...' : 'Close & Lock'}
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={deletingAdminTicketId === selectedTicket.id}
+                                    onClick={() => void handleAdminDeleteTicket(selectedTicket)}
+                                    aria-label={`Delete closed ticket #${selectedTicket.id}`}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-700 text-[11px] font-semibold hover:border-red-300 hover:bg-red-50 hover:text-red-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                                  >
+                                    {deletingAdminTicketId === selectedTicket.id ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                    ) : (
+                                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                    )}
+                                    <span>
+                                      {deletingAdminTicketId === selectedTicket.id ? 'Deleting...' : 'Delete'}
+                                    </span>
+                                  </button>
+                                )}
                               {selectedTicket.uid && (
                                 <button
                                   type="button"
@@ -3750,40 +3876,54 @@ export const AdminDashboardPage: React.FC = () => {
                           </div>
                         </div>
 
-                        {/* Public Reply Form */}
-                        <form onSubmit={handleAdminReplyTicket} className="space-y-2.5 pt-2 border-t border-slate-100">
-                          <textarea
-                            rows={2}
-                            required
-                            value={ticketReplyText}
-                            onChange={(e) => setTicketReplyText(e.target.value)}
-                            placeholder="Write official staff reply (visible to customer)..."
-                            className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs"
-                          />
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <select
-                              value={ticketReplyStatus}
-                              onChange={(e) => setTicketReplyStatus(e.target.value as SupportTicket['status'])}
-                              aria-label="Ticket status"
-                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white"
-                            >
-                              <option value="Open">Open</option>
-                              <option value="Under Review">Under Review</option>
-                              <option value="Awaiting Customer">Awaiting Customer</option>
-                              <option value="Answered">Answered</option>
-                              <option value="Resolved">Resolved</option>
-                              <option value="Closed">Closed</option>
-                            </select>
-                            <button
-                              type="submit"
-                              disabled={sendingReply}
-                              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-semibold hover:bg-violet-700 cursor-pointer"
-                            >
-                              <Send className="h-3.5 w-3.5" />
-                              <span>{sendingReply ? 'Sending...' : 'Send Reply'}</span>
-                            </button>
+                        {/* Public Reply Form / Locked Notice */}
+                        {selectedTicket.status === 'Closed' || selectedTicket.isLocked ? (
+                          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                            <span className="inline-flex items-center gap-2">
+                              <Lock className="h-3.5 w-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                              <span>
+                                Closed &amp; Locked under <span className="font-mono font-bold text-slate-800">#{selectedTicket.id}</span> — customer replies cannot reopen it.
+                                {selectedTicket.customerSeenClosedAt
+                                  ? ' Customer saw notice (auto-cleared on next refresh).'
+                                  : ' Waiting for customer one-time closed view.'}
+                              </span>
+                            </span>
                           </div>
-                        </form>
+                        ) : (
+                          <form onSubmit={handleAdminReplyTicket} className="space-y-2.5 pt-2 border-t border-slate-100">
+                            <textarea
+                              rows={2}
+                              required
+                              value={ticketReplyText}
+                              onChange={(e) => setTicketReplyText(e.target.value)}
+                              placeholder="Write official staff reply (visible to customer)..."
+                              className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs"
+                            />
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <select
+                                value={ticketReplyStatus}
+                                onChange={(e) => setTicketReplyStatus(e.target.value as SupportTicket['status'])}
+                                aria-label="Ticket status"
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white"
+                              >
+                                <option value="Open">Open</option>
+                                <option value="Under Review">Under Review</option>
+                                <option value="Awaiting Customer">Awaiting Customer</option>
+                                <option value="Answered">Answered</option>
+                                <option value="Resolved">Resolved</option>
+                                <option value="Closed">Closed &amp; Lock</option>
+                              </select>
+                              <button
+                                type="submit"
+                                disabled={sendingReply}
+                                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-semibold hover:bg-violet-700 cursor-pointer"
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                                <span>{sendingReply ? 'Sending...' : 'Send Reply'}</span>
+                              </button>
+                            </div>
+                          </form>
+                        )}
 
                         {/* Admin-Only Internal Notes */}
                         <div className="pt-3 border-t border-amber-200 bg-amber-50/50 rounded-lg p-3 space-y-2">

@@ -194,9 +194,9 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
   );
   assert.equal(createRes.statusCode, 200);
   const createdOrder = createRes.jsonBody.order as { id: number; chargeInr: number };
-  assert.equal(createdOrder.chargeInr, 20);
-  assert.equal(createRes.jsonBody.balancePaise, 248000);
-  assert.equal(createRes.jsonBody.spentInr, 20);
+  assert.equal(createdOrder.chargeInr, 8);
+  assert.equal(createRes.jsonBody.balancePaise, 249200);
+  assert.equal(createRes.jsonBody.spentInr, 8);
   assert.equal(createRes.jsonBody.totalOrders, 1);
 
   // Simulate page reload / serverless cold start with a fresh NeonPaymentStore pointing at same DB
@@ -218,8 +218,8 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
   );
   assert.equal(c1.statusCode, 400);
   const finalWallet = await freshStore.getWalletSummary('user_alice');
-  assert.equal(finalWallet.balancePaise, 248000);
-  assert.equal(finalWallet.spentPaise, 2000);
+  assert.equal(finalWallet.balancePaise, 249200);
+  assert.equal(finalWallet.spentPaise, 800);
   assert.equal(finalWallet.totalDepositedPaise, 250000);
   assert.ok(finalWallet.transactions.length >= 1);
 
@@ -251,7 +251,7 @@ test('[MOCKED POOL] Orders debit exact server-computed paise, survive instance r
     { store: freshStore, verifyUser: aliceVerify }
   );
   assert.equal(brokeRes.statusCode, 402);
-  assert.equal((await freshStore.getWalletSummary('user_alice')).balancePaise, 248000);
+  assert.equal((await freshStore.getWalletSummary('user_alice')).balancePaise, 249200);
 });
 
 test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlencoded workflow succeed end-to-end', async () => {
@@ -331,7 +331,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
     { store }
   );
   assert.equal(stRes.statusCode, 200);
-  assert.equal(stRes.jsonBody.charge, '20.00');
+  assert.equal(stRes.jsonBody.charge, '8.00');
   assert.equal(stRes.jsonBody.status, 'Pending');
 
   // Tickets create + reply
@@ -377,7 +377,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
   );
   assert.equal(bobClose.statusCode, 404);
 
-  // Alice can close her own ticket
+  // Alice can close her own ticket (locked against reopening)
   const tClose = makeRes();
   await handleTickets(
     makeReq({
@@ -388,9 +388,42 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
     { store, verifyUser: aliceVerify }
   );
   assert.equal(tClose.statusCode, 200);
-  assert.equal((tClose.jsonBody.ticket as { status: string }).status, 'Closed');
+  assert.equal((tClose.jsonBody.ticket as { status: string; isLocked?: boolean }).status, 'Closed');
+  assert.equal((tClose.jsonBody.ticket as { isLocked?: boolean }).isLocked, true);
 
-  // Child panel ₹2,100 debit -> 200 (balance left: 2500 - 20.00 - 2100 = 380.00)
+  // Reply on closed & locked ticket MUST NOT reopen it
+  const lockedReply = makeRes();
+  await handleTickets(
+    makeReq({
+      method: 'POST',
+      rawBody: JSON.stringify({ action: 'reply', ticketId, text: 'Trying to reopen' }),
+    }),
+    lockedReply.res,
+    { store, verifyUser: aliceVerify }
+  );
+  assert.equal(lockedReply.statusCode, 400);
+
+  // One-time view + auto-delete from customer view on next load
+  const seenRes = makeRes();
+  await handleTickets(
+    makeReq({
+      method: 'POST',
+      rawBody: JSON.stringify({ action: 'mark_closed_seen', ticketIds: [ticketId] }),
+    }),
+    seenRes.res,
+    { store, verifyUser: aliceVerify }
+  );
+  assert.equal(seenRes.statusCode, 200);
+
+  const afterSeenList = makeRes();
+  await handleTickets(makeReq({ method: 'GET' }), afterSeenList.res, { store, verifyUser: aliceVerify });
+  assert.equal(afterSeenList.statusCode, 200);
+  assert.equal(
+    (afterSeenList.jsonBody.tickets as Array<{ id: number }>).some((t) => t.id === ticketId),
+    false
+  );
+
+  // Child panel ₹2,100 debit -> 200 (balance left: 2500 - 8.00 - 2100 = 392.00)
   const cpRes = makeRes();
   await handleChildPanels(
     makeReq({
@@ -401,7 +434,7 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
     { store, verifyUser: aliceVerify }
   );
   assert.equal(cpRes.statusCode, 200);
-  assert.equal(cpRes.jsonBody.balanceInr, 380);
+  assert.equal(cpRes.jsonBody.balanceInr, 392);
 
   // Duplicate domain by another funded user -> 409 domain_taken
   await store.saveSession(makeSession({ sessionId: 'QRCOM0002', uid: 'user_bob', externalOrderId: 'FG_COM_2' }));
@@ -616,6 +649,95 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
     assert.equal(custTickets.statusCode, 200);
     const custTkt = (custTickets.jsonBody.tickets as Array<Record<string, unknown>>)[0];
     assert.equal('internalNotes' in custTkt, false);
+
+    // Admin one-click Close & Lock moves ticket to History without needing reply text
+    const adminCloseRes = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({ action: 'close', ticketId }),
+      }),
+      adminCloseRes.res,
+      'tickets',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(adminCloseRes.statusCode, 200);
+    assert.equal((adminCloseRes.jsonBody.ticket as { status: string; isLocked?: boolean }).status, 'Closed');
+    assert.equal((adminCloseRes.jsonBody.ticket as { isLocked?: boolean }).isLocked, true);
+
+    // Admin cannot accidentally reopen a locked ticket via reply
+    const adminReplyLocked = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({ action: 'reply', ticketId, text: 'Reopen attempt', status: 'Open' }),
+      }),
+      adminReplyLocked.res,
+      'tickets',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(adminReplyLocked.statusCode, 400);
+
+    // Customer sees closed ticket once, then clicks Got it / Clear
+    const custClosedFetch = makeRes();
+    await handleTickets(makeReq({ method: 'GET' }), custClosedFetch.res, { store, verifyUser: aliceVerify });
+    assert.equal(
+      (custClosedFetch.jsonBody.tickets as Array<{ id: number; status: string }>).some(
+        (t) => t.id === ticketId && t.status === 'Closed'
+      ),
+      true
+    );
+
+    const custDismissRes = makeRes();
+    await handleTickets(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({ action: 'dismiss_closed', ticketId }),
+      }),
+      custDismissRes.res,
+      { store, verifyUser: aliceVerify }
+    );
+    assert.equal(custDismissRes.statusCode, 200);
+
+    const custAfterDismiss = makeRes();
+    await handleTickets(makeReq({ method: 'GET' }), custAfterDismiss.res, { store, verifyUser: aliceVerify });
+    assert.equal(
+      (custAfterDismiss.jsonBody.tickets as Array<{ id: number }>).some((t) => t.id === ticketId),
+      false
+    );
+
+    // Admin History still holds the closed ticket until Admin deletes it
+    const adminHistBeforeDelete = makeRes();
+    await handleAdmin(makeReq({ method: 'GET' }), adminHistBeforeDelete.res, 'tickets', {
+      store,
+      verifyUser: ownerVerify,
+    });
+    assert.equal(
+      (adminHistBeforeDelete.jsonBody.tickets as Array<{ id: number }>).some((t) => t.id === ticketId),
+      true
+    );
+
+    const adminDeleteRes = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({ action: 'delete', ticketId }),
+      }),
+      adminDeleteRes.res,
+      'tickets',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(adminDeleteRes.statusCode, 200);
+
+    const adminHistAfterDelete = makeRes();
+    await handleAdmin(makeReq({ method: 'GET' }), adminHistAfterDelete.res, 'tickets', {
+      store,
+      verifyUser: ownerVerify,
+    });
+    assert.equal(
+      (adminHistAfterDelete.jsonBody.tickets as Array<{ id: number }>).some((t) => t.id === ticketId),
+      false
+    );
 
     // 6) Cron sync auth: 503 when unset, 401 on wrong token, 200 + history update on valid token
     delete process.env.CRON_SECRET;

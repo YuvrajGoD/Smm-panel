@@ -19,6 +19,7 @@ import {
   CURRENCY_RATES,
   calculateCompareAtOriginalPrice,
   formatCurrency,
+  getLowestStarterPriceInr,
   getServicePricingSummary,
 } from '../utils/panelLogic';
 import { InstagramLogo, MoneyAmount } from './BrandIcons';
@@ -109,6 +110,9 @@ export const HomePage: React.FC = () => {
   const { navigate, user, currency, catalogServices, setLoginModalOpen } = usePanel();
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const instagramServices = catalogServices.filter((s) => s.platform === 'Instagram').slice(0, 6);
+  const starterPriceInr = getLowestStarterPriceInr(
+    instagramServices.length > 0 ? instagramServices : catalogServices
+  );
 
   const openServiceOrder = (serviceId?: number) => {
     if (user) {
@@ -128,13 +132,13 @@ export const HomePage: React.FC = () => {
               <InstagramLogo size={22} title="Instagram" />
               <span>
                 Focused <span className="ig-gradient-text">Instagram Growth</span> · Starting at{' '}
-                {formatCurrency(1.25, currency)}
+                {formatCurrency(starterPriceInr, currency)}
               </span>
             </div>
 
             <h1 className="anim-rise-in anim-stagger-1 text-3xl sm:text-5xl lg:text-[52px] font-extrabold leading-[1.08] tracking-tight text-slate-900">
               Real <span className="ig-gradient-text">Instagram</span> Growth From{' '}
-              <span className="text-violet-700">{formatCurrency(1.25, currency)}</span>
+              <span className="text-violet-700">{formatCurrency(starterPriceInr, currency)}</span>
             </h1>
 
             <p className="anim-rise-in anim-stagger-2 text-sm sm:text-[17px] leading-relaxed text-slate-600 max-w-xl mx-auto lg:mx-0">
@@ -259,7 +263,7 @@ export const HomePage: React.FC = () => {
                     onClick={() => setLoginModalOpen(true)}
                     className="anim-press min-h-[40px] px-4 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Order From {formatCurrency(1.25, currency)}
+                    Order From {formatCurrency(starterPriceInr, currency)}
                   </button>
                 )}
               </div>
@@ -341,7 +345,7 @@ export const HomePage: React.FC = () => {
                   <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
                     {user
                       ? 'Low starting minimums with 50% OFF vs standard pricing. Pick any service to launch.'
-                      : `Start small from ${formatCurrency(1.25, currency)} with 50% OFF launch pricing across every Instagram service.`}
+                      : `Start small from ${formatCurrency(starterPriceInr, currency)} with 50% OFF launch pricing across every Instagram service.`}
                   </p>
                 </div>
               </div>

@@ -3,16 +3,16 @@ import test from 'node:test';
 import { getActiveCatalogServices } from '../data/services';
 import { buildOrganicMixPlan, classifyServiceRole } from './organicAdvisor';
 
-test('active Instagram catalog reflects ₹20/1k organic views and reduced rates across all active services', () => {
+test('active Instagram catalog reflects ₹8/1k organic views and reduced rates across all active services', () => {
   const active = getActiveCatalogServices();
   const byId = new Map(active.map((s) => [s.id, s]));
 
-  assert.equal(byId.get(2068)?.ratePer1kInr, 20);
-  assert.equal(byId.get(2726)?.ratePer1kInr, 180);
-  assert.equal(byId.get(4036)?.ratePer1kInr, 250);
-  assert.equal(byId.get(2067)?.ratePer1kInr, 180);
-  assert.equal(byId.get(385)?.ratePer1kInr, 280);
-  assert.equal(byId.get(2541)?.ratePer1kInr, 280);
+  assert.equal(byId.get(2068)?.ratePer1kInr, 8);
+  assert.equal(byId.get(2726)?.ratePer1kInr, 72);
+  assert.equal(byId.get(4036)?.ratePer1kInr, 100);
+  assert.equal(byId.get(2067)?.ratePer1kInr, 130);
+  assert.equal(byId.get(385)?.ratePer1kInr, 750);
+  assert.equal(byId.get(2541)?.ratePer1kInr, 480);
 
   for (const svc of active) {
     assert.ok(
@@ -34,7 +34,7 @@ test('buildOrganicMixPlan computes realistic Likes (~6%), Reposts (~1%), and Com
 
   assert.equal(plan.primaryRole, 'views');
   assert.equal(plan.anchorViews, 1000);
-  assert.equal(plan.primaryChargeInr, 20);
+  assert.equal(plan.primaryChargeInr, 8);
 
   const likes = plan.companions.find((c) => c.role === 'likes')!;
   const reposts = plan.companions.find((c) => c.role === 'reposts')!;
@@ -43,8 +43,8 @@ test('buildOrganicMixPlan computes realistic Likes (~6%), Reposts (~1%), and Com
   assert.ok(likes && likes.recommendedQty >= 50 && likes.recommendedQty <= 80);
   assert.ok(reposts && reposts.recommendedQty >= 8 && reposts.recommendedQty <= 15);
   assert.ok(comments && comments.recommendedQty >= 10);
-  // Full 1k organic package should stay very affordable under ₹40
-  assert.ok(plan.totalComboCostInr < 45);
+  // Full 1k organic package stays affordable under ₹25 (₹20.82 total)
+  assert.ok(plan.totalComboCostInr < 25);
 });
 
 test('buildOrganicMixPlan reverses ratios cleanly when user selects Likes (#2726) or Reposts (#4036)', () => {

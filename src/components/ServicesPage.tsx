@@ -23,6 +23,7 @@ import {
   calculateCompareAtOriginalPrice,
   filterAndSortServices,
   formatCurrency,
+  getLowestStarterPriceInr,
   getServicePricingSummary,
   groupServicesByCategory,
   type ServiceSortKey,
@@ -47,6 +48,10 @@ export const ServicesPage: React.FC = () => {
   const [guideViewsQty, setGuideViewsQty] = useState<number>(1000);
   const viewsBaseService = useMemo(
     () => catalogServices.find((s) => s.id === 2068) ?? catalogServices[0],
+    [catalogServices]
+  );
+  const starterPriceInr = useMemo(
+    () => getLowestStarterPriceInr(catalogServices),
     [catalogServices]
   );
 
@@ -122,7 +127,7 @@ export const ServicesPage: React.FC = () => {
               Instagram Services
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 mt-0.5 sm:mt-1.5 max-w-xl">
-              Starter orders from <strong className="text-white">{formatCurrency(1.25, currency)}</strong> ·{' '}
+              Starter orders from <strong className="text-white">{formatCurrency(starterPriceInr, currency)}</strong> ·{' '}
               <span className="text-emerald-300 font-semibold">50% OFF launch pricing</span> vs standard rates.
             </p>
           </div>

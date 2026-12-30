@@ -465,12 +465,22 @@ function mapTicketRow(row: Record<string, unknown>, includeInternalNotes = false
       messages = [];
     }
   }
+  const status = (String(row.status) as SupportTicket['status']) || 'Open';
+  const lockedAt = row.locked_at ? toIsoString(row.locked_at) : null;
+  const closedBy = row.closed_by === 'admin' || row.closed_by === 'customer' ? row.closed_by : null;
+  const customerSeenClosedAt = row.customer_seen_closed_at
+    ? toIsoString(row.customer_seen_closed_at)
+    : null;
   const base: SupportTicket = {
     id: Number(row.ticket_id),
     subject: String(row.subject),
     orderId: typeof row.order_id === 'string' && row.order_id ? row.order_id : undefined,
     category: String(row.category) as SupportTicket['category'],
-    status: (String(row.status) as SupportTicket['status']) || 'Open',
+    status,
+    isLocked: status === 'Closed' || Boolean(lockedAt),
+    lockedAt,
+    closedBy,
+    customerSeenClosedAt,
     updatedAt: toIsoString(row.updated_at).slice(0, 16).replace('T', ' '),
     messages,
   };
@@ -560,9 +570,35 @@ export class NeonPaymentStore implements PaymentStore {
   private readonly pool: PgPoolLike;
   private catalogSeeded = false;
   private catalogSeedPromise: Promise<void> | null = null;
+  private supportColumnsReady = false;
+  private supportColumnsPromise: Promise<void> | null = null;
 
   constructor(pool: PgPoolLike) {
     this.pool = pool;
+  }
+
+  private async ensureSupportTicketColumns(): Promise<void> {
+    if (this.supportColumnsReady) return;
+    if (!this.supportColumnsPromise) {
+      this.supportColumnsPromise = this.pool
+        .query(
+          `ALTER TABLE support_tickets
+           ADD COLUMN IF NOT EXISTS locked_at TIMESTAMPTZ,
+           ADD COLUMN IF NOT EXISTS closed_by TEXT,
+           ADD COLUMN IF NOT EXISTS customer_seen_closed_at TIMESTAMPTZ,
+           ADD COLUMN IF NOT EXISTS customer_deleted_at TIMESTAMPTZ`
+        )
+        .then(() => {
+          this.supportColumnsReady = true;
+        })
+        .catch(() => {
+          // Safe fallback if ALTER is skipped in mock/restricted test environments
+        })
+        .finally(() => {
+          this.supportColumnsPromise = null;
+        });
+    }
+    await this.supportColumnsPromise;
   }
 
   async saveSession(record: QrSessionRecord): Promise<void> {
@@ -1941,10 +1977,23 @@ export class NeonPaymentStore implements PaymentStore {
   }
 
   async listTickets(uid: string): Promise<SupportTicket[]> {
-    const res = await this.pool.query(
-      `SELECT ticket_id, uid, subject, category, order_id, status, messages_json, updated_at
-       FROM support_tickets
+    await this.ensureSupportTicketColumns();
+    const now = new Date();
+    // Auto-delete closed tickets from customer view after they have already seen them once
+    await this.pool.query(
+      `UPDATE support_tickets
+       SET customer_deleted_at = $2
        WHERE uid = $1
+         AND status = 'Closed'
+         AND customer_seen_closed_at IS NOT NULL
+         AND customer_deleted_at IS NULL`,
+      [uid, now]
+    );
+    const res = await this.pool.query(
+      `SELECT ticket_id, uid, subject, category, order_id, status, messages_json,
+              locked_at, closed_by, customer_seen_closed_at, updated_at
+       FROM support_tickets
+       WHERE uid = $1 AND customer_deleted_at IS NULL
        ORDER BY updated_at DESC
        LIMIT 100`,
       [uid]
@@ -1956,6 +2005,7 @@ export class NeonPaymentStore implements PaymentStore {
     uid: string,
     input: { subject: string; category: SupportTicket['category']; orderId?: string; message: string }
   ): Promise<SupportTicket> {
+    await this.ensureSupportTicketColumns();
     await this.pool.query(
       `INSERT INTO wallet_accounts (uid, currency, balance_paise)
        VALUES ($1, 'INR', 0)
@@ -1968,13 +2018,27 @@ export class NeonPaymentStore implements PaymentStore {
     const res = await this.pool.query(
       `INSERT INTO support_tickets (uid, subject, category, order_id, status, messages_json, created_at, updated_at)
        VALUES ($1, $2, $3, $4, 'Open', $5::jsonb, $6, $6)
-       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, updated_at`,
+       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, locked_at, closed_by, customer_seen_closed_at, updated_at`,
       [uid, input.subject.trim(), input.category, input.orderId?.trim() || null, JSON.stringify(messages), now]
     );
     return mapTicketRow(res.rows[0]);
   }
 
-  async replyTicket(uid: string, ticketId: number, text: string): Promise<SupportTicket | null> {
+  async replyTicket(uid: string, ticketId: number, text: string): Promise<SupportTicket | 'locked' | null> {
+    await this.ensureSupportTicketColumns();
+    const check = await this.pool.query(
+      `SELECT ticket_id, status, locked_at, customer_deleted_at
+       FROM support_tickets
+       WHERE ticket_id = $1 AND uid = $2
+       LIMIT 1`,
+      [ticketId, uid]
+    );
+    const existing = check.rows[0];
+    if (!existing || existing.customer_deleted_at) return null;
+    if (existing.status === 'Closed' || existing.locked_at != null) {
+      return 'locked';
+    }
+
     const now = new Date();
     const msgTime = now.toISOString().slice(0, 16).replace('T', ' ');
     const msgObj = [{ sender: 'user', text: text.trim(), time: msgTime }];
@@ -1983,24 +2047,56 @@ export class NeonPaymentStore implements PaymentStore {
        SET status = 'Open',
            updated_at = $3,
            messages_json = messages_json || $4::jsonb
-       WHERE ticket_id = $1 AND uid = $2
-       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, updated_at`,
+       WHERE ticket_id = $1 AND uid = $2 AND status <> 'Closed' AND locked_at IS NULL AND customer_deleted_at IS NULL
+       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, locked_at, closed_by, customer_seen_closed_at, updated_at`,
       [ticketId, uid, now, JSON.stringify(msgObj)]
     );
-    return res.rows[0] ? mapTicketRow(res.rows[0]) : null;
+    return res.rows[0] ? mapTicketRow(res.rows[0]) : 'locked';
   }
 
   async closeTicket(uid: string, ticketId: number): Promise<SupportTicket | null> {
+    await this.ensureSupportTicketColumns();
     const now = new Date();
     const res = await this.pool.query(
       `UPDATE support_tickets
        SET status = 'Closed',
+           locked_at = COALESCE(locked_at, $3),
+           closed_by = COALESCE(closed_by, 'customer'),
            updated_at = $3
-       WHERE uid = $2 AND ticket_id = $1
-       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, updated_at`,
+       WHERE uid = $2 AND ticket_id = $1 AND customer_deleted_at IS NULL
+       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, locked_at, closed_by, customer_seen_closed_at, updated_at`,
       [ticketId, uid, now]
     );
     return res.rows[0] ? mapTicketRow(res.rows[0]) : null;
+  }
+
+  async markClosedTicketsSeen(uid: string, ticketIds: number[]): Promise<void> {
+    if (ticketIds.length === 0) return;
+    await this.ensureSupportTicketColumns();
+    const now = new Date();
+    await this.pool.query(
+      `UPDATE support_tickets
+       SET customer_seen_closed_at = COALESCE(customer_seen_closed_at, $3)
+       WHERE uid = $1
+         AND ticket_id = ANY($2::bigint[])
+         AND status = 'Closed'
+         AND customer_deleted_at IS NULL`,
+      [uid, ticketIds, now]
+    );
+  }
+
+  async dismissClosedTicket(uid: string, ticketId: number): Promise<boolean> {
+    await this.ensureSupportTicketColumns();
+    const now = new Date();
+    const res = await this.pool.query(
+      `UPDATE support_tickets
+       SET customer_seen_closed_at = COALESCE(customer_seen_closed_at, $3),
+           customer_deleted_at = COALESCE(customer_deleted_at, $3)
+       WHERE uid = $2 AND ticket_id = $1 AND status = 'Closed'
+       RETURNING ticket_id`,
+      [ticketId, uid, now]
+    );
+    return res.rows.length > 0;
   }
 
   async listChildPanels(uid: string): Promise<ChildPanelOrder[]> {
@@ -2910,9 +3006,11 @@ export class NeonPaymentStore implements PaymentStore {
   }
 
   async listAllTicketsForAdmin(limit = 150): Promise<Array<SupportTicket & { uid: string }>> {
+    await this.ensureSupportTicketColumns();
     const safeLimit = Math.max(1, Math.min(300, Math.floor(limit)));
     const res = await this.pool.query(
-      `SELECT ticket_id, uid, subject, category, order_id, status, messages_json, internal_notes_json, updated_at
+      `SELECT ticket_id, uid, subject, category, order_id, status, messages_json, internal_notes_json,
+              locked_at, closed_by, customer_seen_closed_at, updated_at
        FROM support_tickets
        ORDER BY updated_at DESC
        LIMIT $1`,
@@ -2929,21 +3027,38 @@ export class NeonPaymentStore implements PaymentStore {
     text: string;
     status?: SupportTicket['status'];
     actorEmail: string;
-  }): Promise<SupportTicket | null> {
+  }): Promise<SupportTicket | 'locked' | null> {
+    await this.ensureSupportTicketColumns();
+    const check = await this.pool.query(
+      `SELECT ticket_id, status, locked_at
+       FROM support_tickets
+       WHERE ticket_id = $1
+       LIMIT 1`,
+      [input.ticketId]
+    );
+    const existing = check.rows[0];
+    if (!existing) return null;
+    if (existing.status === 'Closed' || existing.locked_at != null) {
+      return 'locked';
+    }
+
     const now = new Date();
     const msgTime = now.toISOString().slice(0, 16).replace('T', ' ');
     const msgObj = [{ sender: 'support', text: input.text.trim(), time: msgTime }];
     const nextStatus = input.status ?? 'Answered';
+    const isClosing = nextStatus === 'Closed';
     const res = await this.pool.query(
       `UPDATE support_tickets
        SET status = $2,
+           locked_at = CASE WHEN $5::boolean THEN COALESCE(locked_at, $3) ELSE locked_at END,
+           closed_by = CASE WHEN $5::boolean THEN COALESCE(closed_by, 'admin') ELSE closed_by END,
            updated_at = $3,
            messages_json = messages_json || $4::jsonb
-       WHERE ticket_id = $1
-       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, internal_notes_json, updated_at`,
-      [input.ticketId, nextStatus, now, JSON.stringify(msgObj)]
+       WHERE ticket_id = $1 AND status <> 'Closed' AND locked_at IS NULL
+       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, internal_notes_json, locked_at, closed_by, customer_seen_closed_at, updated_at`,
+      [input.ticketId, nextStatus, now, JSON.stringify(msgObj), isClosing]
     );
-    if (!res.rows[0]) return null;
+    if (!res.rows[0]) return 'locked';
     const uid = String(res.rows[0].uid);
     const ticket = mapTicketRow(res.rows[0], true);
     await this.pool.query(
@@ -2953,7 +3068,7 @@ export class NeonPaymentStore implements PaymentStore {
     );
     await this.logAdminAction({
       actorEmail: input.actorEmail,
-      action: 'ticket_admin_reply',
+      action: isClosing ? 'ticket_admin_close' : 'ticket_admin_reply',
       targetType: 'support_ticket',
       targetId: String(input.ticketId),
       details: { status: ticket.status },
@@ -2961,11 +3076,61 @@ export class NeonPaymentStore implements PaymentStore {
     return ticket;
   }
 
+  async adminCloseTicket(input: {
+    ticketId: number;
+    actorEmail: string;
+  }): Promise<SupportTicket | null> {
+    await this.ensureSupportTicketColumns();
+    const now = new Date();
+    const res = await this.pool.query(
+      `UPDATE support_tickets
+       SET status = 'Closed',
+           locked_at = COALESCE(locked_at, $2),
+           closed_by = COALESCE(closed_by, 'admin'),
+           updated_at = $2
+       WHERE ticket_id = $1
+       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, internal_notes_json, locked_at, closed_by, customer_seen_closed_at, updated_at`,
+      [input.ticketId, now]
+    );
+    if (!res.rows[0]) return null;
+    const ticket = mapTicketRow(res.rows[0], true);
+    await this.logAdminAction({
+      actorEmail: input.actorEmail,
+      action: 'ticket_admin_close',
+      targetType: 'support_ticket',
+      targetId: String(input.ticketId),
+      details: { status: 'Closed', isLocked: true },
+    });
+    return ticket;
+  }
+
+  async adminDeleteTicket(input: {
+    ticketId: number;
+    actorEmail: string;
+  }): Promise<boolean> {
+    await this.ensureSupportTicketColumns();
+    const res = await this.pool.query(
+      `DELETE FROM support_tickets
+       WHERE ticket_id = $1
+       RETURNING ticket_id`,
+      [input.ticketId]
+    );
+    if (res.rows.length === 0) return false;
+    await this.logAdminAction({
+      actorEmail: input.actorEmail,
+      action: 'ticket_admin_delete',
+      targetType: 'support_ticket',
+      targetId: String(input.ticketId),
+    });
+    return true;
+  }
+
   async adminAddTicketInternalNote(input: {
     ticketId: number;
     text: string;
     actorEmail: string;
   }): Promise<SupportTicket | null> {
+    await this.ensureSupportTicketColumns();
     const now = new Date();
     const noteTime = now.toISOString().slice(0, 16).replace('T', ' ');
     const noteObj = [{ actorEmail: input.actorEmail, text: input.text.trim(), time: noteTime }];
@@ -2974,7 +3139,7 @@ export class NeonPaymentStore implements PaymentStore {
        SET internal_notes_json = COALESCE(internal_notes_json, '[]'::jsonb) || $2::jsonb,
            updated_at = $3
        WHERE ticket_id = $1
-       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, internal_notes_json, updated_at`,
+       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, internal_notes_json, locked_at, closed_by, customer_seen_closed_at, updated_at`,
       [input.ticketId, JSON.stringify(noteObj), now]
     );
     if (!res.rows[0]) return null;

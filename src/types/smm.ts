@@ -415,6 +415,10 @@ export interface SupportTicket {
   category: SupportTicketCategory;
   status: SupportTicketStatus;
   updatedAt: string;
+  isLocked?: boolean;
+  lockedAt?: string | null;
+  closedBy?: 'customer' | 'admin' | null;
+  customerSeenClosedAt?: string | null;
   messages: {
     sender: 'user' | 'support';
     text: string;
