@@ -1,7 +1,7 @@
-export const MIN_DEPOSIT_INR = 200;
+export const MIN_DEPOSIT_INR = 100;
 export const MAX_DEPOSIT_INR = 500000;
 
-export const QUICK_DEPOSIT_AMOUNTS_INR = [500, 1000, 2000, 5000, 10000] as const;
+export const QUICK_DEPOSIT_AMOUNTS_INR = [100, 500, 1000, 2000, 10000] as const;
 
 export interface DepositBonusBreakdown {
   amountInr: number;

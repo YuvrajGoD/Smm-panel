@@ -37,12 +37,15 @@ import {
   calculateMinimumOrderCost,
   calculateOrderCharge,
   calculateOrderProgress,
+  countTicketsByBucket,
   CURRENCY_RATES,
+  filterTicketsByBucket,
   formatCurrency,
   getEffectiveMinQuantity,
   getServicePricingSummary,
   maskApiKey,
   parseMassOrderLines,
+  type TicketTabBucket,
   validateNewOrder,
 } from '../utils/panelLogic';
 import { safeHttpsUrl } from '../utils/paymentLogic';
@@ -158,6 +161,7 @@ export const DashboardPage: React.FC = () => {
     regenerateApiKey,
     createTicket,
     replyTicket,
+    closeTicket,
     orderChildPanel,
     toast,
   } = usePanel();
@@ -240,9 +244,13 @@ export const DashboardPage: React.FC = () => {
   const [tOrderId, setTOrderId] = useState('');
   const [tMessage, setTMessage] = useState('');
   const [activeTicketId, setActiveTicketId] = useState<number>(tickets[0]?.id ?? 0);
+  const [ticketBoxTab, setTicketBoxTab] = useState<TicketTabBucket>('open');
+  const [historySearch, setHistorySearch] = useState('');
+  const [lastClosedTicketId, setLastClosedTicketId] = useState<number | null>(null);
   const [replyText, setReplyText] = useState('');
   const [submittingTicket, setSubmittingTicket] = useState(false);
   const [submittingReply, setSubmittingReply] = useState(false);
+  const [closingTicketId, setClosingTicketId] = useState<number | null>(null);
 
   // Child Panel
   const [cpDomain, setCpDomain] = useState('');
@@ -599,6 +607,7 @@ export const DashboardPage: React.FC = () => {
         setTSubject('');
         setTOrderId('');
         setTMessage('');
+        setTicketBoxTab('open');
         if (res.ticketId) setActiveTicketId(res.ticketId);
       }
     } finally {
@@ -706,6 +715,18 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
+  const handleCloseTicket = async (ticketId: number) => {
+    setClosingTicketId(ticketId);
+    try {
+      const res = await closeTicket(ticketId);
+      if (res.ok) {
+        setLastClosedTicketId(ticketId);
+      }
+    } finally {
+      setClosingTicketId(null);
+    }
+  };
+
   const handleCopyApiKey = () => {
     navigator.clipboard?.writeText(user.apiKey).catch(() => {});
     setApiKeyCopied(true);
@@ -753,7 +774,19 @@ export const DashboardPage: React.FC = () => {
 
   const completedOrdersCount = orders.filter((o) => o.status === 'Completed').length;
   const completionRate = orders.length > 0 ? Math.round((completedOrdersCount / orders.length) * 100) : null;
-  const activeTicket = tickets.find((t) => t.id === activeTicketId) ?? tickets[0];
+  const ticketCounts = useMemo(() => countTicketsByBucket(tickets), [tickets]);
+  const bucketTickets = useMemo(() => filterTicketsByBucket(tickets, ticketBoxTab), [tickets, ticketBoxTab]);
+  const visibleTickets = useMemo(() => {
+    const q = historySearch.trim().toLowerCase().replace(/^#/, '');
+    if (!q || ticketBoxTab !== 'history') return bucketTickets;
+    return bucketTickets.filter(
+      (t) =>
+        String(t.id).includes(q) ||
+        t.subject.toLowerCase().includes(q) ||
+        (t.orderId || '').toLowerCase().includes(q)
+    );
+  }, [bucketTickets, historySearch, ticketBoxTab]);
+  const activeTicket = visibleTickets.find((t) => t.id === activeTicketId) ?? visibleTickets[0] ?? null;
   const effectiveMinQty = getEffectiveMinQuantity(selectedService);
   const minOrderCost = selectedService
     ? calculateMinimumOrderCost(selectedService.ratePer1kInr, selectedService.min)
@@ -2033,28 +2066,113 @@ export const DashboardPage: React.FC = () => {
               </form>
 
               <div className="xl:col-span-7 space-y-4">
-                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-                  {tickets.map((t) => (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                  <div role="tablist" aria-label="Ticket views" className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 p-1">
+                    {(
+                      [
+                        { id: 'open', label: 'Open', count: ticketCounts.open },
+                        { id: 'resolved', label: 'Resolved', count: ticketCounts.resolved },
+                        { id: 'history', label: 'History', count: ticketCounts.history },
+                      ] as const
+                    ).map((bucket) => (
+                      <button
+                        key={bucket.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={ticketBoxTab === bucket.id}
+                        onClick={() => setTicketBoxTab(bucket.id)}
+                        className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer tabular-nums ${
+                          ticketBoxTab === bucket.id
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {bucket.label} ({bucket.count})
+                      </button>
+                    ))}
+                  </div>
+                  {lastClosedTicketId !== null && ticketBoxTab !== 'history' && (
                     <button
-                      key={t.id}
                       type="button"
-                      onClick={() => setActiveTicketId(t.id)}
-                      className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
-                        activeTicket?.id === t.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
-                      }`}
+                      onClick={() => {
+                        setTicketBoxTab('history');
+                        setActiveTicketId(lastClosedTicketId);
+                      }}
+                      className="text-xs font-bold text-violet-700 hover:text-violet-800 cursor-pointer"
                     >
-                      #{t.id} · {t.status}
+                      Ticket #{lastClosedTicketId} sent to History →
                     </button>
-                  ))}
+                  )}
                 </div>
+
+                {ticketBoxTab === 'history' && bucketTickets.length > 0 && (
+                  <input
+                    type="search"
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                    placeholder="Find closed ticket by unique # number or subject..."
+                    aria-label="Search ticket history"
+                    className="w-full min-h-[40px] px-3 py-1.5 text-base sm:text-xs rounded-xl border border-slate-200 bg-white"
+                  />
+                )}
+
+                {visibleTickets.length > 0 && (
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                    {visibleTickets.map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setActiveTicketId(t.id)}
+                        className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer border ${
+                          activeTicket?.id === t.id
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className="font-mono">#{t.id}</span> · {t.status}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 {activeTicket ? (
                   <div className="rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
-                    <div>
-                      <div className="text-xs font-semibold text-violet-700">
-                        {activeTicket.category} {activeTicket.orderId ? `· Order #${activeTicket.orderId}` : ''}
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-violet-700">
+                          <span className="font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200">
+                            Ticket #{activeTicket.id}
+                          </span>
+                          <span>
+                            {activeTicket.category} {activeTicket.orderId ? `· Order #${activeTicket.orderId}` : ''}
+                          </span>
+                        </div>
+                        <h3 className="text-base font-extrabold text-slate-900 mt-1 break-words">{activeTicket.subject}</h3>
                       </div>
-                      <h3 className="text-base font-extrabold text-slate-900 mt-0.5">{activeTicket.subject}</h3>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                            activeTicket.status === 'Closed'
+                              ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                              : activeTicket.status === 'Resolved' || activeTicket.status === 'Answered'
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-violet-50 text-violet-700 border border-violet-200'
+                          }`}
+                        >
+                          {activeTicket.status}
+                        </span>
+                        {activeTicket.status !== 'Closed' && (
+                          <button
+                            type="button"
+                            disabled={closingTicketId === activeTicket.id}
+                            onClick={() => void handleCloseTicket(activeTicket.id)}
+                            aria-label={`Close ticket #${activeTicket.id}`}
+                            className="anim-press min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:border-red-300 hover:bg-red-50 hover:text-red-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap"
+                          >
+                            {closingTicketId === activeTicket.id ? 'Closing...' : 'Close Ticket'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="space-y-3 max-h-60 overflow-y-auto pr-1">
                       {activeTicket.messages.map((m, i) => (
@@ -2071,27 +2189,50 @@ export const DashboardPage: React.FC = () => {
                         </div>
                       ))}
                     </div>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={replyText}
-                        onChange={(e) => setReplyText(e.target.value)}
-                        placeholder="Write a reply..."
-                        className="flex-1 min-h-[44px] px-3 py-2 text-base sm:text-xs rounded-xl border border-slate-200"
-                      />
-                      <button
-                        type="button"
-                        disabled={submittingReply || replyCooldown > 0}
-                        onClick={() => void handleReplyTicket(activeTicket.id)}
-                        className="anim-press min-h-[44px] px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums whitespace-nowrap"
-                      >
-                        {submittingReply ? 'Sending...' : formatCooldownLabel('Send', replyCooldown)}
-                      </button>
-                    </div>
+                    {activeTicket.status === 'Closed' ? (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+                        Archived in History under unique ID <span className="font-mono font-bold text-slate-800">#{activeTicket.id}</span>. Open a new ticket on the left if you need further assistance.
+                      </div>
+                    ) : (
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={replyText}
+                          onChange={(e) => setReplyText(e.target.value)}
+                          placeholder="Write a reply..."
+                          className="flex-1 min-h-[44px] px-3 py-2 text-base sm:text-xs rounded-xl border border-slate-200"
+                        />
+                        <button
+                          type="button"
+                          disabled={submittingReply || replyCooldown > 0}
+                          onClick={() => void handleReplyTicket(activeTicket.id)}
+                          className="anim-press min-h-[44px] px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums whitespace-nowrap"
+                        >
+                          {submittingReply ? 'Sending...' : formatCooldownLabel('Send', replyCooldown)}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ) : (
-                  <div className="rounded-xl border border-slate-200 p-8 text-center text-xs text-slate-500">
-                    No support tickets yet. Use the form on the left if you need assistance with any deposit or order.
+                  <div className="rounded-xl border border-slate-200 p-8 text-center text-xs text-slate-500 space-y-2">
+                    <p>
+                      {ticketBoxTab === 'open'
+                        ? 'No open support tickets right now.'
+                        : ticketBoxTab === 'resolved'
+                          ? 'No resolved tickets yet.'
+                          : historySearch.trim()
+                            ? `No closed tickets matched "${historySearch.trim()}".`
+                            : 'No closed tickets in History yet.'}
+                    </p>
+                    {ticketBoxTab !== 'history' && ticketCounts.history > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setTicketBoxTab('history')}
+                        className="text-xs font-bold text-violet-700 hover:text-violet-800 cursor-pointer"
+                      >
+                        View {ticketCounts.history} closed ticket{ticketCounts.history === 1 ? '' : 's'} in History →
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

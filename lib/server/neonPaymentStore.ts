@@ -1990,6 +1990,19 @@ export class NeonPaymentStore implements PaymentStore {
     return res.rows[0] ? mapTicketRow(res.rows[0]) : null;
   }
 
+  async closeTicket(uid: string, ticketId: number): Promise<SupportTicket | null> {
+    const now = new Date();
+    const res = await this.pool.query(
+      `UPDATE support_tickets
+       SET status = 'Closed',
+           updated_at = $3
+       WHERE uid = $2 AND ticket_id = $1
+       RETURNING ticket_id, uid, subject, category, order_id, status, messages_json, updated_at`,
+      [ticketId, uid, now]
+    );
+    return res.rows[0] ? mapTicketRow(res.rows[0]) : null;
+  }
+
   async listChildPanels(uid: string): Promise<ChildPanelOrder[]> {
     const res = await this.pool.query(
       `SELECT panel_id, uid, domain, currency, admin_username, monthly_price_paise, status, created_at

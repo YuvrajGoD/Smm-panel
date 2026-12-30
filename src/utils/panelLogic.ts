@@ -6,6 +6,7 @@ import type {
   PublicSmmService,
   SmmOrder,
   SmmService,
+  SupportTicket,
 } from '../types/smm';
 
 export const CURRENCY_RATES: Record<CurrencyCode, { symbol: string; rate: number; label: string }> = {
@@ -579,3 +580,34 @@ export function groupServicesByCategory(services: SmmService[]): { category: str
   }
   return Array.from(map.values());
 }
+
+export type TicketTabBucket = 'open' | 'resolved' | 'history';
+
+export function classifyTicketBucket(status: SupportTicket['status']): TicketTabBucket {
+  if (status === 'Closed') return 'history';
+  if (status === 'Resolved') return 'resolved';
+  return 'open';
+}
+
+export function filterTicketsByBucket<T extends Pick<SupportTicket, 'status'>>(
+  tickets: readonly T[],
+  bucket: TicketTabBucket
+): T[] {
+  return tickets.filter((ticket) => classifyTicketBucket(ticket.status) === bucket);
+}
+
+export function countTicketsByBucket(
+  tickets: readonly Pick<SupportTicket, 'status'>[]
+): Record<TicketTabBucket, number> {
+  let open = 0;
+  let resolved = 0;
+  let history = 0;
+  for (const ticket of tickets) {
+    const bucket = classifyTicketBucket(ticket.status);
+    if (bucket === 'open') open += 1;
+    else if (bucket === 'resolved') resolved += 1;
+    else history += 1;
+  }
+  return { open, resolved, history };
+}
+

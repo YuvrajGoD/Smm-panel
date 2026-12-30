@@ -277,6 +277,7 @@ export interface PaymentStore {
     input: { subject: string; category: SupportTicket['category']; orderId?: string; message: string }
   ): Promise<SupportTicket>;
   replyTicket(uid: string, ticketId: number, text: string): Promise<SupportTicket | null>;
+  closeTicket(uid: string, ticketId: number): Promise<SupportTicket | null>;
   listChildPanels(uid: string): Promise<ChildPanelOrder[]>;
   createChildPanelAtomic(
     uid: string,
@@ -1198,6 +1199,18 @@ export class EphemeralSerializedStore implements PaymentStore {
     ticket.status = 'Open';
     ticket.updatedAt = now;
     ticket.messages = [...ticket.messages, { sender: 'user', text: text.trim(), time: now }];
+    return { ...ticket, messages: [...ticket.messages] };
+  }
+
+  async closeTicket(uid: string, ticketId: number): Promise<SupportTicket | null> {
+    const list = this.ticketsByUid.get(uid) ?? [];
+    const ticket = list.find((t) => t.id === ticketId);
+    if (!ticket) return null;
+    if (ticket.status !== 'Closed') {
+      const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      ticket.status = 'Closed';
+      ticket.updatedAt = now;
+    }
     return { ...ticket, messages: [...ticket.messages] };
   }
 

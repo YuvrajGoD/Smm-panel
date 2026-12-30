@@ -6,8 +6,11 @@ import {
   calculateOrderCharge,
   calculateOrderProgress,
   calculateResellerEconomics,
+  classifyTicketBucket,
   convertCurrency,
+  countTicketsByBucket,
   filterAndSortServices,
+  filterTicketsByBucket,
   formatCurrency,
   formatCurrencyParts,
   generateApiKey,
@@ -22,6 +25,8 @@ import {
   validateSignupForm,
 } from './panelLogic';
 import {
+  MIN_DEPOSIT_INR,
+  QUICK_DEPOSIT_AMOUNTS_INR,
   buildUpiDeepLink,
   calculateDepositBonusInr,
   checkSlidingWindowLimit,
@@ -237,10 +242,12 @@ test('normalizePath strips trailing slashes, query strings, and hashes', () => {
 });
 
 test('paymentLogic validates deposit bounds, bonus tiers, and paise conversion', () => {
+  assert.equal(MIN_DEPOSIT_INR, 100);
+  assert.equal(QUICK_DEPOSIT_AMOUNTS_INR[0], 100);
   assert.equal(validateDepositAmountInr(0.5).valid, false);
   assert.equal(validateDepositAmountInr(1).valid, false);
-  assert.equal(validateDepositAmountInr(199.99).valid, false);
-  assert.equal(validateDepositAmountInr(200).valid, true);
+  assert.equal(validateDepositAmountInr(99.99).valid, false);
+  assert.equal(validateDepositAmountInr(100).valid, true);
   assert.equal(validateDepositAmountInr(600000).valid, false);
   assert.equal(validateDepositAmountInr(Number.NaN).valid, false);
   assert.equal(validateDepositAmountInr(1000).valid, true);
@@ -886,4 +893,50 @@ test('50% off anchor pricing helpers compute crossed-out original and starting m
   });
 });
 
+test('ticket bucket helpers isolate Open, Resolved, and History (Closed) tickets cleanly', () => {
+  const sampleTickets = [
+    { id: 1001, status: 'Open' as const },
+    { id: 1002, status: 'Under Review' as const },
+    { id: 1003, status: 'Awaiting Customer' as const },
+    { id: 1004, status: 'Answered' as const },
+    { id: 1005, status: 'Resolved' as const },
+    { id: 1006, status: 'Closed' as const },
+  ];
+
+  assert.equal(classifyTicketBucket('Open'), 'open');
+  assert.equal(classifyTicketBucket('Under Review'), 'open');
+  assert.equal(classifyTicketBucket('Awaiting Customer'), 'open');
+  assert.equal(classifyTicketBucket('Answered'), 'open');
+  assert.equal(classifyTicketBucket('Resolved'), 'resolved');
+  assert.equal(classifyTicketBucket('Closed'), 'history');
+
+  assert.deepEqual(countTicketsByBucket(sampleTickets), {
+    open: 4,
+    resolved: 1,
+    history: 1,
+  });
+
+  assert.deepEqual(
+    filterTicketsByBucket(sampleTickets, 'open').map((t) => t.id),
+    [1001, 1002, 1003, 1004]
+  );
+  assert.deepEqual(
+    filterTicketsByBucket(sampleTickets, 'resolved').map((t) => t.id),
+    [1005]
+  );
+  assert.deepEqual(
+    filterTicketsByBucket(sampleTickets, 'history').map((t) => t.id),
+    [1006]
+  );
+
+  // Closing an open ticket removes it from Open and places it in History with its unique ID
+  const afterClosing = sampleTickets.map((t) => (t.id === 1001 ? { ...t, status: 'Closed' as const } : t));
+  assert.deepEqual(countTicketsByBucket(afterClosing), {
+    open: 3,
+    resolved: 1,
+    history: 2,
+  });
+  assert.equal(filterTicketsByBucket(afterClosing, 'open').some((t) => t.id === 1001), false);
+  assert.equal(filterTicketsByBucket(afterClosing, 'history').some((t) => t.id === 1001), true);
+});
 

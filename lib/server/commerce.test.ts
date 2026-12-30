@@ -365,6 +365,31 @@ test('[MOCKED POOL] Support tickets, Child panels, and POST /api/v2 form-urlenco
   assert.equal(tReply.statusCode, 200);
   assert.equal((tReply.jsonBody.ticket as { messages: unknown[] }).messages.length, 2);
 
+  // Other user cannot close Alice's ticket
+  const bobClose = makeRes();
+  await handleTickets(
+    makeReq({
+      method: 'POST',
+      rawBody: JSON.stringify({ action: 'close', ticketId }),
+    }),
+    bobClose.res,
+    { store, verifyUser: async () => ({ uid: 'user_bob', email: 'bob@example.com' }) }
+  );
+  assert.equal(bobClose.statusCode, 404);
+
+  // Alice can close her own ticket
+  const tClose = makeRes();
+  await handleTickets(
+    makeReq({
+      method: 'POST',
+      rawBody: JSON.stringify({ action: 'close', ticketId }),
+    }),
+    tClose.res,
+    { store, verifyUser: aliceVerify }
+  );
+  assert.equal(tClose.statusCode, 200);
+  assert.equal((tClose.jsonBody.ticket as { status: string }).status, 'Closed');
+
   // Child panel ₹2,100 debit -> 200 (balance left: 2500 - 20.00 - 2100 = 380.00)
   const cpRes = makeRes();
   await handleChildPanels(

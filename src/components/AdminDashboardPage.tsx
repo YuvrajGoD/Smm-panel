@@ -64,6 +64,11 @@ import type {
   SupportTicket,
 } from '../types/smm';
 import { createSeededRng, getDeliveryCurveProfile, planOrderBatches } from '../utils/batchPlanner';
+import {
+  countTicketsByBucket,
+  filterTicketsByBucket,
+  type TicketTabBucket,
+} from '../utils/panelLogic';
 
 type AdminTab =
   | 'overview'
@@ -357,6 +362,8 @@ export const AdminDashboardPage: React.FC = () => {
 
   // Tickets & Inquiries
   const [supportSubTab, setSupportSubTab] = useState<'tickets' | 'inquiries'>('tickets');
+  const [adminTicketBucket, setAdminTicketBucket] = useState<TicketTabBucket>('open');
+  const [adminTicketHistorySearch, setAdminTicketHistorySearch] = useState('');
   const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
   const [ticketDetails, setTicketDetails] = useState<{
     wallet: { uid: string; balanceInr: number; spentInr: number; totalDepositedInr: number; totalOrders: number };
@@ -650,12 +657,25 @@ export const AdminDashboardPage: React.FC = () => {
       .slice(0, 60);
   }, [upstreamServices, upstreamQuery]);
 
+  const adminTicketCounts = useMemo(() => countTicketsByBucket(tickets), [tickets]);
+  const visibleAdminTickets = useMemo(() => {
+    const inBucket = filterTicketsByBucket(tickets as Array<SupportTicket & { uid?: string }>, adminTicketBucket);
+    const q = adminTicketHistorySearch.trim().toLowerCase().replace(/^#/, '');
+    if (!q || adminTicketBucket !== 'history') return inBucket;
+    return inBucket.filter(
+      (t) =>
+        String(t.id).includes(q) ||
+        t.subject.toLowerCase().includes(q) ||
+        (t.orderId || '').toLowerCase().includes(q)
+    );
+  }, [tickets, adminTicketBucket, adminTicketHistorySearch]);
+
   const selectedTicket = useMemo(
     () =>
-      (tickets as Array<SupportTicket & { uid?: string }>).find((t) => t.id === selectedTicketId) ??
-      (tickets[0] as (SupportTicket & { uid?: string }) | undefined) ??
+      visibleAdminTickets.find((t) => t.id === selectedTicketId) ??
+      visibleAdminTickets[0] ??
       null,
-    [selectedTicketId, tickets]
+    [selectedTicketId, visibleAdminTickets]
   );
 
   // Load linked order & customer wallet context whenever admin selects a ticket
@@ -3548,46 +3568,95 @@ export const AdminDashboardPage: React.FC = () => {
               </div>
 
               {supportSubTab === 'tickets' ? (
-                tickets.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-8 text-center">No customer support tickets opened yet.</p>
-                ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-4">
-                    <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-[480px] overflow-y-auto">
-                      {tickets.map((t) => (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div role="tablist" aria-label="Admin ticket status buckets" className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                      {(
+                        [
+                          { id: 'open', label: 'Open', count: adminTicketCounts.open },
+                          { id: 'resolved', label: 'Resolved', count: adminTicketCounts.resolved },
+                          { id: 'history', label: 'History', count: adminTicketCounts.history },
+                        ] as const
+                      ).map((bucket) => (
                         <button
-                          key={t.id}
+                          key={bucket.id}
                           type="button"
-                          onClick={() => setSelectedTicketId(t.id)}
-                          className={`w-full text-left p-3 transition-colors cursor-pointer ${
-                            selectedTicket?.id === t.id ? 'bg-violet-50' : 'hover:bg-slate-50'
+                          role="tab"
+                          aria-selected={adminTicketBucket === bucket.id}
+                          onClick={() => setAdminTicketBucket(bucket.id)}
+                          className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer tabular-nums ${
+                            adminTicketBucket === bucket.id
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-mono font-bold text-slate-900">#{t.id}</span>
-                            <span className="font-semibold text-slate-600">{t.status}</span>
-                          </div>
-                          <div className="text-xs font-semibold text-slate-800 truncate mt-1">{t.subject}</div>
-                          <div className="text-[11px] text-slate-500 mt-0.5">{t.category}</div>
+                          {bucket.label} ({bucket.count})
                         </button>
                       ))}
                     </div>
+                    {adminTicketBucket === 'history' && (
+                      <input
+                        type="search"
+                        value={adminTicketHistorySearch}
+                        onChange={(e) => setAdminTicketHistorySearch(e.target.value)}
+                        placeholder="Search History by # ticket ID or subject..."
+                        aria-label="Search closed admin tickets"
+                        className="w-full sm:w-64 px-3 py-1.5 rounded-lg border border-slate-200 text-xs"
+                      />
+                    )}
+                  </div>
 
-                    {selectedTicket && (
-                      <div className="border border-slate-200 rounded-lg p-4 flex flex-col justify-between gap-4">
-                        <div className="space-y-3">
-                          <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-2">
-                            <div>
-                              <h3 className="text-sm font-bold text-slate-900">{selectedTicket.subject}</h3>
-                              <p className="text-xs text-slate-500">
-                                {selectedTicket.category}
-                                {selectedTicket.orderId ? ` · Order #${selectedTicket.orderId}` : ''}
-                                {selectedTicket.uid ? ` · UID: ${selectedTicket.uid}` : ''}
-                              </p>
+                  {visibleAdminTickets.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-8 text-center">
+                      {adminTicketBucket === 'open'
+                        ? 'No open customer support tickets.'
+                        : adminTicketBucket === 'resolved'
+                          ? 'No resolved tickets.'
+                          : 'No closed tickets in History.'}
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-4">
+                      <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-[480px] overflow-y-auto">
+                        {visibleAdminTickets.map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => setSelectedTicketId(t.id)}
+                            className={`w-full text-left p-3 transition-colors cursor-pointer ${
+                              selectedTicket?.id === t.id ? 'bg-violet-50' : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-mono font-bold text-slate-900">#{t.id}</span>
+                              <span className="font-semibold text-slate-600">{t.status}</span>
                             </div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-semibold px-2 py-0.5 rounded border border-slate-200">
-                                {selectedTicket.status}
-                              </span>
+                            <div className="text-xs font-semibold text-slate-800 truncate mt-1">{t.subject}</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">{t.category}</div>
+                          </button>
+                        ))}
+                      </div>
+
+                      {selectedTicket && (
+                        <div className="border border-slate-200 rounded-lg p-4 flex flex-col justify-between gap-4">
+                          <div className="space-y-3">
+                            <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-2">
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200">
+                                    Ticket #{selectedTicket.id}
+                                  </span>
+                                  <h3 className="text-sm font-bold text-slate-900">{selectedTicket.subject}</h3>
+                                </div>
+                                <p className="text-xs text-slate-500 mt-0.5">
+                                  {selectedTicket.category}
+                                  {selectedTicket.orderId ? ` · Order #${selectedTicket.orderId}` : ''}
+                                  {selectedTicket.uid ? ` · UID: ${selectedTicket.uid}` : ''}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-semibold px-2 py-0.5 rounded border border-slate-200">
+                                  {selectedTicket.status}
+                                </span>
                               {selectedTicket.uid && (
                                 <button
                                   type="button"
@@ -3757,7 +3826,8 @@ export const AdminDashboardPage: React.FC = () => {
                       </div>
                     )}
                   </div>
-                )
+                  )}
+                </div>
               ) : inquiries.length === 0 ? (
                 <div className="py-10 text-center text-xs text-slate-500 flex flex-col items-center gap-2">
                   <Inbox className="h-6 w-6 text-slate-400" />

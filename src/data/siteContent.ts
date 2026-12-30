@@ -217,7 +217,7 @@ export const FAQ_ITEMS: Record<(typeof FAQ_CATEGORIES)[number], { q: string; a: 
     },
     {
       q: 'What minimum deposit is required to start?',
-      a: 'There are no registration fees or mandatory monthly commitments. You can deposit as little as ₹200 via UPI/Paytm QR or test the workflow right inside our interactive dashboard.',
+      a: 'There are no registration fees or mandatory monthly commitments. You can deposit as little as ₹100 via UPI/Paytm QR or test the workflow right inside our interactive dashboard.',
     },
     {
       q: 'Are deposits credited automatically?',

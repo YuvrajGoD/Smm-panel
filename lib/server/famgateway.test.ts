@@ -190,6 +190,7 @@ test('handlePaymentsConfig exposes FamGateway-only config with no Razorpay or se
     assert.equal(mockRes.jsonBody.provider, 'famgateway');
     assert.equal(mockRes.jsonBody.famgatewayConfigured, true);
     assert.equal(mockRes.jsonBody.durableWalletPersistence, false);
+    assert.equal(mockRes.jsonBody.minAmountInr, 100);
     assert.equal('razorpayWebhookConfigured' in mockRes.jsonBody, false);
     assert.equal('keyId' in mockRes.jsonBody, false);
     assert.equal(JSON.stringify(mockRes.jsonBody).includes(TEST_API_KEY), false);

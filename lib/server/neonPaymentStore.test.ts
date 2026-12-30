@@ -1070,6 +1070,17 @@ export function createMockPgPool(
       return { rows: [{ ...row }], rowCount: 1 };
     }
 
+    if (sql.startsWith('UPDATE support_tickets') && sql.includes('WHERE uid = $2 AND ticket_id = $1')) {
+      const [ticketId, uid, now] = values;
+      const row = db.supportTickets.get(Number(ticketId));
+      if (!row || row.uid !== String(uid)) {
+        return { rows: [], rowCount: 0 };
+      }
+      row.status = 'Closed';
+      row.updated_at = now;
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+
     if (sql.startsWith('UPDATE support_tickets') && sql.includes('WHERE ticket_id = $1 AND uid = $2')) {
       const [ticketId, uid, now, msgJson] = values;
       const row = db.supportTickets.get(Number(ticketId));
@@ -2106,4 +2117,29 @@ test('cancelPaymentSession marks pending QR session cancelled, excludes it from 
   assert.equal(creditRes.reason, 'session_cancelled');
 });
 
+test('NeonPaymentStore creates, authorizes, and closes customer support tickets', async () => {
+  const { pool } = createMockPgPool();
+  const store = new NeonPaymentStore(pool);
+
+  const created = await store.createTicket('user_ticket_owner', {
+    subject: 'Order speed question',
+    category: 'Order Issue',
+    message: 'Checking delivery cadence on my latest order.',
+  });
+  assert.equal(created.status, 'Open');
+
+  const wrongUserClose = await store.closeTicket('user_other', created.id);
+  assert.equal(wrongUserClose, null);
+
+  const closed = await store.closeTicket('user_ticket_owner', created.id);
+  assert.ok(closed);
+  assert.equal(closed.status, 'Closed');
+
+  const reclosed = await store.closeTicket('user_ticket_owner', created.id);
+  assert.ok(reclosed);
+  assert.equal(reclosed.status, 'Closed');
+
+  const list = await store.listTickets('user_ticket_owner');
+  assert.equal(list[0]?.status, 'Closed');
+});
 

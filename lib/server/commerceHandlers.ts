@@ -1018,6 +1018,26 @@ export async function handleTickets(
     return;
   }
 
+  if (body.action === 'close') {
+    const ticketId = Number(body.ticketId);
+    if (!Number.isSafeInteger(ticketId) || ticketId <= 0) {
+      sendJson(res, 400, { error: 'Invalid ticketId.' });
+      return;
+    }
+    try {
+      const ticket = await store.closeTicket(user.uid, ticketId);
+      if (!ticket) {
+        sendJson(res, 404, { error: 'Support ticket not found.' });
+        return;
+      }
+      const { internalNotes: _notes, ...safeTicket } = ticket;
+      sendJson(res, 200, { ticket: safeTicket });
+    } catch {
+      sendJson(res, 503, { error: 'Unable to close support ticket right now.' });
+    }
+    return;
+  }
+
   sendJson(res, 400, { error: 'Unsupported ticket action.' });
 }
 

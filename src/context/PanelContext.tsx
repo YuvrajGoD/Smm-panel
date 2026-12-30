@@ -350,6 +350,7 @@ interface PanelContextValue {
     message: string
   ) => Promise<{ ok: boolean; ticketId?: number; error?: string }>;
   replyTicket: (ticketId: number, text: string) => Promise<{ ok: boolean; error?: string }>;
+  closeTicket: (ticketId: number) => Promise<{ ok: boolean; error?: string }>;
   orderChildPanel: (
     domain: string,
     currency: CurrencyCode,
@@ -1184,6 +1185,38 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [toast]
   );
 
+  const closeTicket = useCallback(
+    async (ticketId: number): Promise<{ ok: boolean; error?: string }> => {
+      const fbUser = auth.currentUser;
+      if (!fbUser || !fbUser.emailVerified) {
+        return { ok: false, error: 'Authentication required.' };
+      }
+      try {
+        const idToken = await fbUser.getIdToken();
+        const res = await fetchWithTimeout('/api/tickets', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ action: 'close', ticketId }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { ticket?: SupportTicket; error?: string };
+        if (!res.ok || !data.ticket) {
+          toast(data.error || 'Unable to close support ticket.', 'error');
+          return { ok: false, error: data.error };
+        }
+        setTickets((prev) => prev.map((t) => (t.id === ticketId ? data.ticket! : t)));
+        toast(`Support ticket #${ticketId} closed and moved to History.`, 'info');
+        return { ok: true };
+      } catch {
+        toast('Network error while closing ticket.', 'error');
+        return { ok: false, error: 'Network error' };
+      }
+    },
+    [toast]
+  );
+
   const orderChildPanel = useCallback(
     async (
       domain: string,
@@ -1313,6 +1346,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       regenerateApiKey,
       createTicket,
       replyTicket,
+      closeTicket,
       orderChildPanel,
       serverWallet,
       refreshServerWallet,
@@ -1355,6 +1389,7 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       regenerateApiKey,
       createTicket,
       replyTicket,
+      closeTicket,
       orderChildPanel,
       serverWallet,
       refreshServerWallet,
