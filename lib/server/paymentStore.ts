@@ -28,6 +28,12 @@ import type {
   WalletTransactionEntry,
 } from '../../src/types/smm.ts';
 import type { PlannedBatch } from '../../src/utils/batchPlanner.ts';
+import type { AdminPermission } from '../../src/utils/adminPermissions.ts';
+import {
+  timingSafeHexEqual,
+  type AdminOtpChallengeRecord,
+  type AdminOtpPurpose,
+} from './adminOtp.ts';
 import { getOrCreateNeonPool, isValidPostgresUrl, NeonPaymentStore } from './neonPaymentStore.ts';
 
 export type WalletPersistenceMode =
@@ -301,13 +307,45 @@ export interface PaymentStore {
 
   // Server-Gated Admin Console Operations
   isAdminStaffEmail(email: string): Promise<boolean>;
+  getAdminStaffProfile(email: string): Promise<{
+    active: boolean;
+    otpEmail: string | null;
+    permissions: AdminPermission[] | null;
+  } | null>;
   listAdminStaff(): Promise<AdminStaffMember[]>;
   upsertAdminStaff(input: {
     email: string;
     role: 'owner' | 'staff';
     active: boolean;
+    otpEmail?: string | null;
+    permissions?: AdminPermission[] | null;
     addedBy: string;
   }): Promise<AdminStaffMember>;
+  createAdminOtpChallenge(input: {
+    challengeId: string;
+    actorEmail: string;
+    purpose: AdminOtpPurpose;
+    actionHash: string;
+    actionSummary: string;
+    codeHash: string;
+    maxAttempts: number;
+    expiresAt: string;
+  }): Promise<void>;
+  getLatestAdminOtpTimestamp(
+    actorEmail: string,
+    purpose: AdminOtpPurpose,
+    actionHash: string
+  ): Promise<number | null>;
+  verifyAndConsumeAdminOtp(input: {
+    challengeId: string;
+    actorEmail: string;
+    purpose: AdminOtpPurpose;
+    actionHash: string;
+    codeHash: string;
+  }): Promise<
+    | { ok: true }
+    | { ok: false; reason: 'not_found' | 'expired' | 'consumed' | 'locked' | 'mismatch' | 'wrong_scope'; error: string }
+  >;
   logAdminAction(input: {
     actorEmail: string;
     action: string;
@@ -448,6 +486,7 @@ export class EphemeralSerializedStore implements PaymentStore {
   private readonly adjustmentKeys = new Set<string>();
   private readonly businessExpenses: BusinessExpenseRecord[] = [];
   private readonly staffByEmail = new Map<string, AdminStaffMember>();
+  private readonly adminOtps = new Map<string, AdminOtpChallengeRecord>();
   private readonly auditLogs: AdminAuditLog[] = [];
   private readonly locks = new Map<string, Promise<unknown>>();
   private nextOrderId = 100001;
@@ -1354,26 +1393,177 @@ export class EphemeralSerializedStore implements PaymentStore {
     return Boolean(row && row.active);
   }
 
+  async getAdminStaffProfile(email: string): Promise<{
+    active: boolean;
+    otpEmail: string | null;
+    permissions: AdminPermission[] | null;
+  } | null> {
+    const row = this.staffByEmail.get(email.trim().toLowerCase());
+    if (!row) return null;
+    return {
+      active: Boolean(row.active),
+      otpEmail: row.otpEmail ?? null,
+      permissions: row.permissions === undefined ? null : row.permissions === null ? null : [...row.permissions],
+    };
+  }
+
   async listAdminStaff(): Promise<AdminStaffMember[]> {
-    return Array.from(this.staffByEmail.values()).map((s) => ({ ...s }));
+    return Array.from(this.staffByEmail.values()).map((s) => ({
+      ...s,
+      otpEmail: s.otpEmail ?? null,
+      permissions: Array.isArray(s.permissions) ? [...s.permissions] : s.permissions ?? null,
+    }));
   }
 
   async upsertAdminStaff(input: {
     email: string;
     role: 'owner' | 'staff';
     active: boolean;
+    otpEmail?: string | null;
+    permissions?: AdminPermission[] | null;
     addedBy: string;
   }): Promise<AdminStaffMember> {
     const cleanEmail = input.email.trim().toLowerCase();
+    const existing = this.staffByEmail.get(cleanEmail);
+    const nextOtpEmail =
+      input.otpEmail !== undefined
+        ? input.otpEmail
+          ? input.otpEmail.trim().toLowerCase()
+          : null
+        : existing?.otpEmail ?? null;
+    const nextPermissions =
+      input.permissions !== undefined
+        ? Array.isArray(input.permissions)
+          ? [...input.permissions]
+          : null
+        : existing?.permissions ?? null;
     const row: AdminStaffMember = {
       email: cleanEmail,
       role: input.role,
       active: input.active,
+      otpEmail: nextOtpEmail,
+      permissions: nextPermissions,
       addedBy: input.addedBy,
-      createdAt: this.staffByEmail.get(cleanEmail)?.createdAt ?? new Date().toISOString(),
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
     };
     this.staffByEmail.set(cleanEmail, row);
-    return { ...row };
+    return {
+      ...row,
+      permissions: Array.isArray(row.permissions) ? [...row.permissions] : row.permissions ?? null,
+    };
+  }
+
+  async createAdminOtpChallenge(input: {
+    challengeId: string;
+    actorEmail: string;
+    purpose: AdminOtpPurpose;
+    actionHash: string;
+    actionSummary: string;
+    codeHash: string;
+    maxAttempts: number;
+    expiresAt: string;
+  }): Promise<void> {
+    const cleanEmail = input.actorEmail.trim().toLowerCase();
+    const nowIso = new Date().toISOString();
+    // Invalidate any prior active OTP for the same actor + purpose + action
+    for (const existing of this.adminOtps.values()) {
+      if (
+        !existing.consumedAt &&
+        existing.actorEmail === cleanEmail &&
+        existing.purpose === input.purpose &&
+        existing.actionHash === input.actionHash
+      ) {
+        existing.consumedAt = nowIso;
+      }
+    }
+    this.adminOtps.set(input.challengeId, {
+      challengeId: input.challengeId,
+      actorEmail: cleanEmail,
+      purpose: input.purpose,
+      actionHash: input.actionHash,
+      actionSummary: input.actionSummary,
+      codeHash: input.codeHash,
+      attempts: 0,
+      maxAttempts: input.maxAttempts,
+      expiresAt: input.expiresAt,
+      consumedAt: null,
+      createdAt: nowIso,
+    });
+  }
+
+  async getLatestAdminOtpTimestamp(
+    actorEmail: string,
+    purpose: AdminOtpPurpose,
+    actionHash: string
+  ): Promise<number | null> {
+    const cleanEmail = actorEmail.trim().toLowerCase();
+    let latest: number | null = null;
+    for (const row of this.adminOtps.values()) {
+      if (
+        row.actorEmail === cleanEmail &&
+        row.purpose === purpose &&
+        row.actionHash === actionHash
+      ) {
+        const ts = Date.parse(row.createdAt);
+        if (Number.isFinite(ts) && (latest === null || ts > latest)) {
+          latest = ts;
+        }
+      }
+    }
+    return latest;
+  }
+
+  async verifyAndConsumeAdminOtp(input: {
+    challengeId: string;
+    actorEmail: string;
+    purpose: AdminOtpPurpose;
+    actionHash: string;
+    codeHash: string;
+  }): Promise<
+    | { ok: true }
+    | { ok: false; reason: 'not_found' | 'expired' | 'consumed' | 'locked' | 'mismatch' | 'wrong_scope'; error: string }
+  > {
+    return this.withLock(`otp:${input.challengeId}`, async () => {
+      const row = this.adminOtps.get(input.challengeId);
+      if (!row) {
+        return { ok: false, reason: 'not_found', error: 'OTP challenge not found. Please request a new OTP.' };
+      }
+      const cleanEmail = input.actorEmail.trim().toLowerCase();
+      if (row.actorEmail !== cleanEmail || row.purpose !== input.purpose || row.actionHash !== input.actionHash) {
+        return {
+          ok: false,
+          reason: 'wrong_scope',
+          error: 'This OTP does not match the requested action or account. Please request a fresh OTP.',
+        };
+      }
+      if (row.consumedAt) {
+        return { ok: false, reason: 'consumed', error: 'This OTP has already been used. Please request a new OTP.' };
+      }
+      if (Date.now() > Date.parse(row.expiresAt)) {
+        return { ok: false, reason: 'expired', error: 'This OTP has expired. Please request a new OTP.' };
+      }
+      if (row.attempts >= row.maxAttempts) {
+        return {
+          ok: false,
+          reason: 'locked',
+          error: 'Too many invalid OTP attempts. Please request a new OTP.',
+        };
+      }
+      if (!timingSafeHexEqual(row.codeHash, input.codeHash)) {
+        row.attempts += 1;
+        const left = Math.max(0, row.maxAttempts - row.attempts);
+        return {
+          ok: false,
+          reason: left === 0 ? 'locked' : 'mismatch',
+          error:
+            left === 0
+              ? 'Too many invalid OTP attempts. This code is locked — request a new OTP.'
+              : `Invalid OTP code. ${left} attempt(s) remaining.`,
+        };
+      }
+      row.consumedAt = new Date().toISOString();
+      return { ok: true };
+    });
   }
 
   async logAdminAction(input: {
@@ -1484,13 +1674,18 @@ export class EphemeralSerializedStore implements PaymentStore {
   }
 
   async listAllOrdersForAdmin(limit = 200): Promise<SmmOrder[]> {
+    const emailByUid = new Map<string, string>(this.emailByUid);
+    for (const sess of this.sessions.values()) {
+      if (sess.email) emailByUid.set(sess.uid, sess.email);
+    }
     return Array.from(this.ordersByUid.values())
       .flat()
       .sort((a, b) => b.id - a.id)
       .slice(0, limit)
       .map((o) => {
+        const customerEmail = o.uid ? emailByUid.get(o.uid) ?? null : null;
         const batches = this.batchesByOrderId.get(o.id);
-        if (!batches || batches.length === 0) return { ...o };
+        if (!batches || batches.length === 0) return { ...o, customerEmail };
         let scheduled = 0;
         let dispatched = 0;
         let completed = 0;
@@ -1515,6 +1710,7 @@ export class EphemeralSerializedStore implements PaymentStore {
         }
         return {
           ...o,
+          customerEmail,
           batchSummary: {
             totalBatches: batches.length,
             scheduled,

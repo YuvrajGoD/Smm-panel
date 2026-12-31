@@ -162,6 +162,7 @@ export interface CustomerOrderGraphPoint {
 export interface SmmOrder {
   id: number;
   uid?: string;
+  customerEmail?: string | null;
   serviceId: number;
   serviceName: string;
   platform: Exclude<PlatformKey, 'All'>;
@@ -275,6 +276,8 @@ export interface AdminStaffMember {
   email: string;
   role: 'owner' | 'staff';
   active: boolean;
+  otpEmail?: string | null;
+  permissions?: import('../utils/adminPermissions').AdminPermission[] | null;
   addedBy: string;
   createdAt: string;
 }

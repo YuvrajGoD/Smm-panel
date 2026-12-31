@@ -4,6 +4,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { verifyFirebaseIdTokenWithJwks } from '../../src/utils/jwksVerifier.ts';
 import { checkSlidingWindowLimit } from '../../src/utils/paymentLogic.ts';
+import {
+  ALL_STAFF_PERMISSIONS,
+  resolveEffectivePermissions,
+  type AdminPermission,
+} from '../../src/utils/adminPermissions.ts';
 
 export interface FirebaseWebConfig {
   apiKey?: string;
@@ -341,6 +346,8 @@ export function getAdminOwnerEmail(): string {
 
 export interface VerifiedAdmin extends VerifiedUser {
   role: 'owner' | 'staff';
+  otpEmail?: string | null;
+  permissions: AdminPermission[];
 }
 
 export type AdminAuthResult =
@@ -350,7 +357,14 @@ export type AdminAuthResult =
 
 export async function verifyAdminCaller(
   req: ApiRequest,
-  store: { isAdminStaffEmail(email: string): Promise<boolean> },
+  store: {
+    isAdminStaffEmail(email: string): Promise<boolean>;
+    getAdminStaffProfile?(email: string): Promise<{
+      active: boolean;
+      otpEmail: string | null;
+      permissions: AdminPermission[] | null;
+    } | null>;
+  },
   verifyUserFn: typeof verifyFirebaseBearerToken = verifyFirebaseBearerToken
 ): Promise<AdminAuthResult> {
   const user = await verifyUserFn(req);
@@ -358,11 +372,45 @@ export async function verifyAdminCaller(
   const normalizedEmail = user.email.trim().toLowerCase();
   if (!normalizedEmail) return { status: 'unauthenticated' };
   if (normalizedEmail === getAdminOwnerEmail()) {
-    return { status: 'authorized', admin: { uid: user.uid, email: normalizedEmail, role: 'owner' } };
+    return {
+      status: 'authorized',
+      admin: {
+        uid: user.uid,
+        email: normalizedEmail,
+        role: 'owner',
+        otpEmail: normalizedEmail,
+        permissions: [...ALL_STAFF_PERMISSIONS],
+      },
+    };
+  }
+  if (typeof store.getAdminStaffProfile === 'function') {
+    const profile = await store.getAdminStaffProfile(normalizedEmail);
+    if (profile && profile.active) {
+      return {
+        status: 'authorized',
+        admin: {
+          uid: user.uid,
+          email: normalizedEmail,
+          role: 'staff',
+          otpEmail: profile.otpEmail || null,
+          permissions: resolveEffectivePermissions('staff', profile.permissions),
+        },
+      };
+    }
+    return { status: 'forbidden', user: { uid: user.uid, email: normalizedEmail } };
   }
   const isStaff = await store.isAdminStaffEmail(normalizedEmail);
   if (isStaff) {
-    return { status: 'authorized', admin: { uid: user.uid, email: normalizedEmail, role: 'staff' } };
+    return {
+      status: 'authorized',
+      admin: {
+        uid: user.uid,
+        email: normalizedEmail,
+        role: 'staff',
+        otpEmail: null,
+        permissions: [...ALL_STAFF_PERMISSIONS],
+      },
+    };
   }
   return { status: 'forbidden', user: { uid: user.uid, email: normalizedEmail } };
 }

@@ -21,6 +21,7 @@ import {
   ListOrdered,
   Loader2,
   Lock,
+  Mail,
   MessageSquare,
   Plus,
   RefreshCw,
@@ -37,8 +38,26 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { auth } from '../lib/firebase';
+import {
+  auth,
+  clearGmailAccessToken,
+  connectGmailSendPermission,
+  getCachedGmailAccessToken,
+  getCachedGmailEmail,
+} from '../lib/firebase';
 import { usePanel } from '../context/PanelContext';
+import {
+  ADMIN_PERMISSION_GROUPS,
+  ADMIN_PERMISSION_LIST,
+  ADMIN_ROLE_PRESETS,
+  ALL_STAFF_PERMISSIONS,
+  canAccessAdminTab,
+  getAllowedTabsForAdmin,
+  getPermissionShortLabel,
+  hasAdminPermission,
+  resolveEffectivePermissions,
+  type AdminPermission,
+} from '../utils/adminPermissions';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import type {
   AdminAuditLog,
@@ -219,8 +238,13 @@ export const AdminDashboardPage: React.FC = () => {
   const [tab, setTab] = useState<AdminTab>('overview');
   const [sessionState, setSessionState] = useState<'checking' | 'authorized' | 'forbidden' | 'unauth'>('checking');
   const [sessionEmail, setSessionEmail] = useState('');
+  const [sessionOtpEmail, setSessionOtpEmail] = useState('');
+  const [sessionRole, setSessionRole] = useState<'owner' | 'staff'>('staff');
+  const [sessionPermissions, setSessionPermissions] = useState<AdminPermission[]>(ALL_STAFF_PERMISSIONS);
   const [ownerEmail, setOwnerEmail] = useState('');
   const [googleError, setGoogleError] = useState('');
+  const [gmailConnectedEmail, setGmailConnectedEmail] = useState<string | null>(() => getCachedGmailEmail());
+  const [connectingGmail, setConnectingGmail] = useState(false);
 
   // Data states
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
@@ -334,6 +358,26 @@ export const AdminDashboardPage: React.FC = () => {
     doubleChecked: boolean;
   } | null>(null);
 
+  // Reusable OTP confirmation modal (required for adding funds & verifying payments)
+  const [otpModal, setOtpModal] = useState<{
+    purpose: 'add_funds' | 'refund_order' | 'verify_payment' | 'verify_all_payments';
+    title: string;
+    summary: string;
+    requestBody: Record<string, unknown>;
+    challengeId: string;
+    maskedEmail: string;
+    delivery: 'gmail' | 'email' | 'preview';
+    previewOtp?: string;
+    code: string;
+    expiresAtMs: number;
+    cooldownUntilMs: number;
+    sending: boolean;
+    submitting: boolean;
+    error: string;
+    execute: (otpChallengeId: string, otpCode: string) => Promise<void>;
+  } | null>(null);
+  const [otpNowMs, setOtpNowMs] = useState(() => Date.now());
+
   // Inline Manual Adjustment Modal (from Orders, Tickets, or QR Sessions)
   const [adjModal, setAdjModal] = useState<{
     uid: string;
@@ -444,6 +488,9 @@ export const AdminDashboardPage: React.FC = () => {
 
   // Staff
   const [newStaffEmail, setNewStaffEmail] = useState('');
+  const [newStaffOtpEmail, setNewStaffOtpEmail] = useState('');
+  const [newStaffPermissions, setNewStaffPermissions] = useState<AdminPermission[]>(['tickets']);
+  const [editingStaffEmail, setEditingStaffEmail] = useState<string | null>(null);
   const [savingStaff, setSavingStaff] = useState(false);
 
   const adminFetch = useCallback(async <T,>(route: string, options?: RequestInit): Promise<T> => {
@@ -462,7 +509,20 @@ export const AdminDashboardPage: React.FC = () => {
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error((json as { error?: string }).error || `Request failed (${res.status}).`);
+      const payload = json as {
+        error?: string;
+        gmailReconnectRequired?: boolean;
+        gmailConnectRequired?: boolean;
+      };
+      const err = new Error(payload.error || `Request failed (${res.status}).`) as Error & {
+        status?: number;
+        gmailReconnectRequired?: boolean;
+        gmailConnectRequired?: boolean;
+      };
+      err.status = res.status;
+      if (payload.gmailReconnectRequired) err.gmailReconnectRequired = true;
+      if (payload.gmailConnectRequired) err.gmailConnectRequired = true;
+      throw err;
     }
     return json as T;
   }, []);
@@ -479,12 +539,20 @@ export const AdminDashboardPage: React.FC = () => {
         isAdmin: boolean;
         role: 'owner' | 'staff';
         email: string;
+        otpEmail?: string;
+        permissions?: AdminPermission[];
         ownerEmail: string;
       }>('session');
       if (data.isAdmin) {
+        const resolvedPerms = resolveEffectivePermissions(data.role, data.permissions);
         setSessionState('authorized');
         setSessionEmail(data.email);
+        setSessionOtpEmail(data.otpEmail || data.email);
+        setSessionRole(data.role);
+        setSessionPermissions(resolvedPerms);
         setOwnerEmail(data.ownerEmail);
+        const allowedTabs = getAllowedTabsForAdmin({ role: data.role, permissions: resolvedPerms });
+        setTab((prev) => (allowedTabs.includes(prev) ? prev : allowedTabs[0] ?? 'tickets'));
       } else {
         setSessionState('forbidden');
       }
@@ -609,7 +677,7 @@ export const AdminDashboardPage: React.FC = () => {
     return orders.filter((o) => {
       if (orderStatusFilter !== 'All' && o.status !== orderStatusFilter) return false;
       if (!q) return true;
-      return `${o.id} ${o.uid ?? ''} ${o.serviceName} ${o.providerOrderId ?? ''} ${o.link}`.toLowerCase().includes(q);
+      return `${o.id} ${o.customerEmail ?? ''} ${o.uid ?? ''} ${o.serviceName} ${o.providerOrderId ?? ''} ${o.link}`.toLowerCase().includes(q);
     });
   }, [orders, orderQuery, orderStatusFilter]);
 
@@ -973,6 +1041,200 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    if (!otpModal) return;
+    setOtpNowMs(Date.now());
+    const id = window.setInterval(() => setOtpNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [otpModal]);
+
+  const handleConnectGmail = async (): Promise<{ accessToken: string; email: string } | null> => {
+    if (connectingGmail) return null;
+    setConnectingGmail(true);
+    try {
+      const result = await connectGmailSendPermission();
+      setGmailConnectedEmail(result.email);
+      toast(`Gmail connected (${result.email}) for sending confirmation OTPs.`, 'success');
+      return result;
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : 'Unable to connect Gmail send permission.',
+        'error'
+      );
+      return null;
+    } finally {
+      setConnectingGmail(false);
+    }
+  };
+
+  const handleDisconnectGmail = () => {
+    clearGmailAccessToken();
+    setGmailConnectedEmail(null);
+    toast('Gmail send permission disconnected for this session.', 'info');
+  };
+
+  const isGmailAuthError = (err: unknown): boolean => {
+    if (!err || typeof err !== 'object') return false;
+    const e = err as { gmailReconnectRequired?: boolean; gmailConnectRequired?: boolean; status?: number };
+    return Boolean(e.gmailReconnectRequired || e.gmailConnectRequired || e.status === 401);
+  };
+
+  const requestAdminOtpChallenge = async (opts: {
+    purpose: 'add_funds' | 'refund_order' | 'verify_payment' | 'verify_all_payments';
+    title: string;
+    summary: string;
+    requestBody: Record<string, unknown>;
+    execute: (otpChallengeId: string, otpCode: string) => Promise<void>;
+  }) => {
+    const buildOtpHeaders = (token: string | null): Record<string, string> =>
+      token ? { 'X-Gmail-Access-Token': token } : {};
+
+    let res: {
+      ok: boolean;
+      challengeId: string;
+      maskedEmail: string;
+      delivery: 'gmail' | 'email' | 'preview';
+      expiresAt: string;
+      cooldownSeconds?: number;
+      previewOtp?: string;
+    };
+
+    try {
+      res = await adminFetch('otp', {
+        method: 'POST',
+        headers: buildOtpHeaders(getCachedGmailAccessToken()),
+        body: JSON.stringify({ purpose: opts.purpose, ...opts.requestBody }),
+      });
+    } catch (err) {
+      const typed = err as { gmailReconnectRequired?: boolean; gmailConnectRequired?: boolean };
+      if (typed.gmailReconnectRequired) {
+        clearGmailAccessToken();
+        setGmailConnectedEmail(null);
+      }
+      if (typed.gmailReconnectRequired || typed.gmailConnectRequired) {
+        const connected = await handleConnectGmail();
+        if (!connected) {
+          throw err;
+        }
+        res = await adminFetch('otp', {
+          method: 'POST',
+          headers: buildOtpHeaders(connected.accessToken),
+          body: JSON.stringify({ purpose: opts.purpose, ...opts.requestBody }),
+        });
+      } else {
+        throw err;
+      }
+    }
+
+    const now = Date.now();
+    setOtpNowMs(now);
+    setOtpModal({
+      purpose: opts.purpose,
+      title: opts.title,
+      summary: opts.summary,
+      requestBody: opts.requestBody,
+      challengeId: res.challengeId,
+      maskedEmail: res.maskedEmail,
+      delivery: res.delivery,
+      previewOtp: res.previewOtp,
+      code: '',
+      expiresAtMs: Date.parse(res.expiresAt) || now + 5 * 60_000,
+      cooldownUntilMs: now + (res.cooldownSeconds ?? 20) * 1000,
+      sending: false,
+      submitting: false,
+      error: '',
+      execute: opts.execute,
+    });
+    toast(
+      res.delivery === 'gmail'
+        ? `Confirmation OTP sent via Gmail to ${res.maskedEmail}.`
+        : res.delivery === 'email'
+          ? `Confirmation OTP sent to ${res.maskedEmail}.`
+          : 'Confirmation OTP generated in preview mode (connect Gmail above for live email).',
+      'info'
+    );
+  };
+
+  const handleResendOtp = async (overrideToken?: string) => {
+    if (!otpModal || otpModal.sending || otpModal.submitting) return;
+    setOtpModal((prev) => (prev ? { ...prev, sending: true, error: '' } : null));
+    try {
+      const activeToken = overrideToken ?? getCachedGmailAccessToken();
+      const res = await adminFetch<{
+        ok: boolean;
+        challengeId: string;
+        maskedEmail: string;
+        delivery: 'gmail' | 'email' | 'preview';
+        expiresAt: string;
+        cooldownSeconds?: number;
+        previewOtp?: string;
+      }>('otp', {
+        method: 'POST',
+        headers: activeToken ? { 'X-Gmail-Access-Token': activeToken } : undefined,
+        body: JSON.stringify({ purpose: otpModal.purpose, ...otpModal.requestBody }),
+      });
+      const now = Date.now();
+      setOtpNowMs(now);
+      setOtpModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              challengeId: res.challengeId,
+              maskedEmail: res.maskedEmail,
+              delivery: res.delivery,
+              previewOtp: res.previewOtp,
+              code: '',
+              expiresAtMs: Date.parse(res.expiresAt) || now + 5 * 60_000,
+              cooldownUntilMs: now + (res.cooldownSeconds ?? 20) * 1000,
+              sending: false,
+              error: '',
+            }
+          : null
+      );
+      toast(
+        res.delivery === 'gmail'
+          ? `New OTP sent via Gmail to ${res.maskedEmail}.`
+          : res.delivery === 'email'
+            ? `New OTP sent to ${res.maskedEmail}.`
+            : 'New preview OTP generated.',
+        'info'
+      );
+    } catch (err) {
+      if (isGmailAuthError(err)) {
+        clearGmailAccessToken();
+        setGmailConnectedEmail(null);
+      }
+      setOtpModal((prev) =>
+        prev
+          ? { ...prev, sending: false, error: err instanceof Error ? err.message : 'Unable to resend OTP.' }
+          : null
+      );
+    }
+  };
+
+  const handleSubmitOtpModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!otpModal || otpModal.submitting) return;
+    const cleanCode = otpModal.code.replace(/\D/g, '');
+    if (cleanCode.length !== 6) {
+      setOtpModal((prev) => (prev ? { ...prev, error: 'Enter the 6-digit OTP code.' } : null));
+      return;
+    }
+    setOtpModal((prev) => (prev ? { ...prev, submitting: true, error: '' } : null));
+    try {
+      await otpModal.execute(otpModal.challengeId, cleanCode);
+      setOtpModal(null);
+    } catch (err) {
+      setOtpModal((prev) =>
+        prev
+          ? { ...prev, submitting: false, error: err instanceof Error ? err.message : 'OTP verification failed.' }
+          : null
+      );
+    }
+  };
+
+  const STAFF_MAX_FUND_ADD_INR = 100;
+
   const openManualAdjustmentModal = (opts: {
     uid: string;
     orderId?: number;
@@ -981,16 +1243,18 @@ export const AdminDashboardPage: React.FC = () => {
     suggestedAmount?: string;
     reason?: string;
   }) => {
-    if ((overview?.role ?? adminRole ?? 'staff') !== 'owner') {
-      toast('Only the primary owner can add or adjust customer funds.', 'error');
-      return;
-    }
+    const roleNow = overview?.role ?? adminRole ?? 'staff';
+    const rawSuggested = Number(opts.suggestedAmount);
+    const safeSuggested =
+      roleNow !== 'owner' && Number.isFinite(rawSuggested) && rawSuggested > STAFF_MAX_FUND_ADD_INR
+        ? String(STAFF_MAX_FUND_ADD_INR)
+        : opts.suggestedAmount ?? '';
     setAdjModal({
       uid: opts.uid,
       orderId: opts.orderId,
       ticketId: opts.ticketId,
       sessionId: opts.sessionId,
-      amount: opts.suggestedAmount ?? '',
+      amount: safeSuggested,
       reason: opts.reason ?? '',
       idempotencyKey: generateIdempotencyKey(
         opts.sessionId ? `qr_${opts.sessionId.slice(-8)}` : opts.orderId ? `ord${opts.orderId}` : 'man'
@@ -1004,14 +1268,18 @@ export const AdminDashboardPage: React.FC = () => {
   const handleSubmitAdjModal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adjModal) return;
-    if ((overview?.role ?? adminRole ?? 'staff') !== 'owner') {
-      toast('Only the primary owner can add or adjust customer funds.', 'error');
-      return;
-    }
+    const roleNow = overview?.role ?? adminRole ?? 'staff';
     const amount = Number(adjModal.amount);
     const reason = adjModal.reason.trim();
-    if (!Number.isFinite(amount) || amount === 0) {
-      toast('Enter a non-zero INR amount (negative to debit).', 'error');
+    if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 50_000) {
+      toast('Enter a non-zero INR amount between -₹50,000 and +₹50,000.', 'error');
+      return;
+    }
+    if (roleNow !== 'owner' && (amount < 0 || amount > STAFF_MAX_FUND_ADD_INR)) {
+      toast(
+        `Admins can only add up to ₹${STAFF_MAX_FUND_ADD_INR} at a time. Only the owner can add more than ₹${STAFF_MAX_FUND_ADD_INR} or deduct funds.`,
+        'error'
+      );
       return;
     }
     if (reason.length < 3) {
@@ -1026,75 +1294,85 @@ export const AdminDashboardPage: React.FC = () => {
       setAdjModal((prev) => (prev ? { ...prev, step: 'confirm' } : null));
       return;
     }
-    const currentSessionId = adjModal.sessionId;
+    const snapshot = { ...adjModal };
     setAdjModal((prev) => (prev ? { ...prev, submitting: true } : null));
     try {
-      const res = await adminFetch<{ ok: boolean; balanceInr: number; adjustment?: ManualAdjustmentRecord }>(
-        'customers',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            uid: adjModal.uid,
-            amountInr: amount,
-            reason,
-            orderId: adjModal.orderId ?? null,
-            ticketId: adjModal.ticketId ?? null,
-            sessionId: currentSessionId ?? null,
-            idempotencyKey: adjModal.idempotencyKey,
-            confirmed: true,
-          }),
-        }
-      );
-      toast(`Manual adjustment applied. New customer balance: ${formatInr(res.balanceInr)}.`, 'success');
-      if (res.adjustment) {
-        setManualAdjustments((prev) => [res.adjustment!, ...prev]);
-      }
+      await requestAdminOtpChallenge({
+        purpose: 'add_funds',
+        title: 'Confirm Wallet Adjustment with OTP',
+        summary: `${amount >= 0 ? 'Add' : 'Deduct'} ${formatInr(Math.abs(amount))} ${amount >= 0 ? 'to' : 'from'} UID ${snapshot.uid}`,
+        requestBody: {
+          uid: snapshot.uid,
+          amountInr: amount,
+        },
+        execute: async (otpChallengeId, otpCode) => {
+          const res = await adminFetch<{ ok: boolean; balanceInr: number; adjustment?: ManualAdjustmentRecord }>(
+            'customers',
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                uid: snapshot.uid,
+                amountInr: amount,
+                reason,
+                orderId: snapshot.orderId ?? null,
+                ticketId: snapshot.ticketId ?? null,
+                sessionId: snapshot.sessionId ?? null,
+                idempotencyKey: snapshot.idempotencyKey,
+                confirmed: true,
+                otpChallengeId,
+                otpCode,
+              }),
+            }
+          );
+          toast(`Manual adjustment applied. New customer balance: ${formatInr(res.balanceInr)}.`, 'success');
+          if (res.adjustment) {
+            setManualAdjustments((prev) => [res.adjustment!, ...prev]);
+          }
+          if (snapshot.sessionId) {
+            setSessions((prev) =>
+              prev.map((sess) =>
+                sess.sessionId === snapshot.sessionId
+                  ? {
+                      ...sess,
+                      status: 'paid',
+                      paymentRef: res.adjustment?.adjustmentId || 'Manual Credit',
+                      creditedAt: new Date().toISOString(),
+                    }
+                  : sess
+              )
+            );
+            setOverview((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    stats: {
+                      ...prev.stats,
+                      unpaidQrSessions: Math.max(0, (prev.stats.unpaidQrSessions ?? 1) - 1),
+                    },
+                  }
+                : prev
+            );
+          }
+          if (tab === 'customers') await loadTabData('customers');
+          if (tab === 'payments') await loadTabData('payments');
+          if (tab === 'tickets' && selectedTicket) {
+            setTicketDetails((prev) =>
+              prev ? { ...prev, wallet: { ...prev.wallet, balanceInr: res.balanceInr } } : prev
+            );
+          }
+        },
+      });
       setAdjModal(null);
-      if (currentSessionId) {
-        setSessions((prev) =>
-          prev.map((sess) =>
-            sess.sessionId === currentSessionId
-              ? {
-                  ...sess,
-                  status: 'paid',
-                  paymentRef: res.adjustment?.adjustmentId || 'Manual Credit',
-                  creditedAt: new Date().toISOString(),
-                }
-              : sess
-          )
-        );
-        setOverview((prev) =>
-          prev
-            ? {
-                ...prev,
-                stats: {
-                  ...prev.stats,
-                  unpaidQrSessions: Math.max(0, (prev.stats.unpaidQrSessions ?? 1) - 1),
-                },
-              }
-            : prev
-        );
-      }
-      if (tab === 'customers') await loadTabData('customers');
-      if (tab === 'payments') await loadTabData('payments');
-      if (tab === 'tickets' && selectedTicket) {
-        setTicketDetails((prev) =>
-          prev ? { ...prev, wallet: { ...prev.wallet, balanceInr: res.balanceInr } } : prev
-        );
-      }
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Manual adjustment failed.', 'error');
+      toast(err instanceof Error ? err.message : 'Unable to send confirmation OTP.', 'error');
       setAdjModal((prev) => (prev ? { ...prev, submitting: false } : null));
     }
   };
 
-  // Customer Wallet Add Funds / Adjust (Owner-only with explicit 2-step confirmation)
+  // Customer Wallet Add Funds / Adjust (Owner: up to ₹50k & debits; Admin/Staff: max ₹100; OTP required)
   const handleAdjustWallet = (e: React.FormEvent) => {
     e.preventDefault();
-    if ((overview?.role ?? adminRole ?? 'staff') !== 'owner') {
-      toast('Only the primary owner can add funds to customer accounts.', 'error');
-      return;
-    }
+    const roleNow = overview?.role ?? adminRole ?? 'staff';
     const uid = adjustUid.trim();
     const amount = Number(adjustAmount);
     const reason = adjustReason.trim();
@@ -1104,6 +1382,13 @@ export const AdminDashboardPage: React.FC = () => {
     }
     if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 50_000) {
       toast('Enter a non-zero INR amount between -₹50,000 and +₹50,000.', 'error');
+      return;
+    }
+    if (roleNow !== 'owner' && (amount < 0 || amount > STAFF_MAX_FUND_ADD_INR)) {
+      toast(
+        `Admins can only add up to ₹${STAFF_MAX_FUND_ADD_INR} at a time. Only the owner can add more than ₹${STAFF_MAX_FUND_ADD_INR} or deduct funds.`,
+        'error'
+      );
       return;
     }
     if (reason.length < 3) {
@@ -1134,73 +1419,103 @@ export const AdminDashboardPage: React.FC = () => {
 
   const handleConfirmFundsTransfer = async () => {
     if (!confirmFundsModal || !confirmFundsModal.doubleChecked) return;
+    const snapshot = { ...confirmFundsModal };
     setAdjustingWallet(true);
     try {
-      const res = await adminFetch<{ ok: boolean; balanceInr: number }>('customers', {
-        method: 'POST',
-        body: JSON.stringify({
-          uid: confirmFundsModal.uid,
-          amountInr: confirmFundsModal.amountInr,
-          reason: confirmFundsModal.reason,
-          orderId: confirmFundsModal.orderId,
-          ticketId: confirmFundsModal.ticketId,
-          idempotencyKey: confirmFundsModal.idempotencyKey,
-          confirmed: true,
-        }),
+      await requestAdminOtpChallenge({
+        purpose: 'add_funds',
+        title: snapshot.amountInr >= 0 ? 'Confirm Add Funds with OTP' : 'Confirm Wallet Adjustment with OTP',
+        summary: `${snapshot.amountInr >= 0 ? 'Add' : 'Deduct'} ${formatInr(Math.abs(snapshot.amountInr))} ${
+          snapshot.amountInr >= 0 ? 'to' : 'from'
+        } ${snapshot.email || snapshot.uid}`,
+        requestBody: {
+          uid: snapshot.uid,
+          customerEmail: snapshot.email,
+          amountInr: snapshot.amountInr,
+        },
+        execute: async (otpChallengeId, otpCode) => {
+          const res = await adminFetch<{ ok: boolean; balanceInr: number }>('customers', {
+            method: 'POST',
+            body: JSON.stringify({
+              uid: snapshot.uid,
+              amountInr: snapshot.amountInr,
+              reason: snapshot.reason,
+              orderId: snapshot.orderId,
+              ticketId: snapshot.ticketId,
+              idempotencyKey: snapshot.idempotencyKey,
+              confirmed: true,
+              otpChallengeId,
+              otpCode,
+            }),
+          });
+          toast(
+            `${snapshot.amountInr >= 0 ? 'Funds added' : 'Adjustment applied'}. New balance: ${formatInr(res.balanceInr)}.`,
+            'success'
+          );
+          setAdjustAmount('');
+          setAdjustReason('');
+          setAdjustOrderId('');
+          setAdjustTicketId('');
+          setAdjustConfirmed(false);
+          setAdjustIdempotencyKey(generateIdempotencyKey('cust'));
+          await loadTabData('customers');
+        },
       });
-      toast(
-        `${confirmFundsModal.amountInr >= 0 ? 'Funds added' : 'Adjustment applied'}. New balance: ${formatInr(res.balanceInr)}.`,
-        'success'
-      );
       setConfirmFundsModal(null);
-      setAdjustAmount('');
-      setAdjustReason('');
-      setAdjustOrderId('');
-      setAdjustTicketId('');
-      setAdjustConfirmed(false);
-      setAdjustIdempotencyKey(generateIdempotencyKey('cust'));
-      await loadTabData('customers');
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Unable to add funds to customer wallet.', 'error');
+      toast(err instanceof Error ? err.message : 'Unable to send confirmation OTP.', 'error');
     } finally {
       setAdjustingWallet(false);
     }
   };
 
-  // Payment Verification & Reconciliation
+  // Payment Verification & Reconciliation (OTP-protected)
   const handleRecheckPaymentSession = async (sessionId: string) => {
     setRecheckingSessionId(sessionId);
     setLastPaymentDiag(null);
     try {
-      const res = await adminFetch<{
-        result: {
-          outcome: string;
-          sessionId: string;
-          gatewayStatus: string;
-          message: string;
-        };
-        sessions: AdminPaymentSessionRow[];
-        ledger: AdminPaymentLedgerRow[];
-        telemetry?: PaymentTelemetrySummary;
-      }>('payments', {
-        method: 'POST',
-        body: JSON.stringify({ action: 'recheck_session', sessionId }),
+      await requestAdminOtpChallenge({
+        purpose: 'verify_payment',
+        title: 'Confirm Payment Verification with OTP',
+        summary: `Verify QR payment session ${sessionId} against FamGateway`,
+        requestBody: { sessionId },
+        execute: async (otpChallengeId, otpCode) => {
+          const res = await adminFetch<{
+            result: {
+              outcome: string;
+              sessionId: string;
+              gatewayStatus: string;
+              message: string;
+            };
+            sessions: AdminPaymentSessionRow[];
+            ledger: AdminPaymentLedgerRow[];
+            telemetry?: PaymentTelemetrySummary;
+          }>('payments', {
+            method: 'POST',
+            body: JSON.stringify({
+              action: 'recheck_session',
+              sessionId,
+              otpChallengeId,
+              otpCode,
+            }),
+          });
+          setSessions(res.sessions);
+          setLedger(res.ledger);
+          if (res.telemetry) setPaymentTelemetry(res.telemetry);
+          setLastPaymentDiag({
+            sessionId: res.result.sessionId,
+            outcome: res.result.outcome,
+            gatewayStatus: res.result.gatewayStatus,
+            message: res.result.message,
+          });
+          toast(
+            res.result.message,
+            res.result.outcome === 'credited' || res.result.outcome === 'already_paid' ? 'success' : 'error'
+          );
+        },
       });
-      setSessions(res.sessions);
-      setLedger(res.ledger);
-      if (res.telemetry) setPaymentTelemetry(res.telemetry);
-      setLastPaymentDiag({
-        sessionId: res.result.sessionId,
-        outcome: res.result.outcome,
-        gatewayStatus: res.result.gatewayStatus,
-        message: res.result.message,
-      });
-      toast(
-        res.result.message,
-        res.result.outcome === 'credited' || res.result.outcome === 'already_paid' ? 'success' : 'error'
-      );
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Unable to verify payment with FamGateway.', 'error');
+      toast(err instanceof Error ? err.message : 'Unable to send OTP for payment verification.', 'error');
     } finally {
       setRecheckingSessionId(null);
     }
@@ -1210,27 +1525,39 @@ export const AdminDashboardPage: React.FC = () => {
     setRecheckingAllPayments(true);
     setLastPaymentDiag(null);
     try {
-      const res = await adminFetch<{
-        checkedCount: number;
-        creditedCount: number;
-        sessions: AdminPaymentSessionRow[];
-        ledger: AdminPaymentLedgerRow[];
-        telemetry?: PaymentTelemetrySummary;
-      }>('payments', {
-        method: 'POST',
-        body: JSON.stringify({ action: 'recheck_all_unpaid' }),
+      await requestAdminOtpChallenge({
+        purpose: 'verify_all_payments',
+        title: 'Confirm Batch Payment Verification',
+        summary: 'Verify all unpaid FamGateway QR sessions and auto-credit any paid ones',
+        requestBody: {},
+        execute: async (otpChallengeId, otpCode) => {
+          const res = await adminFetch<{
+            checkedCount: number;
+            creditedCount: number;
+            sessions: AdminPaymentSessionRow[];
+            ledger: AdminPaymentLedgerRow[];
+            telemetry?: PaymentTelemetrySummary;
+          }>('payments', {
+            method: 'POST',
+            body: JSON.stringify({
+              action: 'recheck_all_unpaid',
+              otpChallengeId,
+              otpCode,
+            }),
+          });
+          setSessions(res.sessions);
+          setLedger(res.ledger);
+          if (res.telemetry) setPaymentTelemetry(res.telemetry);
+          toast(
+            res.checkedCount === 0
+              ? 'No pending or expired FamGateway QR sessions to check.'
+              : `Checked ${res.checkedCount} unpaid session(s) — ${res.creditedCount} newly verified & credited.`,
+            res.creditedCount > 0 ? 'success' : 'info'
+          );
+        },
       });
-      setSessions(res.sessions);
-      setLedger(res.ledger);
-      if (res.telemetry) setPaymentTelemetry(res.telemetry);
-      toast(
-        res.checkedCount === 0
-          ? 'No pending or expired FamGateway QR sessions to check.'
-          : `Checked ${res.checkedCount} unpaid session(s) — ${res.creditedCount} newly verified & credited.`,
-        res.creditedCount > 0 ? 'success' : 'info'
-      );
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Batch payment check failed.', 'error');
+      toast(err instanceof Error ? err.message : 'Unable to send OTP for batch payment verification.', 'error');
     } finally {
       setRecheckingAllPayments(false);
     }
@@ -1726,14 +2053,43 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   // Staff Management
+  const resetStaffForm = () => {
+    setNewStaffEmail('');
+    setNewStaffOtpEmail('');
+    setNewStaffPermissions(['tickets']);
+    setEditingStaffEmail(null);
+  };
+
+  const handleToggleNewStaffPerm = (perm: AdminPermission) => {
+    setNewStaffPermissions((prev) =>
+      prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm]
+    );
+  };
+
+  const handleEditStaffMember = (member: AdminStaffMember) => {
+    setEditingStaffEmail(member.email);
+    setNewStaffEmail(member.email);
+    setNewStaffOtpEmail(member.otpEmail || '');
+    setNewStaffPermissions(resolveEffectivePermissions('staff', member.permissions));
+  };
+
   const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newStaffEmail.trim()) return;
+    if (newStaffPermissions.length === 0) {
+      toast('Select at least one permission for this admin.', 'error');
+      return;
+    }
     setSavingStaff(true);
     try {
       const res = await adminFetch<{ member: AdminStaffMember }>('staff', {
         method: 'POST',
-        body: JSON.stringify({ email: newStaffEmail.trim(), active: true }),
+        body: JSON.stringify({
+          email: newStaffEmail.trim(),
+          otpEmail: newStaffOtpEmail.trim(),
+          permissions: newStaffPermissions,
+          active: true,
+        }),
       });
       setStaff((prev) => {
         const exists = prev.some((m) => m.email === res.member.email);
@@ -1741,10 +2097,15 @@ export const AdminDashboardPage: React.FC = () => {
           ? prev.map((m) => (m.email === res.member.email ? res.member : m))
           : [...prev, res.member];
       });
-      setNewStaffEmail('');
-      toast(`Staff access granted for ${res.member.email}.`, 'success');
+      toast(
+        editingStaffEmail
+          ? `Updated permissions & OTP Gmail for ${res.member.email}.`
+          : `Admin access granted for ${res.member.email}.`,
+        'success'
+      );
+      resetStaffForm();
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Unable to add staff email.', 'error');
+      toast(err instanceof Error ? err.message : 'Unable to save admin account.', 'error');
     } finally {
       setSavingStaff(false);
     }
@@ -1896,8 +2257,14 @@ export const AdminDashboardPage: React.FC = () => {
   }
 
   const activeTabLabel = ADMIN_TABS.find((t) => t.id === tab)?.label ?? 'Overview';
-  const effectiveRole = overview?.role ?? adminRole ?? 'staff';
+  const effectiveRole = overview?.role ?? sessionRole ?? adminRole ?? 'staff';
   const isOwner = effectiveRole === 'owner';
+  const adminAccess = { role: effectiveRole, permissions: sessionPermissions };
+  const canManageExpenses = hasAdminPermission(adminAccess, 'manage_expenses');
+  const canManageOrders = hasAdminPermission(adminAccess, 'manage_orders');
+  const canAddFunds = hasAdminPermission(adminAccess, 'add_funds');
+  const canVerifyPayments = hasAdminPermission(adminAccess, 'verify_payments');
+  const canManageCatalog = hasAdminPermission(adminAccess, 'catalog');
   const webhookUrl = `${overview?.canonicalAppUrl ?? 'https://smm-panel-beta-tan.vercel.app'}/api/payments/famgateway/webhook`;
 
   return (
@@ -1918,18 +2285,50 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
           <div className="text-xs text-slate-500 font-mono truncate">
             Session: <span className="text-slate-800 font-medium">{sessionEmail || user.email}</span>
+            {sessionOtpEmail && sessionOtpEmail !== (sessionEmail || user.email) && (
+              <span className="ml-2 text-slate-500">
+                · OTP Gmail: <span className="text-emerald-700 font-medium">{sessionOtpEmail}</span>
+              </span>
+            )}
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setBatchTestModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-violet-200 bg-violet-50/70 text-violet-800 text-xs font-bold hover:bg-violet-100 transition-all cursor-pointer shadow-2xs"
-          >
-            <FlaskConical className="h-3.5 w-3.5 text-violet-600" />
-            <span>Test All Services</span>
-          </button>
+          {gmailConnectedEmail ? (
+            <button
+              type="button"
+              onClick={handleDisconnectGmail}
+              title={`Sending OTPs via ${gmailConnectedEmail}. Click to disconnect for this session.`}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-semibold hover:bg-emerald-100 whitespace-nowrap cursor-pointer transition-all shadow-2xs"
+            >
+              <Mail className="h-3.5 w-3.5 text-emerald-600" />
+              <span>Gmail Connected</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleConnectGmail()}
+              disabled={connectingGmail}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs font-bold hover:bg-amber-100 whitespace-nowrap cursor-pointer disabled:opacity-60 transition-all shadow-2xs"
+            >
+              {connectingGmail ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-700" />
+              ) : (
+                <Mail className="h-3.5 w-3.5 text-amber-700" />
+              )}
+              <span>{connectingGmail ? 'Connecting...' : 'Connect Gmail for OTP'}</span>
+            </button>
+          )}
+          {canManageCatalog && (
+            <button
+              type="button"
+              onClick={() => setBatchTestModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-violet-200 bg-violet-50/70 text-violet-800 text-xs font-bold hover:bg-violet-100 transition-all cursor-pointer shadow-2xs"
+            >
+              <FlaskConical className="h-3.5 w-3.5 text-violet-600" />
+              <span>Test All Services</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => loadTabData(tab)}
@@ -1959,7 +2358,9 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
 
           {ADMIN_TAB_GROUPS.map((group) => {
-            const groupTabs = ADMIN_TABS.filter((t) => t.group === group.key);
+            const groupTabs = ADMIN_TABS.filter(
+              (t) => t.group === group.key && canAccessAdminTab(adminAccess, t.id)
+            );
             if (groupTabs.length === 0) return null;
             return (
               <div key={group.key} className="space-y-1 mb-1 lg:mb-2.5">
@@ -2496,6 +2897,7 @@ export const AdminDashboardPage: React.FC = () => {
                     Record payment gateway fees, provider top-ups, and operating expenses to calculate accurate Net Profit.
                   </p>
                 </div>
+                {canManageExpenses && (
                 <form onSubmit={handleAddExpense} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs items-end">
                   <label className="space-y-1">
                     <span className="font-semibold text-slate-700">Category</span>
@@ -2553,6 +2955,7 @@ export const AdminDashboardPage: React.FC = () => {
                     <span>{savingExpense ? 'Saving...' : 'Log Expense'}</span>
                   </button>
                 </form>
+                )}
 
                 {expenses.length > 0 && (
                   <div className="overflow-x-auto border border-slate-200 rounded-lg">
@@ -2597,6 +3000,8 @@ export const AdminDashboardPage: React.FC = () => {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {canManageOrders && (
+                  <>
                   <button
                     type="button"
                     onClick={() => void handleProcessDueBatches()}
@@ -2615,6 +3020,8 @@ export const AdminDashboardPage: React.FC = () => {
                     <RefreshCw className={`h-3.5 w-3.5 ${syncingBatch ? 'animate-spin' : ''}`} />
                     <span>{syncingBatch ? 'Syncing Provider...' : 'Sync All with Provider'}</span>
                   </button>
+                  </>
+                )}
                 </div>
               </div>
               <p className="text-[11px] text-slate-500">
@@ -2628,7 +3035,7 @@ export const AdminDashboardPage: React.FC = () => {
                     type="text"
                     value={orderQuery}
                     onChange={(e) => setOrderQuery(e.target.value)}
-                    placeholder="Search order #, UID, service, Provider ID, link..."
+                    placeholder="Search order #, buyer email, UID, service, Provider ID, link..."
                     className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-violet-600"
                   />
                 </div>
@@ -2662,6 +3069,7 @@ export const AdminDashboardPage: React.FC = () => {
                     <thead>
                       <tr className="border-b border-slate-200 text-slate-500 font-semibold">
                         <th className="py-2.5 pr-3">Order</th>
+                        <th className="py-2.5 pr-3">Buyer</th>
                         <th className="py-2.5 pr-3">Service & Link</th>
                         <th className="py-2.5 pr-3">Provider</th>
                         <th className="py-2.5 pr-3 text-right">Qty</th>
@@ -2678,7 +3086,21 @@ export const AdminDashboardPage: React.FC = () => {
                           <tr key={o.id} className="hover:bg-slate-50/70 align-top">
                             <td className="py-3 pr-3 font-mono tabular-nums">
                               <div className="font-bold text-slate-900">#{o.id}</div>
-                              <div className="text-[11px] text-slate-500 truncate max-w-[110px]" title={o.uid}>
+                              <div className="text-[11px] text-slate-400 whitespace-nowrap">
+                                {formatDateTime(o.createdAt)}
+                              </div>
+                            </td>
+                            <td className="py-3 pr-3 max-w-[190px]">
+                              <div
+                                className="font-semibold text-slate-900 truncate"
+                                title={o.customerEmail || o.uid || 'Unknown buyer'}
+                              >
+                                {o.customerEmail || 'Email unavailable'}
+                              </div>
+                              <div
+                                className="text-[11px] text-slate-500 font-mono truncate"
+                                title={o.uid}
+                              >
                                 {o.uid || '—'}
                               </div>
                             </td>
@@ -2771,7 +3193,7 @@ export const AdminDashboardPage: React.FC = () => {
                                 <History className="h-3 w-3" />
                                 <span>History</span>
                               </button>
-                              {o.providerOrderId && providerConfigured && o.status !== 'Completed' && o.status !== 'Cancelled' && o.status !== 'Failed' && (
+                              {canManageOrders && o.providerOrderId && providerConfigured && o.status !== 'Completed' && o.status !== 'Cancelled' && o.status !== 'Failed' && (
                                 <button
                                   type="button"
                                   onClick={() => handleSyncOrders(o.id)}
@@ -2781,7 +3203,7 @@ export const AdminDashboardPage: React.FC = () => {
                                   Sync
                                 </button>
                               )}
-                              {!o.providerOrderId && providerConfigured && o.status !== 'Cancelled' && (
+                              {canManageOrders && !o.providerOrderId && providerConfigured && o.status !== 'Cancelled' && (
                                 <button
                                   type="button"
                                   onClick={() => handleRetryDispatch(o.id)}
@@ -2791,14 +3213,16 @@ export const AdminDashboardPage: React.FC = () => {
                                   Dispatch
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => openEditOrderModal(o)}
-                                className="px-2 py-1 rounded border border-slate-200 text-slate-700 hover:bg-slate-100 font-semibold cursor-pointer"
-                              >
-                                Edit
-                              </button>
-                              {isOwner && o.uid && (
+                              {canManageOrders && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditOrderModal(o)}
+                                  className="px-2 py-1 rounded border border-slate-200 text-slate-700 hover:bg-slate-100 font-semibold cursor-pointer"
+                                >
+                                  Edit
+                                </button>
+                              )}
+                              {canAddFunds && o.uid && (
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -2811,7 +3235,7 @@ export const AdminDashboardPage: React.FC = () => {
                                   }
                                   className="px-2 py-1 rounded border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 font-semibold cursor-pointer"
                                 >
-                                  Adjust
+                                  {isOwner ? 'Adjust' : 'Adjust (≤₹100)'}
                                 </button>
                               )}
                             </td>
@@ -2931,8 +3355,8 @@ export const AdminDashboardPage: React.FC = () => {
                       <h2 className="text-base font-bold text-slate-900">Customer Accounts</h2>
                       <p className="text-xs text-slate-500">
                         {isOwner
-                          ? 'Click any customer or press Add Funds to credit their wallet.'
-                          : 'View-only customer balances. Only the owner can add or adjust funds.'}
+                          ? 'Click any customer or press Add Funds to credit their wallet (OTP required).'
+                          : 'Admins can add up to ₹100 per transaction (OTP required). Only the owner can add more than ₹100.'}
                       </p>
                     </div>
                     <div className="relative w-full sm:w-64">
@@ -2959,22 +3383,20 @@ export const AdminDashboardPage: React.FC = () => {
                             <th className="py-2 pr-3 text-right">Spent</th>
                             <th className="py-2 pr-3 text-right">Orders</th>
                             <th className="py-2 pr-3 text-right">Updated</th>
-                            {isOwner && <th className="py-2 text-right">Action</th>}
+                            <th className="py-2 text-right">Action</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {filteredCustomers.map((c) => {
-                            const selected = isOwner && adjustUid.trim() === c.uid;
+                            const selected = adjustUid.trim() === c.uid;
                             return (
                             <tr
                               key={c.uid}
                               onClick={() => {
-                                if (isOwner) {
-                                  setAdjustUid(c.uid);
-                                  setAdjustConfirmed(false);
-                                }
+                                setAdjustUid(c.uid);
+                                setAdjustConfirmed(false);
                               }}
-                              className={`${isOwner ? 'hover:bg-violet-50/50 cursor-pointer' : ''} ${selected ? 'bg-violet-50/70' : ''}`}
+                              className={`hover:bg-violet-50/50 cursor-pointer ${selected ? 'bg-violet-50/70' : ''}`}
                             >
                               <td className="py-2.5 pr-3">
                                 <div className="font-semibold text-slate-900">{c.email || 'Email not recorded'}</div>
@@ -2992,24 +3414,24 @@ export const AdminDashboardPage: React.FC = () => {
                               <td className="py-2.5 pr-3 text-right font-mono text-[11px] text-slate-500">
                                 {formatDateTime(c.updatedAt)}
                               </td>
-                              {isOwner && (
-                                <td className="py-2.5 text-right whitespace-nowrap">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setAdjustUid(c.uid);
-                                      if (!adjustReason.trim()) setAdjustReason('Owner manual fund deposit');
-                                      setAdjustConfirmed(false);
-                                      setAdjustIdempotencyKey(generateIdempotencyKey('cust'));
-                                    }}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold hover:bg-emerald-100 cursor-pointer"
-                                  >
-                                    <Plus className="h-3 w-3" />
-                                    <span>Add Funds</span>
-                                  </button>
-                                </td>
-                              )}
+                              <td className="py-2.5 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setAdjustUid(c.uid);
+                                    if (!adjustReason.trim()) {
+                                      setAdjustReason(isOwner ? 'Owner manual fund deposit' : 'Admin manual fund deposit (≤₹100)');
+                                    }
+                                    setAdjustConfirmed(false);
+                                    setAdjustIdempotencyKey(generateIdempotencyKey('cust'));
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold hover:bg-emerald-100 cursor-pointer"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  <span>Add Funds</span>
+                                </button>
+                              </td>
                             </tr>
                             );
                           })}
@@ -3019,19 +3441,7 @@ export const AdminDashboardPage: React.FC = () => {
                   )}
                 </div>
 
-                {!isOwner ? (
-                  <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3 text-center">
-                    <span className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-100 text-slate-600 mx-auto">
-                      <Lock className="h-5 w-5" />
-                    </span>
-                    <div className="space-y-1">
-                      <h2 className="text-base font-bold text-slate-900">Owner Only Feature</h2>
-                      <p className="text-xs text-slate-500 leading-relaxed">
-                        Only the primary panel owner can add or adjust funds in customer wallets. Your staff account has read-only access to customer balances and adjustment history.
-                      </p>
-                    </div>
-                  </div>
-                ) : (
+                {canAddFunds ? (
                 <form onSubmit={handleAdjustWallet} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5">
                   <div className="flex items-start justify-between gap-2">
                     <div>
@@ -3040,12 +3450,20 @@ export const AdminDashboardPage: React.FC = () => {
                         <span>Add Funds to Customer</span>
                       </h2>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        Owner-only. You&apos;ll be asked to confirm again before any money is added to the account.
+                        {isOwner
+                          ? 'Requires double confirmation and a 6-digit OTP sent to your email.'
+                          : `Admin limit: max ₹${STAFF_MAX_FUND_ADD_INR} per transaction. Requires a 6-digit confirmation OTP.`}
                       </p>
                     </div>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold shrink-0">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold shrink-0 ${
+                        isOwner
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-amber-50 border-amber-200 text-amber-800'
+                      }`}
+                    >
                       <ShieldCheck className="h-3 w-3" />
-                      Owner
+                      {isOwner ? 'Owner' : `Admin · ≤₹${STAFF_MAX_FUND_ADD_INR}`}
                     </span>
                   </div>
 
@@ -3079,19 +3497,23 @@ export const AdminDashboardPage: React.FC = () => {
 
                   <div className="space-y-1.5 text-xs">
                     <label className="block space-y-1">
-                      <span className="font-semibold text-slate-700">Amount to Add (INR)</span>
+                      <span className="font-semibold text-slate-700">
+                        Amount to Add (INR){!isOwner ? ` — Max ₹${STAFF_MAX_FUND_ADD_INR}` : ''}
+                      </span>
                       <input
                         type="number"
                         step="0.01"
+                        min={!isOwner ? '0.01' : undefined}
+                        max={!isOwner ? String(STAFF_MAX_FUND_ADD_INR) : undefined}
                         required
                         value={adjustAmount}
                         onChange={(e) => setAdjustAmount(e.target.value)}
-                        placeholder="e.g. 250 (or -100 to deduct)"
+                        placeholder={isOwner ? 'e.g. 250 (or -100 to deduct)' : `Up to ₹${STAFF_MAX_FUND_ADD_INR}`}
                         className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono text-xs"
                       />
                     </label>
                     <div className="flex flex-wrap gap-1.5">
-                      {[50, 100, 250, 500, 1000].map((preset) => (
+                      {(isOwner ? [50, 100, 250, 500, 1000] : [20, 50, 100]).map((preset) => (
                         <button
                           key={preset}
                           type="button"
@@ -3138,7 +3560,7 @@ export const AdminDashboardPage: React.FC = () => {
                       required
                       value={adjustReason}
                       onChange={(e) => setAdjustReason(e.target.value)}
-                      placeholder="Owner deposit credit / UPI reconciliation / support resolution..."
+                      placeholder="Deposit credit / UPI reconciliation / support resolution..."
                       className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs"
                     />
                   </label>
@@ -3178,9 +3600,19 @@ export const AdminDashboardPage: React.FC = () => {
                     disabled={adjustingWallet || !adjustConfirmed}
                     className="w-full py-2.5 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                   >
-                    {adjustingWallet ? 'Adding Funds...' : 'Review & Add Funds'}
+                    {adjustingWallet ? 'Sending OTP...' : 'Review & Send OTP'}
                   </button>
                 </form>
+                ) : (
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 text-xs text-slate-600 space-y-1.5 flex flex-col justify-center">
+                    <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                      <Lock className="h-4 w-4 text-slate-500" />
+                      <span>Read-Only Customers Access</span>
+                    </div>
+                    <p>
+                      Your admin role can view customer accounts and history, but adding or adjusting wallet funds requires the <strong>Add Funds (≤₹100)</strong> permission from the owner.
+                    </p>
+                  </div>
                 )}
               </div>
 
@@ -3524,15 +3956,17 @@ export const AdminDashboardPage: React.FC = () => {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleRecheckAllUnpaid}
-                    disabled={recheckingAllPayments || unpaidSessionsCount === 0}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-semibold hover:bg-violet-700 disabled:opacity-50 cursor-pointer"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${recheckingAllPayments ? 'animate-spin' : ''}`} />
-                    <span>{recheckingAllPayments ? 'Checking FamGateway…' : 'Verify All Unpaid'}</span>
-                  </button>
+                  {canVerifyPayments && (
+                    <button
+                      type="button"
+                      onClick={handleRecheckAllUnpaid}
+                      disabled={recheckingAllPayments || unpaidSessionsCount === 0}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-semibold hover:bg-violet-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${recheckingAllPayments ? 'animate-spin' : ''}`} />
+                      <span>{recheckingAllPayments ? 'Checking FamGateway…' : 'Verify All Unpaid'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setPaymentSubTab('ledger')}
@@ -3703,49 +4137,56 @@ export const AdminDashboardPage: React.FC = () => {
                               <span className="text-[11px] font-semibold text-slate-500">Cancelled</span>
                             ) : (
                               <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={
-                                    recheckingSessionId === s.sessionId ||
-                                    recheckingAllPayments ||
-                                    cancellingSessionId === s.sessionId
-                                  }
-                                  onClick={() => handleRecheckPaymentSession(s.sessionId)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-violet-200 bg-violet-50 text-violet-700 text-[11px] font-semibold hover:bg-violet-100 disabled:opacity-50 cursor-pointer"
-                                >
-                                  <RefreshCw
-                                    className={`h-3 w-3 ${recheckingSessionId === s.sessionId ? 'animate-spin' : ''}`}
-                                  />
-                                  <span>Verify</span>
-                                </button>
-                                {isOwner && (
-                                <button
-                                  type="button"
-                                  disabled={cancellingSessionId === s.sessionId}
-                                  onClick={() =>
-                                    openManualAdjustmentModal({
-                                      uid: s.uid,
-                                      sessionId: s.sessionId,
-                                      suggestedAmount: String(s.totalCreditInr || s.amountInr),
-                                      reason: `Manual UPI reconciliation for ${s.externalOrderId || s.sessionId} (${s.email})`,
-                                    })
-                                  }
-                                  className="px-2.5 py-1 rounded border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-semibold hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
-                                >
-                                  Manual Credit
-                                </button>
+                                {canVerifyPayments && (
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      recheckingSessionId === s.sessionId ||
+                                      recheckingAllPayments ||
+                                      cancellingSessionId === s.sessionId
+                                    }
+                                    onClick={() => handleRecheckPaymentSession(s.sessionId)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-violet-200 bg-violet-50 text-violet-700 text-[11px] font-semibold hover:bg-violet-100 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <RefreshCw
+                                      className={`h-3 w-3 ${recheckingSessionId === s.sessionId ? 'animate-spin' : ''}`}
+                                    />
+                                    <span>Verify</span>
+                                  </button>
                                 )}
-                                <button
-                                  type="button"
-                                  disabled={
-                                    cancellingSessionId === s.sessionId ||
-                                    recheckingSessionId === s.sessionId
-                                  }
-                                  onClick={() => setCancelModalSession(s)}
-                                  className="px-2.5 py-1 rounded border border-red-200 bg-red-50 text-red-700 text-[11px] font-semibold hover:bg-red-100 disabled:opacity-50 cursor-pointer"
-                                >
-                                  {cancellingSessionId === s.sessionId ? 'Cancelling...' : 'Cancel'}
-                                </button>
+                                {canAddFunds && (
+                                  <button
+                                    type="button"
+                                    disabled={cancellingSessionId === s.sessionId}
+                                    onClick={() =>
+                                      openManualAdjustmentModal({
+                                        uid: s.uid,
+                                        sessionId: s.sessionId,
+                                        suggestedAmount: String(s.totalCreditInr || s.amountInr),
+                                        reason: `Manual UPI reconciliation for ${s.externalOrderId || s.sessionId} (${s.email})`,
+                                      })
+                                    }
+                                    className="px-2.5 py-1 rounded border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-semibold hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {isOwner ? 'Manual Credit' : 'Credit (≤₹100)'}
+                                  </button>
+                                )}
+                                {canVerifyPayments && (
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      cancellingSessionId === s.sessionId ||
+                                      recheckingSessionId === s.sessionId
+                                    }
+                                    onClick={() => setCancelModalSession(s)}
+                                    className="px-2.5 py-1 rounded border border-red-200 bg-red-50 text-red-700 text-[11px] font-semibold hover:bg-red-100 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {cancellingSessionId === s.sessionId ? 'Cancelling...' : 'Cancel'}
+                                  </button>
+                                )}
+                                {!canVerifyPayments && !canAddFunds && (
+                                  <span className="text-[11px] text-slate-400">Read only</span>
+                                )}
                               </div>
                             )}
                           </td>
@@ -3932,7 +4373,7 @@ export const AdminDashboardPage: React.FC = () => {
                                     </span>
                                   </button>
                                 )}
-                              {isOwner && selectedTicket.uid && (
+                              {selectedTicket.uid && (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -3948,7 +4389,7 @@ export const AdminDashboardPage: React.FC = () => {
                                   }}
                                   className="px-2.5 py-1 rounded border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-semibold hover:bg-amber-100 cursor-pointer"
                                 >
-                                  Manual Adjust
+                                  {isOwner ? 'Manual Adjust' : 'Adjust (≤₹100)'}
                                 </button>
                               )}
                             </div>
@@ -5053,22 +5494,143 @@ export const AdminDashboardPage: React.FC = () => {
                 </div>
 
                 {effectiveRole === 'owner' && (
-                  <form onSubmit={handleAddStaff} className="flex flex-col sm:flex-row gap-2.5">
-                    <input
-                      type="email"
-                      required
-                      value={newStaffEmail}
-                      onChange={(e) => setNewStaffEmail(e.target.value)}
-                      placeholder="staff-operator@gmail.com"
-                      className="flex-1 px-3 py-2 rounded-lg border border-slate-200 text-xs font-mono"
-                    />
-                    <button
-                      type="submit"
-                      disabled={savingStaff}
-                      className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer shrink-0"
-                    >
-                      {savingStaff ? 'Saving...' : 'Grant Staff Access'}
-                    </button>
+                  <form
+                    onSubmit={handleAddStaff}
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-4 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">
+                          {editingStaffEmail ? `Edit Admin: ${editingStaffEmail}` : 'Add New Admin & Permissions'}
+                        </h3>
+                        <p className="text-[11px] text-slate-500">
+                          Choose the Gmail where this admin receives OTP codes and tick exactly what they can access.
+                        </p>
+                      </div>
+                      {editingStaffEmail && (
+                        <button
+                          type="button"
+                          onClick={resetStaffForm}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100 cursor-pointer"
+                        >
+                          Cancel Edit
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <label className="block space-y-1">
+                        <span className="font-semibold text-slate-700">Admin Login Gmail *</span>
+                        <input
+                          type="email"
+                          required
+                          disabled={Boolean(editingStaffEmail)}
+                          value={newStaffEmail}
+                          onChange={(e) => setNewStaffEmail(e.target.value)}
+                          placeholder="staff-operator@gmail.com"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-mono disabled:bg-slate-100"
+                        />
+                        <span className="text-[10px] text-slate-500">
+                          Google account this admin signs in with.
+                        </span>
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="font-semibold text-slate-700">OTP Delivery Gmail (optional)</span>
+                        <input
+                          type="email"
+                          value={newStaffOtpEmail}
+                          onChange={(e) => setNewStaffOtpEmail(e.target.value)}
+                          placeholder="otp-inbox@gmail.com (defaults to login Gmail)"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                        />
+                        <span className="text-[10px] text-slate-500">
+                          Confirmation OTPs for this admin&apos;s actions are sent to this Gmail.
+                        </span>
+                      </label>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-700">Quick Presets</span>
+                        <span className="text-[11px] text-slate-500">
+                          {newStaffPermissions.length} of {ALL_STAFF_PERMISSIONS.length} selected
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ADMIN_ROLE_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => setNewStaffPermissions([...preset.permissions])}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:border-slate-900 hover:text-slate-900 cursor-pointer"
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setNewStaffPermissions([])}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-500 hover:text-rose-700 hover:border-rose-200 cursor-pointer"
+                        >
+                          Clear All
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {ADMIN_PERMISSION_GROUPS.map((groupName) => {
+                        const groupPerms = ADMIN_PERMISSION_LIST.filter((p) => p.group === groupName);
+                        return (
+                          <div
+                            key={groupName}
+                            className="rounded-lg border border-slate-200 bg-white p-3 space-y-2"
+                          >
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                              {groupName}
+                            </div>
+                            <div className="space-y-2">
+                              {groupPerms.map((perm) => {
+                                const checked = newStaffPermissions.includes(perm.key);
+                                return (
+                                  <label
+                                    key={perm.key}
+                                    className="flex items-start gap-2 cursor-pointer select-none"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => handleToggleNewStaffPerm(perm.key)}
+                                      className="mt-0.5 rounded border-slate-300 accent-slate-900"
+                                    />
+                                    <div className="leading-snug">
+                                      <div className="font-semibold text-slate-900">{perm.label}</div>
+                                      <div className="text-[10px] text-slate-500">{perm.description}</div>
+                                    </div>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <p className="text-[11px] text-slate-500">
+                        Only the owner can add more than ₹100 at a time, deduct wallet funds, or manage admin staff.
+                      </p>
+                      <button
+                        type="submit"
+                        disabled={savingStaff || newStaffPermissions.length === 0}
+                        className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {savingStaff
+                          ? 'Saving...'
+                          : editingStaffEmail
+                            ? 'Save Admin Permissions'
+                            : 'Grant Admin Access'}
+                      </button>
+                    </div>
                   </form>
                 )}
 
@@ -5076,31 +5638,77 @@ export const AdminDashboardPage: React.FC = () => {
                   <p className="text-xs text-slate-500">No additional staff accounts configured yet.</p>
                 ) : (
                   <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
-                    {staff.map((m) => (
-                      <div key={m.email} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
-                        <div>
-                          <div className="font-mono font-semibold text-slate-900">{m.email}</div>
-                          <div className="text-[11px] text-slate-500">
-                            Added by {m.addedBy} · {formatDateTime(m.createdAt)}
+                    {staff.map((m) => {
+                      const effPerms = resolveEffectivePermissions('staff', m.permissions);
+                      return (
+                        <div
+                          key={m.email}
+                          className="px-4 py-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3 text-xs"
+                        >
+                          <div className="space-y-1.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-semibold text-slate-900">{m.email}</span>
+                              <span
+                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                                  m.active
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-slate-100 text-slate-500 border-slate-200'
+                                }`}
+                              >
+                                {m.active ? 'Active' : 'Revoked'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-mono">
+                              OTP Gmail:{' '}
+                              <span className="text-slate-800 font-semibold">
+                                {m.otpEmail || m.email}
+                              </span>
+                              {' · '}Added by {m.addedBy} · {formatDateTime(m.createdAt)}
+                            </div>
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {effPerms.length === ALL_STAFF_PERMISSIONS.length ? (
+                                <span className="px-2 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-800 text-[10px] font-semibold">
+                                  Full Staff Access (≤₹100 funds cap)
+                                </span>
+                              ) : effPerms.length === 0 ? (
+                                <span className="px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-semibold">
+                                  No Permissions
+                                </span>
+                              ) : (
+                                effPerms.map((p) => (
+                                  <span
+                                    key={p}
+                                    className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-semibold"
+                                  >
+                                    {getPermissionShortLabel(p)}
+                                  </span>
+                                ))
+                              )}
+                            </div>
                           </div>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className={`font-semibold ${m.active ? 'text-emerald-700' : 'text-slate-500'}`}>
-                            {m.active ? 'Active' : 'Revoked'}
-                          </span>
                           {effectiveRole === 'owner' && (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleStaff(m)}
-                              disabled={savingStaff}
-                              className="px-2.5 py-1 rounded border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold cursor-pointer"
-                            >
-                              {m.active ? 'Revoke' : 'Enable'}
-                            </button>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleEditStaffMember(m)}
+                                disabled={savingStaff}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-semibold cursor-pointer"
+                              >
+                                Edit Permissions
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleStaff(m)}
+                                disabled={savingStaff}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold cursor-pointer"
+                              >
+                                {m.active ? 'Revoke' : 'Enable'}
+                              </button>
+                            </div>
                           )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -5287,10 +5895,10 @@ export const AdminDashboardPage: React.FC = () => {
                   className="mt-0.5"
                 />
                 <span>
-                  Yes, I am the owner and I really want to {isCredit ? 'add' : 'deduct'}{' '}
+                  Yes, I really want to {isCredit ? 'add' : 'deduct'}{' '}
                   <strong>{formatInr(Math.abs(confirmFundsModal.amountInr))}</strong>{' '}
-                  {isCredit ? 'to' : 'from'} <strong>{confirmFundsModal.email || confirmFundsModal.uid}</strong>. This
-                  action is permanently logged.
+                  {isCredit ? 'to' : 'from'} <strong>{confirmFundsModal.email || confirmFundsModal.uid}</strong>. Next,
+                  you&apos;ll enter a 6-digit confirmation OTP.
                 </span>
               </label>
 
@@ -5312,14 +5920,10 @@ export const AdminDashboardPage: React.FC = () => {
                   {adjustingWallet ? (
                     <>
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      <span>Applying...</span>
+                      <span>Sending OTP...</span>
                     </>
                   ) : (
-                    <span>
-                      {isCredit
-                        ? `Yes, Add ${formatInr(confirmFundsModal.amountInr)}`
-                        : `Yes, Deduct ${formatInr(Math.abs(confirmFundsModal.amountInr))}`}
-                    </span>
+                    <span>Send OTP &amp; Continue</span>
                   )}
                 </button>
               </div>
@@ -5342,7 +5946,7 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
               <div>
                 <h3 className="text-base font-extrabold text-slate-900">
-                  {adjModal.step === 'confirm' ? 'Are you sure you want to apply funds?' : 'Manual Wallet Adjustment'}
+                  {adjModal.step === 'confirm' ? 'Confirm Amount & Send OTP' : 'Manual Wallet Adjustment'}
                 </h3>
                 <p className="text-slate-500 font-mono text-[11px] mt-0.5">
                   UID: {adjModal.uid}
@@ -5364,10 +5968,16 @@ export const AdminDashboardPage: React.FC = () => {
             {adjModal.step === 'form' ? (
               <>
                 <label className="block space-y-1">
-                  <span className="font-semibold text-slate-700">Amount (INR, negative to debit)</span>
+                  <span className="font-semibold text-slate-700">
+                    {isOwner
+                      ? 'Amount (INR, negative to debit)'
+                      : `Amount (INR — Admin limit: max ₹${STAFF_MAX_FUND_ADD_INR})`}
+                  </span>
                   <input
                     type="number"
                     step="0.01"
+                    min={!isOwner ? '0.01' : undefined}
+                    max={!isOwner ? String(STAFF_MAX_FUND_ADD_INR) : undefined}
                     required
                     value={adjModal.amount}
                     onChange={(e) => setAdjModal((prev) => (prev ? { ...prev, amount: e.target.value } : null))}
@@ -5425,7 +6035,7 @@ export const AdminDashboardPage: React.FC = () => {
                 <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 space-y-2 text-[11px] text-amber-950">
                   <div className="flex items-center gap-2 font-bold text-amber-900">
                     <AlertTriangle className="h-4 w-4 shrink-0" />
-                    <span>Final Owner Double-Check</span>
+                    <span>Final Double-Check Before OTP</span>
                   </div>
                   <p>
                     You are about to{' '}
@@ -5455,10 +6065,10 @@ export const AdminDashboardPage: React.FC = () => {
                     {adjModal.submitting ? (
                       <>
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>Applying...</span>
+                        <span>Sending OTP...</span>
                       </>
                     ) : (
-                      <span>Yes, Really Apply Funds</span>
+                      <span>Send OTP &amp; Continue</span>
                     )}
                   </button>
                 </div>
@@ -5467,6 +6077,177 @@ export const AdminDashboardPage: React.FC = () => {
           </form>
         </div>
       )}
+
+      {/* Confirmation OTP Modal (shared by Add Funds, Manual Adjust & Payment Verification) */}
+      {otpModal && (() => {
+        const secsLeft = Math.max(0, Math.ceil((otpModal.expiresAtMs - otpNowMs) / 1000));
+        const minsPart = Math.floor(secsLeft / 60);
+        const secsPart = String(secsLeft % 60).padStart(2, '0');
+        const cooldownLeft = Math.max(0, Math.ceil((otpModal.cooldownUntilMs - otpNowMs) / 1000));
+        const expired = secsLeft <= 0;
+        return (
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="admin-otp-modal-title"
+          >
+            <form
+              onSubmit={handleSubmitOtpModal}
+              className="w-full max-w-md rounded-2xl bg-white border border-violet-200 shadow-2xl p-6 space-y-4 text-xs"
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-violet-100 text-violet-700 flex items-center justify-center shrink-0">
+                    <ShieldCheck className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 id="admin-otp-modal-title" className="text-base font-extrabold text-slate-900">
+                      {otpModal.title}
+                    </h3>
+                    <p className="text-slate-500 mt-0.5 break-words">{otpModal.summary}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={otpModal.submitting}
+                  onClick={() => setOtpModal(null)}
+                  aria-label="Close OTP dialog"
+                  className="text-slate-400 hover:text-slate-900 disabled:opacity-50 cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              {otpModal.delivery === 'gmail' ? (
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-emerald-950 space-y-0.5">
+                  <div className="font-bold">OTP Sent via Gmail</div>
+                  <p className="text-[11px] text-emerald-900">
+                    Enter the 6-digit confirmation code sent from your Gmail to{' '}
+                    <strong className="font-mono">{otpModal.maskedEmail}</strong>.
+                  </p>
+                </div>
+              ) : otpModal.delivery === 'email' ? (
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-emerald-950 space-y-0.5">
+                  <div className="font-bold">OTP Sent to Your Email</div>
+                  <p className="text-[11px] text-emerald-900">
+                    Enter the 6-digit confirmation code sent to <strong className="font-mono">{otpModal.maskedEmail}</strong>.
+                  </p>
+                </div>
+              ) : (
+                <div className="rounded-xl bg-amber-50 border border-amber-300 p-3 text-amber-950 space-y-2">
+                  <div className="font-bold">Preview Mode — Gmail Not Connected</div>
+                  <p className="text-[11px] text-amber-900">
+                    Connect your Gmail account to email OTPs directly to{' '}
+                    <strong className="font-mono">{otpModal.maskedEmail}</strong> without buying a domain.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={connectingGmail || otpModal.sending}
+                    onClick={async () => {
+                      const connected = await handleConnectGmail();
+                      if (!connected) return;
+                      if (cooldownLeft <= 0) {
+                        await handleResendOtp(connected.accessToken);
+                      } else {
+                        toast(
+                          `Gmail connected! Click Resend OTP in ${cooldownLeft}s to receive the code in your Gmail.`,
+                          'info'
+                        );
+                      }
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 text-white text-[11px] font-bold hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    {connectingGmail ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Mail className="h-3.5 w-3.5" />
+                    )}
+                    <span>{connectingGmail ? 'Connecting Gmail...' : 'Connect Gmail Now'}</span>
+                  </button>
+                  {otpModal.previewOtp && (
+                    <div className="font-mono text-lg font-extrabold tracking-[0.35em] text-center bg-white border border-amber-200 rounded-lg py-1.5 text-slate-900">
+                      {otpModal.previewOtp}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <label className="block space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-700">6-Digit Confirmation OTP</span>
+                  <span className={`font-mono text-[11px] font-bold ${expired ? 'text-rose-600' : 'text-slate-500'}`}>
+                    {expired ? 'Expired' : `Expires in ${minsPart}:${secsPart}`}
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  autoFocus
+                  required
+                  value={otpModal.code}
+                  onChange={(e) =>
+                    setOtpModal((prev) =>
+                      prev
+                        ? { ...prev, code: e.target.value.replace(/\D/g, '').slice(0, 6), error: '' }
+                        : null
+                    )
+                  }
+                  placeholder="000000"
+                  className="w-full px-4 py-3 rounded-xl border border-slate-300 font-mono text-center text-2xl font-extrabold tracking-[0.4em] text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                />
+              </label>
+
+              {otpModal.error && (
+                <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-[11px] font-semibold text-rose-800">
+                  {otpModal.error}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={otpModal.sending || otpModal.submitting || cooldownLeft > 0}
+                  onClick={() => void handleResendOtp()}
+                  className="text-[11px] font-bold text-violet-700 hover:underline disabled:text-slate-400 disabled:no-underline cursor-pointer"
+                >
+                  {otpModal.sending
+                    ? 'Sending...'
+                    : cooldownLeft > 0
+                      ? `Resend OTP in ${cooldownLeft}s`
+                      : 'Resend OTP'}
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={otpModal.submitting}
+                    onClick={() => setOtpModal(null)}
+                    className="px-4 py-2 rounded-lg border border-slate-200 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={otpModal.submitting || expired || otpModal.code.length !== 6}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {otpModal.submitting ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Verifying...</span>
+                      </>
+                    ) : (
+                      <span>Verify OTP &amp; Confirm</span>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Cancel QR Transaction Confirmation Modal */}
       {cancelModalSession && (

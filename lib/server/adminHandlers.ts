@@ -9,6 +9,32 @@ import type {
   SupportTicket,
 } from '../../src/types/smm.ts';
 import {
+  ALL_STAFF_PERMISSIONS,
+  getPermissionShortLabel,
+  hasAdminPermission,
+  hasAnyAdminPermission,
+  sanitizeAdminPermissions,
+  type AdminPermission,
+} from '../../src/utils/adminPermissions.ts';
+import {
+  ADMIN_OTP_MAX_ATTEMPTS,
+  ADMIN_OTP_RESEND_COOLDOWN_MS,
+  ADMIN_OTP_TTL_MS,
+  buildOtpActionSummary,
+  computeOtpActionHash,
+  generateAdminOtpChallengeId,
+  generateAdminOtpCode,
+  hashAdminOtpCode,
+  isOtpEmailConfigured,
+  isValidSixDigitOtp,
+  maskEmail,
+  sendAdminOtpEmail,
+  sendAdminOtpViaGmailApi,
+  STAFF_MAX_FUND_ADD_INR,
+  VALID_OTP_PURPOSES,
+  type AdminOtpPurpose,
+} from './adminOtp.ts';
+import {
   processDueOrderBatches,
   syncBatchedOrdersProgress,
 } from './commerceHandlers.ts';
@@ -114,6 +140,68 @@ export interface AdminHandlerDeps {
   luvsmmConfig?: { apiKey: string; apiUrl: string } | null;
 }
 
+async function requireVerifiedAdminOtp(input: {
+  store: PaymentStore;
+  res: ApiResponse;
+  actorEmail: string;
+  purpose: AdminOtpPurpose;
+  actionHash: string;
+  challengeIdRaw: unknown;
+  otpCodeRaw: unknown;
+}): Promise<boolean> {
+  const challengeId = typeof input.challengeIdRaw === 'string' ? input.challengeIdRaw.trim() : '';
+  const otpCode = typeof input.otpCodeRaw === 'string' ? input.otpCodeRaw.trim() : '';
+  if (!/^otp_[a-f0-9]{16,48}$/.test(challengeId) || !isValidSixDigitOtp(otpCode)) {
+    sendJson(input.res, 403, {
+      error: 'Confirmation OTP is required. Please request and enter the 6-digit OTP sent to your email.',
+      otpRequired: true,
+    });
+    return false;
+  }
+  const codeHash = hashAdminOtpCode({
+    challengeId,
+    code: otpCode,
+    actorEmail: input.actorEmail,
+    purpose: input.purpose,
+    actionHash: input.actionHash,
+  });
+  const check = await input.store.verifyAndConsumeAdminOtp({
+    challengeId,
+    actorEmail: input.actorEmail,
+    purpose: input.purpose,
+    actionHash: input.actionHash,
+    codeHash,
+  });
+  if (!check.ok) {
+    auditLog('admin_otp_failed', {
+      actorEmail: input.actorEmail,
+      purpose: input.purpose,
+      reason: check.reason,
+    });
+    await input.store.logAdminAction({
+      actorEmail: input.actorEmail,
+      action: 'admin_otp_failed',
+      targetType: 'admin_otp',
+      targetId: challengeId,
+      details: { purpose: input.purpose, reason: check.reason },
+    });
+    sendJson(input.res, 403, {
+      error: check.error,
+      otpRequired: true,
+      otpReason: check.reason,
+    });
+    return false;
+  }
+  await input.store.logAdminAction({
+    actorEmail: input.actorEmail,
+    action: 'admin_otp_verified',
+    targetType: 'admin_otp',
+    targetId: challengeId,
+    details: { purpose: input.purpose },
+  });
+  return true;
+}
+
 export async function handleAdmin(
   req: ApiRequest,
   res: ApiResponse,
@@ -158,19 +246,273 @@ export async function handleAdmin(
   const route = rawRoute.trim().toLowerCase().replace(/^\/+/, '');
   const luvsmmCfg = deps?.luvsmmConfig !== undefined ? deps.luvsmmConfig : getLuvSmmConfig();
 
+  const requirePerm = async (
+    perm: AdminPermission | AdminPermission[],
+    contextLabel?: string
+  ): Promise<boolean> => {
+    const allowed = Array.isArray(perm)
+      ? hasAnyAdminPermission(auth.admin, perm)
+      : hasAdminPermission(auth.admin, perm);
+    if (allowed) return true;
+    const needed = Array.isArray(perm)
+      ? perm.map((p) => getPermissionShortLabel(p)).join(' or ')
+      : getPermissionShortLabel(perm);
+    auditLog('admin_permission_denied', {
+      route,
+      actorEmail: auth.admin.email,
+      needed,
+      contextLabel: contextLabel || route,
+    });
+    await store.logAdminAction({
+      actorEmail: auth.admin.email,
+      action: 'admin_permission_denied',
+      targetType: 'admin_route',
+      targetId: contextLabel || route,
+      details: { needed },
+    });
+    sendJson(res, 403, {
+      error: `Permission denied: your admin account needs "${needed}" access for this action.`,
+      permissionRequired: Array.isArray(perm) ? perm : [perm],
+    });
+    return false;
+  };
+
   try {
     if (route === 'session' && req.method === 'GET') {
       sendJson(res, 200, {
         isAdmin: true,
         role: auth.admin.role,
         email: auth.admin.email,
+        otpEmail: auth.admin.otpEmail || auth.admin.email,
+        permissions:
+          auth.admin.role === 'owner' ? [...ALL_STAFF_PERMISSIONS] : auth.admin.permissions,
         ownerEmail: getAdminOwnerEmail(),
         canonicalAppUrl: getCanonicalAppUrl(),
+        staffMaxFundAddInr: STAFF_MAX_FUND_ADD_INR,
+        otpEmailConfigured: isOtpEmailConfigured(),
+      });
+      return;
+    }
+
+    if (route === 'otp' && req.method === 'POST') {
+      if (!enforceRateLimit(req, res, 'admin_otp_send', 10, 10 * 60_000)) return;
+      const body = await readJsonBody(req);
+      const purposeRaw = typeof body?.purpose === 'string' ? body.purpose.trim() : '';
+      if (!VALID_OTP_PURPOSES.has(purposeRaw as AdminOtpPurpose)) {
+        sendJson(res, 400, { error: 'Invalid OTP action type.' });
+        return;
+      }
+      const purpose = purposeRaw as AdminOtpPurpose;
+      let actionHash = '';
+      let actionSummary = '';
+
+      if (purpose === 'add_funds') {
+        if (!(await requirePerm('add_funds', 'otp:add_funds'))) return;
+        const uid = typeof body?.uid === 'string' ? body.uid.trim() : '';
+        const amountInr = Number(body?.amountInr);
+        if (!uid || uid.length > 128) {
+          sendJson(res, 400, { error: 'Invalid customer UID.' });
+          return;
+        }
+        if (!Number.isFinite(amountInr) || amountInr === 0 || Math.abs(amountInr) > 50_000) {
+          sendJson(res, 400, { error: 'Adjustment amount must be non-zero between -₹50,000 and +₹50,000.' });
+          return;
+        }
+        const deltaPaise = Math.round(amountInr * 100);
+        if (deltaPaise === 0) {
+          sendJson(res, 400, { error: 'Adjustment must be at least ₹0.01.' });
+          return;
+        }
+        if (auth.admin.role !== 'owner' && (deltaPaise < 0 || deltaPaise > STAFF_MAX_FUND_ADD_INR * 100)) {
+          auditLog('admin_amount_limit_blocked', {
+            route: 'otp',
+            purpose,
+            actorEmail: auth.admin.email,
+            amountInr,
+          });
+          sendJson(res, 403, {
+            error: `Admins can only add up to ₹${STAFF_MAX_FUND_ADD_INR} at a time. Only the owner can add more than ₹${STAFF_MAX_FUND_ADD_INR} or deduct funds.`,
+          });
+          return;
+        }
+        const customerEmail =
+          typeof body?.customerEmail === 'string' && body.customerEmail.trim()
+            ? body.customerEmail.trim().slice(0, 120)
+            : null;
+        actionHash = computeOtpActionHash({ purpose, uid, deltaPaise });
+        actionSummary = buildOtpActionSummary({ purpose, uid, customerEmail, deltaPaise });
+      } else if (purpose === 'refund_order') {
+        if (!(await requirePerm('add_funds', 'otp:refund_order'))) return;
+        const orderId = Number(body?.orderId);
+        if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+          sendJson(res, 400, { error: 'Invalid orderId.' });
+          return;
+        }
+        const existing = await store.getOrderByIdForAdmin(orderId);
+        if (!existing || !existing.uid) {
+          sendJson(res, 404, { error: 'Order not found.' });
+          return;
+        }
+        const amountInr = body?.amountInr !== undefined ? Number(body.amountInr) : existing.chargeInr;
+        if (!Number.isFinite(amountInr) || amountInr <= 0 || amountInr > 50_000) {
+          sendJson(res, 400, { error: 'Manual adjustment amount must be between ₹0.01 and ₹50,000.' });
+          return;
+        }
+        const deltaPaise = Math.round(amountInr * 100);
+        if (auth.admin.role !== 'owner' && deltaPaise > STAFF_MAX_FUND_ADD_INR * 100) {
+          auditLog('admin_amount_limit_blocked', {
+            route: 'otp',
+            purpose,
+            actorEmail: auth.admin.email,
+            amountInr,
+          });
+          sendJson(res, 403, {
+            error: `Admins can only add up to ₹${STAFF_MAX_FUND_ADD_INR} at a time. Only the owner can add more than ₹${STAFF_MAX_FUND_ADD_INR}.`,
+          });
+          return;
+        }
+        actionHash = computeOtpActionHash({ purpose, orderId, deltaPaise });
+        actionSummary = buildOtpActionSummary({ purpose, orderId, deltaPaise });
+      } else if (purpose === 'verify_payment') {
+        if (!(await requirePerm('verify_payments', 'otp:verify_payment'))) return;
+        const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+        if (!/^[a-zA-Z0-9_-]{6,64}$/.test(sessionId)) {
+          sendJson(res, 400, { error: 'Invalid sessionId.' });
+          return;
+        }
+        const session = await store.getSession(sessionId);
+        if (!session) {
+          sendJson(res, 404, { error: 'QR session not found.' });
+          return;
+        }
+        actionHash = computeOtpActionHash({ purpose, sessionId });
+        actionSummary = buildOtpActionSummary({ purpose, sessionId });
+      } else {
+        if (!(await requirePerm('verify_payments', 'otp:verify_all_payments'))) return;
+        actionHash = computeOtpActionHash({ purpose });
+        actionSummary = buildOtpActionSummary({ purpose });
+      }
+
+      const lastTs = await store.getLatestAdminOtpTimestamp(auth.admin.email, purpose, actionHash);
+      if (lastTs !== null && Date.now() - lastTs < ADMIN_OTP_RESEND_COOLDOWN_MS) {
+        const retryAfter = Math.max(1, Math.ceil((ADMIN_OTP_RESEND_COOLDOWN_MS - (Date.now() - lastTs)) / 1000));
+        sendJson(res, 429, {
+          error: `Please wait ${retryAfter}s before requesting another OTP.`,
+          retryAfterSeconds: retryAfter,
+        });
+        return;
+      }
+
+      const gmailHeaderRaw = req.headers['x-gmail-access-token'];
+      const gmailAccessToken =
+        typeof gmailHeaderRaw === 'string' && gmailHeaderRaw.trim()
+          ? gmailHeaderRaw.trim()
+          : Array.isArray(gmailHeaderRaw) && typeof gmailHeaderRaw[0] === 'string' && gmailHeaderRaw[0].trim()
+            ? gmailHeaderRaw[0].trim()
+            : '';
+      const hasGmailToken = Boolean(gmailAccessToken);
+      const emailConfigured = isOtpEmailConfigured();
+      const isProd = process.env.NODE_ENV === 'production';
+      if (!hasGmailToken && !emailConfigured && isProd) {
+        sendJson(res, 503, {
+          error: 'Connect your Gmail account to send your confirmation OTP email.',
+          gmailConnectRequired: true,
+        });
+        return;
+      }
+
+      const challengeId = generateAdminOtpChallengeId();
+      const code = generateAdminOtpCode();
+      const expiresAt = new Date(Date.now() + ADMIN_OTP_TTL_MS).toISOString();
+      const codeHash = hashAdminOtpCode({
+        challengeId,
+        code,
+        actorEmail: auth.admin.email,
+        purpose,
+        actionHash,
+      });
+
+      const targetOtpEmail = (
+        auth.admin.otpEmail && EMAIL_RE.test(auth.admin.otpEmail)
+          ? auth.admin.otpEmail
+          : auth.admin.email
+      )
+        .trim()
+        .toLowerCase();
+
+      let delivery: 'gmail' | 'email' | 'preview' = 'preview';
+      if (hasGmailToken) {
+        const sent = await sendAdminOtpViaGmailApi({
+          accessToken: gmailAccessToken,
+          to: targetOtpEmail,
+          fromEmail: auth.admin.email,
+          code,
+          purpose,
+          actionSummary,
+          actorRole: auth.admin.role,
+          expiresMinutes: Math.round(ADMIN_OTP_TTL_MS / 60_000),
+          fetchImpl: deps?.fetchImpl,
+        });
+        if (!sent.ok) {
+          sendJson(res, sent.authError ? 401 : 502, {
+            error: sent.error,
+            ...(sent.authError ? { gmailReconnectRequired: true } : {}),
+          });
+          return;
+        }
+        delivery = 'gmail';
+      } else if (emailConfigured) {
+        const sent = await sendAdminOtpEmail({
+          to: targetOtpEmail,
+          code,
+          purpose,
+          actionSummary,
+          actorRole: auth.admin.role,
+          expiresMinutes: Math.round(ADMIN_OTP_TTL_MS / 60_000),
+          fetchImpl: deps?.fetchImpl,
+        });
+        if (!sent.ok) {
+          sendJson(res, 502, { error: sent.error });
+          return;
+        }
+        delivery = 'email';
+      }
+
+      await store.createAdminOtpChallenge({
+        challengeId,
+        actorEmail: auth.admin.email,
+        purpose,
+        actionHash,
+        actionSummary,
+        codeHash,
+        maxAttempts: ADMIN_OTP_MAX_ATTEMPTS,
+        expiresAt,
+      });
+
+      await store.logAdminAction({
+        actorEmail: auth.admin.email,
+        action: 'admin_otp_requested',
+        targetType: 'admin_otp',
+        targetId: challengeId,
+        details: { purpose, delivery, targetMasked: maskEmail(targetOtpEmail), actionSummary },
+      });
+
+      sendJson(res, 200, {
+        ok: true,
+        challengeId,
+        purpose,
+        maskedEmail: maskEmail(targetOtpEmail),
+        delivery,
+        expiresAt,
+        expiresInSeconds: Math.round(ADMIN_OTP_TTL_MS / 1000),
+        cooldownSeconds: Math.round(ADMIN_OTP_RESEND_COOLDOWN_MS / 1000),
+        ...(delivery === 'preview' ? { previewOtp: code } : {}),
       });
       return;
     }
 
     if (route === 'overview' && req.method === 'GET') {
+      if (!(await requirePerm(['overview', 'manage_expenses'], 'overview:read'))) return;
       const stats = await store.getAdminOverviewStats();
       let luvsmmBalance: { balance: number; currency: string } | null = null;
       let luvsmmError: string | null = null;
@@ -201,12 +543,17 @@ export async function handleAdmin(
         canonicalAppUrl: getCanonicalAppUrl(),
         ownerEmail: getAdminOwnerEmail(),
         role: auth.admin.role,
+        permissions:
+          auth.admin.role === 'owner' ? [...ALL_STAFF_PERMISSIONS] : auth.admin.permissions,
+        staffMaxFundAddInr: STAFF_MAX_FUND_ADD_INR,
+        otpEmailConfigured: isOtpEmailConfigured(),
       });
       return;
     }
 
     if (route === 'orders') {
       if (req.method === 'GET') {
+        if (!(await requirePerm(['view_orders', 'manage_orders'], 'orders:read'))) return;
         const orders = await store.listAllOrdersForAdmin(200);
         sendJson(res, 200, { orders, providerConfigured: Boolean(luvsmmCfg) });
         return;
@@ -216,6 +563,7 @@ export async function handleAdmin(
       const action = typeof body?.action === 'string' ? body.action.trim() : '';
 
       if (action === 'history') {
+        if (!(await requirePerm(['view_orders', 'manage_orders'], 'orders:history'))) return;
         const orderId = Number(body?.orderId);
         if (!Number.isSafeInteger(orderId) || orderId <= 0) {
           sendJson(res, 400, { error: 'Invalid orderId.' });
@@ -227,6 +575,7 @@ export async function handleAdmin(
       }
 
       if (action === 'list_batches') {
+        if (!(await requirePerm(['view_orders', 'manage_orders'], 'orders:list_batches'))) return;
         const orderId = Number(body?.orderId);
         if (!Number.isSafeInteger(orderId) || orderId <= 0) {
           sendJson(res, 400, { error: 'Invalid orderId.' });
@@ -236,6 +585,8 @@ export async function handleAdmin(
         sendJson(res, 200, { batches });
         return;
       }
+
+      if (!(await requirePerm('manage_orders', `orders:${action || 'mutate'}`))) return;
 
       if (action === 'process_due_batches') {
         if (!luvsmmCfg) {
@@ -520,11 +871,7 @@ export async function handleAdmin(
     }
 
     if (route === 'refunds' && req.method === 'POST') {
-      if (auth.admin.role !== 'owner') {
-        auditLog('admin_owner_only_blocked', { route: 'refunds', actorEmail: auth.admin.email });
-        sendJson(res, 403, { error: 'Only the primary owner can add or adjust customer wallet funds.' });
-        return;
-      }
+      if (!(await requirePerm('add_funds', 'refunds:create'))) return;
       const body = await readJsonBody(req);
       if (body?.confirmed === false) {
         sendJson(res, 400, { error: 'Explicit confirmation is required before crediting a customer wallet.' });
@@ -556,9 +903,31 @@ export async function handleAdmin(
         sendJson(res, 400, { error: 'Manual adjustment amount must be between ₹0.01 and ₹50,000.' });
         return;
       }
+      const deltaPaise = Math.round(effectiveInr * 100);
+      if (auth.admin.role !== 'owner' && deltaPaise > STAFF_MAX_FUND_ADD_INR * 100) {
+        auditLog('admin_amount_limit_blocked', {
+          route: 'refunds',
+          actorEmail: auth.admin.email,
+          amountInr: effectiveInr,
+        });
+        sendJson(res, 403, {
+          error: `Admins can only add up to ₹${STAFF_MAX_FUND_ADD_INR} at a time. Only the owner can add more than ₹${STAFF_MAX_FUND_ADD_INR}.`,
+        });
+        return;
+      }
+      const otpOk = await requireVerifiedAdminOtp({
+        store,
+        res,
+        actorEmail: auth.admin.email,
+        purpose: 'refund_order',
+        actionHash: computeOtpActionHash({ purpose: 'refund_order', orderId: existing.id, deltaPaise }),
+        challengeIdRaw: body?.otpChallengeId,
+        otpCodeRaw: body?.otpCode,
+      });
+      if (!otpOk) return;
       const adjusted = await store.applyManualAdjustmentAtomic({
         uid: existing.uid,
-        deltaPaise: Math.round(effectiveInr * 100),
+        deltaPaise,
         reason,
         actorEmail: auth.admin.email,
         idempotencyKey,
@@ -586,15 +955,12 @@ export async function handleAdmin(
 
     if (route === 'customers') {
       if (req.method === 'GET') {
+        if (!(await requirePerm(['view_customers', 'add_funds'], 'customers:read'))) return;
         const customers = await store.listAllCustomersForAdmin(200);
         sendJson(res, 200, { customers });
         return;
       }
-      if (auth.admin.role !== 'owner') {
-        auditLog('admin_owner_only_blocked', { route: 'customers', actorEmail: auth.admin.email });
-        sendJson(res, 403, { error: 'Only the primary owner can add or adjust customer wallet funds.' });
-        return;
-      }
+      if (!(await requirePerm('add_funds', 'customers:adjust_funds'))) return;
       const body = await readJsonBody(req);
       if (body?.confirmed === false) {
         sendJson(res, 400, { error: 'Explicit confirmation is required before adding or adjusting customer funds.' });
@@ -633,10 +999,31 @@ export async function handleAdmin(
         sendJson(res, 400, { error: 'Adjustment must be at least ₹0.01.' });
         return;
       }
+      if (auth.admin.role !== 'owner' && (deltaPaise < 0 || deltaPaise > STAFF_MAX_FUND_ADD_INR * 100)) {
+        auditLog('admin_amount_limit_blocked', {
+          route: 'customers',
+          actorEmail: auth.admin.email,
+          amountInr,
+        });
+        sendJson(res, 403, {
+          error: `Admins can only add up to ₹${STAFF_MAX_FUND_ADD_INR} at a time. Only the owner can add more than ₹${STAFF_MAX_FUND_ADD_INR} or deduct funds.`,
+        });
+        return;
+      }
       if (reason.length < 3 || reason.length > 200) {
         sendJson(res, 400, { error: 'Provide an adjustment reason (3–200 characters).' });
         return;
       }
+      const otpOk = await requireVerifiedAdminOtp({
+        store,
+        res,
+        actorEmail: auth.admin.email,
+        purpose: 'add_funds',
+        actionHash: computeOtpActionHash({ purpose: 'add_funds', uid, deltaPaise }),
+        challengeIdRaw: body?.otpChallengeId,
+        otpCodeRaw: body?.otpCode,
+      });
+      if (!otpOk) return;
       const adjusted = await store.applyManualAdjustmentAtomic({
         uid,
         deltaPaise,
@@ -664,6 +1051,7 @@ export async function handleAdmin(
     }
 
     if (route === 'manual-adjustments' && req.method === 'GET') {
+      if (!(await requirePerm(['view_customers', 'add_funds'], 'manual_adjustments:read'))) return;
       const adjustments = await store.listManualAdjustments(150);
       sendJson(res, 200, { adjustments });
       return;
@@ -671,10 +1059,12 @@ export async function handleAdmin(
 
     if (route === 'expenses') {
       if (req.method === 'GET') {
+        if (!(await requirePerm(['overview', 'manage_expenses'], 'expenses:read'))) return;
         const expenses = await store.listBusinessExpenses(150);
         sendJson(res, 200, { expenses });
         return;
       }
+      if (!(await requirePerm('manage_expenses', 'expenses:create'))) return;
       const body = await readJsonBody(req);
       const category = String(body?.category || 'other') as BusinessExpenseCategory;
       const amountInr = Number(body?.amountInr);
@@ -713,6 +1103,7 @@ export async function handleAdmin(
 
     if (route === 'payments') {
       if (req.method === 'GET') {
+        if (!(await requirePerm(['view_payments', 'verify_payments'], 'payments:read'))) return;
         const payments = await store.listAllPaymentsForAdmin(150);
         const telemetry = buildPaymentTelemetrySummary(payments.ledger);
         sendJson(res, 200, {
@@ -728,6 +1119,7 @@ export async function handleAdmin(
       const action = typeof body?.action === 'string' ? body.action.trim() : '';
 
       if (action === 'gateway_health') {
+        if (!(await requirePerm(['view_payments', 'verify_payments'], 'payments:gateway_health'))) return;
         const selfWebhookUrl = `${getCanonicalAppUrl()}/api/payments/famgateway/webhook`;
         const [gateway, webhook, payments] = await Promise.all([
           probeFamGatewayHealth({ fetchImpl: deps?.fetchImpl }),
@@ -762,6 +1154,7 @@ export async function handleAdmin(
       }
 
       if (action === 'lookup_order') {
+        if (!(await requirePerm(['view_payments', 'verify_payments'], 'payments:lookup_order'))) return;
         const orderId = typeof body?.orderId === 'string' ? body.orderId.trim() : '';
         if (!/^[a-zA-Z0-9_-]{2,128}$/.test(orderId)) {
           sendJson(res, 400, { error: 'Enter a valid FamGateway order ID (2–128 alphanumeric/hyphen/underscore chars).' });
@@ -789,6 +1182,7 @@ export async function handleAdmin(
       }
 
       if (action === 'recheck_session') {
+        if (!(await requirePerm('verify_payments', 'payments:recheck_session'))) return;
         const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
         if (!/^[a-zA-Z0-9_-]{6,64}$/.test(sessionId)) {
           sendJson(res, 400, { error: 'Invalid sessionId.' });
@@ -799,6 +1193,16 @@ export async function handleAdmin(
           sendJson(res, 404, { error: 'QR session not found.' });
           return;
         }
+        const otpOk = await requireVerifiedAdminOtp({
+          store,
+          res,
+          actorEmail: auth.admin.email,
+          purpose: 'verify_payment',
+          actionHash: computeOtpActionHash({ purpose: 'verify_payment', sessionId }),
+          challengeIdRaw: body?.otpChallengeId,
+          otpCodeRaw: body?.otpCode,
+        });
+        if (!otpOk) return;
         const result = await reconcileFamGatewaySession({
           session,
           store,
@@ -829,6 +1233,17 @@ export async function handleAdmin(
       }
 
       if (action === 'recheck_all_unpaid') {
+        if (!(await requirePerm('verify_payments', 'payments:recheck_all_unpaid'))) return;
+        const otpOk = await requireVerifiedAdminOtp({
+          store,
+          res,
+          actorEmail: auth.admin.email,
+          purpose: 'verify_all_payments',
+          actionHash: computeOtpActionHash({ purpose: 'verify_all_payments' }),
+          challengeIdRaw: body?.otpChallengeId,
+          otpCodeRaw: body?.otpCode,
+        });
+        if (!otpOk) return;
         const current = await store.listAllPaymentsForAdmin(150);
         const candidates = current.sessions
           .filter(
@@ -874,6 +1289,7 @@ export async function handleAdmin(
       }
 
       if (action === 'cancel_session') {
+        if (!(await requirePerm('verify_payments', 'payments:cancel_session'))) return;
         const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
         if (!/^[a-zA-Z0-9_-]{6,64}$/.test(sessionId)) {
           sendJson(res, 400, { error: 'Invalid sessionId.' });
@@ -907,6 +1323,7 @@ export async function handleAdmin(
     }
 
     if (route === 'tickets') {
+      if (!(await requirePerm('tickets', 'tickets'))) return;
       if (req.method === 'GET') {
         const tickets = await store.listAllTicketsForAdmin(150);
         sendJson(res, 200, { tickets });
@@ -1023,6 +1440,7 @@ export async function handleAdmin(
     }
 
     if (route === 'inquiries') {
+      if (!(await requirePerm('tickets', 'inquiries'))) return;
       if (req.method === 'GET') {
         const inquiries = await store.listContactInquiries();
         sendJson(res, 200, { inquiries });
@@ -1057,6 +1475,7 @@ export async function handleAdmin(
     }
 
     if (route === 'catalog') {
+      if (!(await requirePerm('catalog', 'catalog'))) return;
       if (req.method === 'GET') {
         const services = await store.listCatalogServices({ activeOnly: false });
         sendJson(res, 200, {
@@ -1500,6 +1919,7 @@ export async function handleAdmin(
 
     if (route === 'staff') {
       if (req.method === 'GET') {
+        if (!(await requirePerm('view_staff', 'staff:read'))) return;
         const staff = await store.listAdminStaff();
         sendJson(res, 200, { staff, ownerEmail: getAdminOwnerEmail() });
         return;
@@ -1519,24 +1939,66 @@ export async function handleAdmin(
         sendJson(res, 400, { error: 'Owner email is always active via server configuration.' });
         return;
       }
+
+      let otpEmailArg: string | null | undefined = undefined;
+      if (body && Object.prototype.hasOwnProperty.call(body, 'otpEmail')) {
+        const rawOtpEmail = typeof body.otpEmail === 'string' ? body.otpEmail.trim().toLowerCase() : '';
+        if (!rawOtpEmail) {
+          otpEmailArg = null;
+        } else if (rawOtpEmail.length > 254 || !EMAIL_RE.test(rawOtpEmail)) {
+          sendJson(res, 400, { error: 'Enter a valid Gmail address for OTP delivery (or leave blank to use login email).' });
+          return;
+        } else {
+          otpEmailArg = rawOtpEmail;
+        }
+      }
+
+      let permissionsArg: AdminPermission[] | null | undefined = undefined;
+      if (body && Object.prototype.hasOwnProperty.call(body, 'permissions')) {
+        if (!Array.isArray(body.permissions)) {
+          sendJson(res, 400, { error: 'Permissions must be a list.' });
+          return;
+        }
+        const cleaned = sanitizeAdminPermissions(body.permissions);
+        if (active && cleaned.length === 0) {
+          sendJson(res, 400, { error: 'Select at least one permission for this admin account.' });
+          return;
+        }
+        permissionsArg = cleaned;
+      }
+
       const member = await store.upsertAdminStaff({
         email,
         role: 'staff',
         active,
+        otpEmail: otpEmailArg,
+        permissions: permissionsArg,
         addedBy: auth.admin.email,
       });
       await store.logAdminAction({
         actorEmail: auth.admin.email,
-        action: active ? 'admin_staff_enabled' : 'admin_staff_disabled',
+        action:
+          permissionsArg !== undefined || otpEmailArg !== undefined
+            ? active
+              ? 'admin_staff_updated'
+              : 'admin_staff_disabled'
+            : active
+              ? 'admin_staff_enabled'
+              : 'admin_staff_disabled',
         targetType: 'admin_staff',
         targetId: member.email,
-        details: { active: member.active },
+        details: {
+          active: member.active,
+          ...(member.otpEmail ? { otpEmailMasked: maskEmail(member.otpEmail) } : {}),
+          ...(Array.isArray(member.permissions) ? { permissions: member.permissions } : {}),
+        },
       });
       sendJson(res, 200, { member });
       return;
     }
 
     if (route === 'audit-logs' && req.method === 'GET') {
+      if (!(await requirePerm('view_staff', 'audit_logs:read'))) return;
       const logs = await store.listAdminAuditLogs(150);
       sendJson(res, 200, { logs });
       return;

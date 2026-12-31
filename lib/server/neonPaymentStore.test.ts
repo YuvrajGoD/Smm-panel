@@ -53,6 +53,7 @@ interface MockDbState {
   orderNotifications: Map<number, Record<string, unknown>>;
   contactInquiries: Map<number, Record<string, unknown>>;
   adminStaff: Map<string, Record<string, unknown>>;
+  adminActionOtps: Map<string, Record<string, unknown>>;
   adminAuditLogs: Array<Record<string, unknown>>;
   manualAdjustments: Map<string, Record<string, unknown>>;
   businessExpenses: Array<Record<string, unknown>>;
@@ -80,6 +81,7 @@ function createEmptyDbState(): MockDbState {
     orderNotifications: new Map(),
     contactInquiries: new Map(),
     adminStaff: new Map(),
+    adminActionOtps: new Map(),
     adminAuditLogs: [],
     manualAdjustments: new Map(),
     businessExpenses: [],
@@ -108,6 +110,7 @@ function cloneDbState(state: MockDbState): MockDbState {
     orderNotifications: new Map(Array.from(state.orderNotifications.entries()).map(([k, v]) => [k, { ...v }])),
     contactInquiries: new Map(Array.from(state.contactInquiries.entries()).map(([k, v]) => [k, { ...v }])),
     adminStaff: new Map(Array.from(state.adminStaff.entries()).map(([k, v]) => [k, { ...v }])),
+    adminActionOtps: new Map(Array.from(state.adminActionOtps.entries()).map(([k, v]) => [k, { ...v }])),
     adminAuditLogs: state.adminAuditLogs.map((r) => ({ ...r })),
     manualAdjustments: new Map(Array.from(state.manualAdjustments.entries()).map(([k, v]) => [k, { ...v }])),
     businessExpenses: state.businessExpenses.map((r) => ({ ...r })),
@@ -1223,9 +1226,24 @@ export function createMockPgPool(
       return { rows: [{ ...row }], rowCount: 1 };
     }
 
+    if (sql.includes('ALTER TABLE admin_staff ADD COLUMN IF NOT EXISTS')) {
+      return { rows: [], rowCount: 0 };
+    }
+
     if (sql.includes('FROM admin_staff WHERE email = $1')) {
       const row = db.adminStaff.get(String(values[0]));
-      return { rows: row ? [{ active: row.active }] : [], rowCount: row ? 1 : 0 };
+      return {
+        rows: row
+          ? [
+              {
+                active: row.active,
+                otp_email: row.otp_email ?? null,
+                permissions_json: row.permissions_json ?? null,
+              },
+            ]
+          : [],
+        rowCount: row ? 1 : 0,
+      };
     }
 
     if (sql.includes('FROM admin_staff ORDER BY created_at ASC')) {
@@ -1234,16 +1252,94 @@ export function createMockPgPool(
     }
 
     if (sql.startsWith('INSERT INTO admin_staff')) {
-      const [email, role, active, addedBy] = values;
+      const [email, role, active, otpEmail, permissionsJson, addedBy, otpEmailProvided, permissionsProvided] = values;
+      const existing = db.adminStaff.get(String(email));
       const row = {
         email: String(email),
         role: String(role),
         active: Boolean(active),
+        otp_email: otpEmailProvided ? (otpEmail ? String(otpEmail) : null) : (existing?.otp_email ?? null),
+        permissions_json: permissionsProvided
+          ? permissionsJson
+            ? JSON.parse(String(permissionsJson))
+            : null
+          : (existing?.permissions_json ?? null),
         added_by: String(addedBy),
-        created_at: new Date(),
+        created_at: existing?.created_at ?? new Date(),
       };
       db.adminStaff.set(String(email), row);
       return { rows: [{ ...row }], rowCount: 1 };
+    }
+
+    if (sql.includes('CREATE TABLE IF NOT EXISTS admin_action_otps') || sql.includes('idx_admin_action_otps_actor_action')) {
+      return { rows: [], rowCount: 0 };
+    }
+
+    if (sql.includes('UPDATE admin_action_otps') && sql.includes('SET consumed_at = NOW()') && sql.includes('WHERE actor_email = $1')) {
+      const [actorEmail, purpose, actionHash] = values;
+      const now = new Date();
+      for (const row of db.adminActionOtps.values()) {
+        if (
+          row.actor_email === String(actorEmail) &&
+          row.purpose === String(purpose) &&
+          row.action_hash === String(actionHash) &&
+          row.consumed_at === null
+        ) {
+          row.consumed_at = now;
+        }
+      }
+      return { rows: [], rowCount: 0 };
+    }
+
+    if (sql.startsWith('INSERT INTO admin_action_otps')) {
+      const [challengeId, actorEmail, purpose, actionHash, actionSummary, codeHash, maxAttempts, expiresAt] = values;
+      db.adminActionOtps.set(String(challengeId), {
+        challenge_id: String(challengeId),
+        actor_email: String(actorEmail),
+        purpose: String(purpose),
+        action_hash: String(actionHash),
+        action_summary: String(actionSummary),
+        code_hash: String(codeHash),
+        attempts: 0,
+        max_attempts: Number(maxAttempts),
+        expires_at: new Date(String(expiresAt)),
+        consumed_at: null,
+        created_at: new Date(),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+
+    if (sql.includes('FROM admin_action_otps') && sql.includes('WHERE actor_email = $1')) {
+      const [actorEmail, purpose, actionHash] = values;
+      let latest: Date | null = null;
+      for (const row of db.adminActionOtps.values()) {
+        if (
+          row.actor_email === String(actorEmail) &&
+          row.purpose === String(purpose) &&
+          row.action_hash === String(actionHash)
+        ) {
+          const dt = row.created_at as Date;
+          if (!latest || dt.getTime() > latest.getTime()) latest = dt;
+        }
+      }
+      return { rows: latest ? [{ created_at: latest }] : [], rowCount: latest ? 1 : 0 };
+    }
+
+    if (sql.includes('FROM admin_action_otps') && sql.includes('WHERE challenge_id = $1')) {
+      const row = db.adminActionOtps.get(String(values[0]));
+      return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
+    }
+
+    if (sql.includes('UPDATE admin_action_otps') && sql.includes('SET attempts = $2')) {
+      const row = db.adminActionOtps.get(String(values[0]));
+      if (row) row.attempts = Number(values[1]);
+      return { rows: [], rowCount: row ? 1 : 0 };
+    }
+
+    if (sql.includes('UPDATE admin_action_otps') && sql.includes('SET consumed_at = NOW()') && sql.includes('WHERE challenge_id = $1')) {
+      const row = db.adminActionOtps.get(String(values[0]));
+      if (row) row.consumed_at = new Date();
+      return { rows: [], rowCount: row ? 1 : 0 };
     }
 
     if (sql.startsWith('INSERT INTO admin_audit_logs')) {
@@ -1471,6 +1567,7 @@ export function createMockPgPool(
               backingState.orderNotifications = txSnapshot.orderNotifications;
               backingState.contactInquiries = txSnapshot.contactInquiries;
               backingState.adminStaff = txSnapshot.adminStaff;
+              backingState.adminActionOtps = txSnapshot.adminActionOtps;
               backingState.adminAuditLogs = txSnapshot.adminAuditLogs;
               backingState.manualAdjustments = txSnapshot.manualAdjustments;
               backingState.businessExpenses = txSnapshot.businessExpenses;

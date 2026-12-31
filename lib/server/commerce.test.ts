@@ -536,24 +536,88 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
     );
     assert.equal(ordRes.statusCode, 200);
 
-    // 3) Manual wallet adjustment: idempotency dedupe blocks double credit
+    // Helper to issue a fresh hashed OTP directly for rapid sequential test assertions
+    const {
+      computeOtpActionHash,
+      generateAdminOtpChallengeId,
+      generateAdminOtpCode,
+      hashAdminOtpCode,
+      ADMIN_OTP_TTL_MS,
+      ADMIN_OTP_MAX_ATTEMPTS,
+    } = await import('./adminOtp.ts');
+    const issueTestOtp = async (
+      actorEmail: string,
+      purpose: 'add_funds' | 'refund_order' | 'verify_payment' | 'verify_all_payments',
+      opts: { uid?: string; deltaPaise?: number; orderId?: number; sessionId?: string }
+    ) => {
+      const challengeId = generateAdminOtpChallengeId();
+      const otpCode = generateAdminOtpCode();
+      const actionHash = computeOtpActionHash({ purpose, ...opts });
+      await store.createAdminOtpChallenge({
+        challengeId,
+        actorEmail,
+        purpose,
+        actionHash,
+        actionSummary: `test:${purpose}`,
+        codeHash: hashAdminOtpCode({ challengeId, code: otpCode, actorEmail, purpose, actionHash }),
+        maxAttempts: ADMIN_OTP_MAX_ATTEMPTS,
+        expiresAt: new Date(Date.now() + ADMIN_OTP_TTL_MS).toISOString(),
+      });
+      return { otpChallengeId: challengeId, otpCode };
+    };
+
+    // 3) Manual wallet adjustment: missing OTP rejected (403); valid OTP succeeds; idempotency dedupe blocks double credit (409)
     const adjPayload = {
       uid: 'user_alice',
       amountInr: 15,
       reason: 'Goodwill credit for ticket investigation',
       idempotencyKey: 'adj-key-unique-001',
     };
-    const adj1 = makeRes();
+    const adjNoOtp = makeRes();
     await handleAdmin(
       makeReq({ method: 'POST', rawBody: JSON.stringify(adjPayload) }),
+      adjNoOtp.res,
+      'customers',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(adjNoOtp.statusCode, 403);
+
+    const otpReq1 = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({ purpose: 'add_funds', uid: 'user_alice', amountInr: 15 }),
+      }),
+      otpReq1.res,
+      'otp',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(otpReq1.statusCode, 200);
+    const otp1Body = otpReq1.jsonBody as { challengeId: string; previewOtp: string };
+
+    const adj1 = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          ...adjPayload,
+          otpChallengeId: otp1Body.challengeId,
+          otpCode: otp1Body.previewOtp,
+        }),
+      }),
       adj1.res,
       'customers',
       { store, verifyUser: ownerVerify }
     );
     assert.equal(adj1.statusCode, 200);
+
+    const adj2Otp = await issueTestOtp('yuvrajfack@gmail.com', 'add_funds', {
+      uid: 'user_alice',
+      deltaPaise: 1500,
+    });
     const adj2 = makeRes();
     await handleAdmin(
-      makeReq({ method: 'POST', rawBody: JSON.stringify(adjPayload) }),
+      makeReq({ method: 'POST', rawBody: JSON.stringify({ ...adjPayload, ...adj2Otp }) }),
       adj2.res,
       'customers',
       { store, verifyUser: ownerVerify }
@@ -562,7 +626,7 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
     const aliceNotifs = await store.listNotifications('user_alice');
     assert.ok(aliceNotifs.some((n) => n.kind === 'manual_adjustment'));
 
-    // 3b) Owner-only RBAC & confirmation guard on adding/adjusting customer funds
+    // 3b) Role limit enforcement: Staff can add up to ₹100 with OTP, blocked > ₹100 or negative; Owner uncapped
     const staffEmail = 'staff-helper@example.com';
     const staffVerify = async () => ({ uid: 'staff_uid', email: staffEmail });
     await store.upsertAdminStaff({
@@ -572,42 +636,76 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
       addedBy: 'yuvrajfack@gmail.com',
     });
 
-    const staffCustRes = makeRes();
+    // Staff blocked from adding ₹100.01 even when requesting OTP
+    const staffOverOtp = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({ purpose: 'add_funds', uid: 'user_alice', amountInr: 100.01 }),
+      }),
+      staffOverOtp.res,
+      'otp',
+      { store, verifyUser: staffVerify }
+    );
+    assert.equal(staffOverOtp.statusCode, 403);
+
+    // Staff blocked directly on POST /api/admin/customers for ₹150 and negative debit -₹10
+    const staffOverRes = makeRes();
     await handleAdmin(
       makeReq({
         method: 'POST',
         rawBody: JSON.stringify({
           uid: 'user_alice',
-          amountInr: 100,
-          reason: 'Unauthorized staff attempt',
-          idempotencyKey: 'adj-staff-block-001',
+          amountInr: 150,
+          reason: 'Over-limit staff attempt',
+          idempotencyKey: 'adj-staff-over-001',
           confirmed: true,
         }),
       }),
-      staffCustRes.res,
+      staffOverRes.res,
       'customers',
       { store, verifyUser: staffVerify }
     );
-    assert.equal(staffCustRes.statusCode, 403);
+    assert.equal(staffOverRes.statusCode, 403);
 
-    const staffRefundRes = makeRes();
+    const staffDebitRes = makeRes();
     await handleAdmin(
       makeReq({
         method: 'POST',
         rawBody: JSON.stringify({
-          orderId: 1,
-          amountInr: 10,
-          reason: 'Unauthorized staff refund attempt',
-          idempotencyKey: 'ref-staff-block-001',
+          uid: 'user_alice',
+          amountInr: -10,
+          reason: 'Staff debit blocked',
+          idempotencyKey: 'adj-staff-debit-001',
           confirmed: true,
         }),
       }),
-      staffRefundRes.res,
+      staffDebitRes.res,
+      'customers',
+      { store, verifyUser: staffVerify }
+    );
+    assert.equal(staffDebitRes.statusCode, 403);
+
+    // Staff refund > ₹100 blocked (403)
+    const staffRefundOver = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          orderId: 100001,
+          amountInr: 120,
+          reason: 'Over-limit staff refund attempt',
+          idempotencyKey: 'ref-staff-over-001',
+          confirmed: true,
+        }),
+      }),
+      staffRefundOver.res,
       'refunds',
       { store, verifyUser: staffVerify }
     );
-    assert.equal(staffRefundRes.statusCode, 403);
+    assert.equal(staffRefundOver.statusCode, 403);
 
+    // Unconfirmed explicit false still blocked (400)
     const unconfirmedCustRes = makeRes();
     await handleAdmin(
       makeReq({
@@ -631,7 +729,7 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
       makeReq({
         method: 'POST',
         rawBody: JSON.stringify({
-          orderId: 1,
+          orderId: 100001,
           amountInr: 10,
           reason: 'Missing refund confirmation test',
           idempotencyKey: 'ref-unconfirmed-001',
@@ -644,7 +742,11 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
     );
     assert.equal(unconfirmedRefundRes.statusCode, 400);
 
-    // Owner confirmed:true credit works cleanly, then reverse back so financial metrics check below stays unchanged
+    // Owner confirmed:true credit (+₹25) with valid OTP works cleanly, then reverse (-₹25) so financial metrics stay exact
+    const ownerOtp1 = await issueTestOtp('yuvrajfack@gmail.com', 'add_funds', {
+      uid: 'user_alice',
+      deltaPaise: 2500,
+    });
     const ownerCreditOk = makeRes();
     await handleAdmin(
       makeReq({
@@ -655,6 +757,7 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
           reason: 'Owner confirmed credit test',
           idempotencyKey: 'adj-owner-ok-001',
           confirmed: true,
+          ...ownerOtp1,
         }),
       }),
       ownerCreditOk.res,
@@ -662,6 +765,11 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
       { store, verifyUser: ownerVerify }
     );
     assert.equal(ownerCreditOk.statusCode, 200);
+
+    const ownerOtp2 = await issueTestOtp('yuvrajfack@gmail.com', 'add_funds', {
+      uid: 'user_alice',
+      deltaPaise: -2500,
+    });
     const ownerCreditRev = makeRes();
     await handleAdmin(
       makeReq({
@@ -672,6 +780,7 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
           reason: 'Reverse owner credit test',
           idempotencyKey: 'adj-owner-rev-001',
           confirmed: true,
+          ...ownerOtp2,
         }),
       }),
       ownerCreditRev.res,

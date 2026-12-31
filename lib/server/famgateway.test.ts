@@ -656,8 +656,8 @@ test('listAllCustomersForAdmin includes session-only customers and admin payment
       return new Response(JSON.stringify({ status: 'pending', is_paid: false, is_pending: true }), { status: 200 });
     };
 
-    // Recheck specific expired session -> credits ₹5 once
-    const recheckRes = makeMockRes();
+    // Recheck specific expired session without OTP -> blocked (403)
+    const recheckBlocked = makeMockRes();
     await handleAdmin(
       makeMockReq({
         method: 'POST',
@@ -668,6 +668,50 @@ test('listAllCustomersForAdmin includes session-only customers and admin payment
         },
         rawBody: Buffer.from(JSON.stringify({ action: 'recheck_session', sessionId: 'QRADMIN5RS01' }), 'utf8'),
       }),
+      recheckBlocked.res,
+      'payments',
+      { store, verifyUser: verifyOwner, fetchImpl: mockFetch }
+    );
+    assert.equal(recheckBlocked.statusCode, 403);
+
+    // Request OTP for single session verification
+    const otpSingleRes = makeMockRes();
+    await handleAdmin(
+      makeMockReq({
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:3000',
+          host: 'localhost:3000',
+        },
+        rawBody: Buffer.from(JSON.stringify({ purpose: 'verify_payment', sessionId: 'QRADMIN5RS01' }), 'utf8'),
+      }),
+      otpSingleRes.res,
+      'otp',
+      { store, verifyUser: verifyOwner, fetchImpl: mockFetch }
+    );
+    assert.equal(otpSingleRes.statusCode, 200);
+
+    // Recheck specific expired session with OTP -> credits ₹5 once
+    const recheckRes = makeMockRes();
+    await handleAdmin(
+      makeMockReq({
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:3000',
+          host: 'localhost:3000',
+        },
+        rawBody: Buffer.from(
+          JSON.stringify({
+            action: 'recheck_session',
+            sessionId: 'QRADMIN5RS01',
+            otpChallengeId: otpSingleRes.jsonBody.challengeId,
+            otpCode: otpSingleRes.jsonBody.previewOtp,
+          }),
+          'utf8'
+        ),
+      }),
       recheckRes.res,
       'payments',
       { store, verifyUser: verifyOwner, fetchImpl: mockFetch }
@@ -676,7 +720,25 @@ test('listAllCustomersForAdmin includes session-only customers and admin payment
     assert.equal((recheckRes.jsonBody.result as { outcome?: string }).outcome, 'credited');
     assert.equal((await store.getWalletSummary('user_only_session')).balancePaise, 500);
 
-    // Recheck all unpaid -> sees only QRADMINPEND1 and reports pending diagnostic without crediting
+    // Request OTP for batch verification
+    const otpBatchRes = makeMockRes();
+    await handleAdmin(
+      makeMockReq({
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:3000',
+          host: 'localhost:3000',
+        },
+        rawBody: Buffer.from(JSON.stringify({ purpose: 'verify_all_payments' }), 'utf8'),
+      }),
+      otpBatchRes.res,
+      'otp',
+      { store, verifyUser: verifyOwner, fetchImpl: mockFetch }
+    );
+    assert.equal(otpBatchRes.statusCode, 200);
+
+    // Recheck all unpaid with OTP -> sees only QRADMINPEND1 and reports pending diagnostic without crediting
     const batchRes = makeMockRes();
     await handleAdmin(
       makeMockReq({
@@ -686,7 +748,14 @@ test('listAllCustomersForAdmin includes session-only customers and admin payment
           origin: 'http://localhost:3000',
           host: 'localhost:3000',
         },
-        rawBody: Buffer.from(JSON.stringify({ action: 'recheck_all_unpaid' }), 'utf8'),
+        rawBody: Buffer.from(
+          JSON.stringify({
+            action: 'recheck_all_unpaid',
+            otpChallengeId: otpBatchRes.jsonBody.challengeId,
+            otpCode: otpBatchRes.jsonBody.previewOtp,
+          }),
+          'utf8'
+        ),
       }),
       batchRes.res,
       'payments',

@@ -30,6 +30,14 @@ import type {
 } from '../../src/types/smm.ts';
 import type { PlannedBatch } from '../../src/utils/batchPlanner.ts';
 import {
+  sanitizeAdminPermissions,
+  type AdminPermission,
+} from '../../src/utils/adminPermissions.ts';
+import {
+  timingSafeHexEqual,
+  type AdminOtpPurpose,
+} from './adminOtp.ts';
+import {
   hashApiKey,
   type AdminOverviewStats,
   type AtomicChildPanelResult,
@@ -572,6 +580,10 @@ export class NeonPaymentStore implements PaymentStore {
   private catalogSeedPromise: Promise<void> | null = null;
   private supportColumnsReady = false;
   private supportColumnsPromise: Promise<void> | null = null;
+  private otpSchemaReady = false;
+  private otpSchemaPromise: Promise<void> | null = null;
+  private staffSchemaReady = false;
+  private staffSchemaPromise: Promise<void> | null = null;
 
   constructor(pool: PgPoolLike) {
     this.pool = pool;
@@ -2253,6 +2265,38 @@ export class NeonPaymentStore implements PaymentStore {
     return res.rows[0] ? mapInquiryRow(res.rows[0]) : null;
   }
 
+  private async ensureAdminStaffSchema(): Promise<void> {
+    if (this.staffSchemaReady) return;
+    if (!this.staffSchemaPromise) {
+      this.staffSchemaPromise = (async () => {
+        await this.pool.query(
+          `ALTER TABLE admin_staff ADD COLUMN IF NOT EXISTS otp_email TEXT`
+        );
+        await this.pool.query(
+          `ALTER TABLE admin_staff ADD COLUMN IF NOT EXISTS permissions_json JSONB`
+        );
+        this.staffSchemaReady = true;
+      })().finally(() => {
+        this.staffSchemaPromise = null;
+      });
+    }
+    await this.staffSchemaPromise;
+  }
+
+  private parseStaffPermissions(raw: unknown): AdminPermission[] | null {
+    if (raw === null || raw === undefined) return null;
+    if (Array.isArray(raw)) return sanitizeAdminPermissions(raw);
+    if (typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? sanitizeAdminPermissions(parsed) : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
   async isAdminStaffEmail(email: string): Promise<boolean> {
     const res = await this.pool.query(
       `SELECT active FROM admin_staff WHERE email = $1 LIMIT 1`,
@@ -2261,9 +2305,29 @@ export class NeonPaymentStore implements PaymentStore {
     return Boolean(res.rows[0]?.active);
   }
 
-  async listAdminStaff(): Promise<AdminStaffMember[]> {
+  async getAdminStaffProfile(email: string): Promise<{
+    active: boolean;
+    otpEmail: string | null;
+    permissions: AdminPermission[] | null;
+  } | null> {
+    await this.ensureAdminStaffSchema();
     const res = await this.pool.query(
-      `SELECT email, role, active, added_by, created_at
+      `SELECT active, otp_email, permissions_json FROM admin_staff WHERE email = $1 LIMIT 1`,
+      [email.trim().toLowerCase()]
+    );
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      active: Boolean(r.active),
+      otpEmail: typeof r.otp_email === 'string' && r.otp_email.trim() ? r.otp_email.trim().toLowerCase() : null,
+      permissions: this.parseStaffPermissions(r.permissions_json),
+    };
+  }
+
+  async listAdminStaff(): Promise<AdminStaffMember[]> {
+    await this.ensureAdminStaffSchema();
+    const res = await this.pool.query(
+      `SELECT email, role, active, otp_email, permissions_json, added_by, created_at
        FROM admin_staff
        ORDER BY created_at ASC`
     );
@@ -2271,6 +2335,8 @@ export class NeonPaymentStore implements PaymentStore {
       email: String(r.email),
       role: r.role === 'owner' ? 'owner' : 'staff',
       active: Boolean(r.active),
+      otpEmail: typeof r.otp_email === 'string' && r.otp_email.trim() ? r.otp_email.trim().toLowerCase() : null,
+      permissions: this.parseStaffPermissions(r.permissions_json),
       addedBy: String(r.added_by),
       createdAt: toIsoString(r.created_at),
     }));
@@ -2280,27 +2346,241 @@ export class NeonPaymentStore implements PaymentStore {
     email: string;
     role: 'owner' | 'staff';
     active: boolean;
+    otpEmail?: string | null;
+    permissions?: AdminPermission[] | null;
     addedBy: string;
   }): Promise<AdminStaffMember> {
+    await this.ensureAdminStaffSchema();
     const cleanEmail = input.email.trim().toLowerCase();
+    const otpEmailProvided = input.otpEmail !== undefined;
+    const cleanOtpEmail =
+      otpEmailProvided && input.otpEmail && input.otpEmail.trim()
+        ? input.otpEmail.trim().toLowerCase()
+        : null;
+    const permissionsProvided = input.permissions !== undefined;
+    const cleanPermissionsJson =
+      permissionsProvided && Array.isArray(input.permissions)
+        ? JSON.stringify(sanitizeAdminPermissions(input.permissions))
+        : null;
+
     const res = await this.pool.query(
-      `INSERT INTO admin_staff (email, role, active, added_by, created_at)
-       VALUES ($1, $2, $3, $4, NOW())
+      `INSERT INTO admin_staff (email, role, active, otp_email, permissions_json, added_by, created_at)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, NOW())
        ON CONFLICT (email) DO UPDATE SET
          role = EXCLUDED.role,
          active = EXCLUDED.active,
+         otp_email = CASE WHEN $7::boolean THEN EXCLUDED.otp_email ELSE admin_staff.otp_email END,
+         permissions_json = CASE WHEN $8::boolean THEN EXCLUDED.permissions_json ELSE admin_staff.permissions_json END,
          added_by = EXCLUDED.added_by
-       RETURNING email, role, active, added_by, created_at`,
-      [cleanEmail, input.role, input.active, input.addedBy]
+       RETURNING email, role, active, otp_email, permissions_json, added_by, created_at`,
+      [
+        cleanEmail,
+        input.role,
+        input.active,
+        cleanOtpEmail,
+        cleanPermissionsJson,
+        input.addedBy,
+        otpEmailProvided,
+        permissionsProvided,
+      ]
     );
     const r = res.rows[0];
     return {
       email: String(r.email),
       role: r.role === 'owner' ? 'owner' : 'staff',
       active: Boolean(r.active),
+      otpEmail: typeof r.otp_email === 'string' && r.otp_email.trim() ? r.otp_email.trim().toLowerCase() : null,
+      permissions: this.parseStaffPermissions(r.permissions_json),
       addedBy: String(r.added_by),
       createdAt: toIsoString(r.created_at),
     };
+  }
+
+  private async ensureAdminOtpSchema(): Promise<void> {
+    if (this.otpSchemaReady) return;
+    if (!this.otpSchemaPromise) {
+      this.otpSchemaPromise = (async () => {
+        await this.pool.query(
+          `CREATE TABLE IF NOT EXISTS admin_action_otps (
+             challenge_id TEXT PRIMARY KEY,
+             actor_email TEXT NOT NULL,
+             purpose TEXT NOT NULL CHECK (purpose IN ('add_funds', 'refund_order', 'verify_payment', 'verify_all_payments')),
+             action_hash TEXT NOT NULL,
+             action_summary TEXT NOT NULL,
+             code_hash TEXT NOT NULL,
+             attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+             max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts > 0),
+             expires_at TIMESTAMPTZ NOT NULL,
+             consumed_at TIMESTAMPTZ,
+             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+           )`
+        );
+        await this.pool.query(
+          `CREATE INDEX IF NOT EXISTS idx_admin_action_otps_actor_action
+           ON admin_action_otps (actor_email, purpose, action_hash, created_at DESC)`
+        );
+        this.otpSchemaReady = true;
+      })().finally(() => {
+        this.otpSchemaPromise = null;
+      });
+    }
+    await this.otpSchemaPromise;
+  }
+
+  async createAdminOtpChallenge(input: {
+    challengeId: string;
+    actorEmail: string;
+    purpose: AdminOtpPurpose;
+    actionHash: string;
+    actionSummary: string;
+    codeHash: string;
+    maxAttempts: number;
+    expiresAt: string;
+  }): Promise<void> {
+    await this.ensureAdminOtpSchema();
+    const cleanEmail = input.actorEmail.trim().toLowerCase();
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `UPDATE admin_action_otps
+         SET consumed_at = NOW()
+         WHERE actor_email = $1 AND purpose = $2 AND action_hash = $3 AND consumed_at IS NULL`,
+        [cleanEmail, input.purpose, input.actionHash]
+      );
+      await client.query(
+        `INSERT INTO admin_action_otps (
+           challenge_id, actor_email, purpose, action_hash, action_summary,
+           code_hash, attempts, max_attempts, expires_at, consumed_at, created_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, 0, $7, $8::timestamptz, NULL, NOW())`,
+        [
+          input.challengeId,
+          cleanEmail,
+          input.purpose,
+          input.actionHash,
+          input.actionSummary,
+          input.codeHash,
+          input.maxAttempts,
+          input.expiresAt,
+        ]
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async getLatestAdminOtpTimestamp(
+    actorEmail: string,
+    purpose: AdminOtpPurpose,
+    actionHash: string
+  ): Promise<number | null> {
+    await this.ensureAdminOtpSchema();
+    const cleanEmail = actorEmail.trim().toLowerCase();
+    const res = await this.pool.query(
+      `SELECT created_at
+       FROM admin_action_otps
+       WHERE actor_email = $1 AND purpose = $2 AND action_hash = $3
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [cleanEmail, purpose, actionHash]
+    );
+    if (!res.rows[0]?.created_at) return null;
+    const ts = Date.parse(toIsoString(res.rows[0].created_at));
+    return Number.isFinite(ts) ? ts : null;
+  }
+
+  async verifyAndConsumeAdminOtp(input: {
+    challengeId: string;
+    actorEmail: string;
+    purpose: AdminOtpPurpose;
+    actionHash: string;
+    codeHash: string;
+  }): Promise<
+    | { ok: true }
+    | { ok: false; reason: 'not_found' | 'expired' | 'consumed' | 'locked' | 'mismatch' | 'wrong_scope'; error: string }
+  > {
+    await this.ensureAdminOtpSchema();
+    const cleanEmail = input.actorEmail.trim().toLowerCase();
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const res = await client.query(
+        `SELECT challenge_id, actor_email, purpose, action_hash, code_hash,
+                attempts, max_attempts, expires_at, consumed_at
+         FROM admin_action_otps
+         WHERE challenge_id = $1
+         FOR UPDATE`,
+        [input.challengeId]
+      );
+      const row = res.rows[0];
+      if (!row) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'not_found', error: 'OTP challenge not found. Please request a new OTP.' };
+      }
+      if (
+        String(row.actor_email) !== cleanEmail ||
+        String(row.purpose) !== input.purpose ||
+        String(row.action_hash) !== input.actionHash
+      ) {
+        await client.query('ROLLBACK');
+        return {
+          ok: false,
+          reason: 'wrong_scope',
+          error: 'This OTP does not match the requested action or account. Please request a fresh OTP.',
+        };
+      }
+      if (row.consumed_at) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'consumed', error: 'This OTP has already been used. Please request a new OTP.' };
+      }
+      const expiresMs = Date.parse(toIsoString(row.expires_at));
+      if (Date.now() > expiresMs) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'expired', error: 'This OTP has expired. Please request a new OTP.' };
+      }
+      const attempts = Number(row.attempts ?? 0);
+      const maxAttempts = Number(row.max_attempts ?? 5);
+      if (attempts >= maxAttempts) {
+        await client.query('ROLLBACK');
+        return {
+          ok: false,
+          reason: 'locked',
+          error: 'Too many invalid OTP attempts. Please request a new OTP.',
+        };
+      }
+      if (!timingSafeHexEqual(String(row.code_hash), input.codeHash)) {
+        const nextAttempts = attempts + 1;
+        await client.query(
+          `UPDATE admin_action_otps SET attempts = $2 WHERE challenge_id = $1`,
+          [input.challengeId, nextAttempts]
+        );
+        await client.query('COMMIT');
+        const left = Math.max(0, maxAttempts - nextAttempts);
+        return {
+          ok: false,
+          reason: left === 0 ? 'locked' : 'mismatch',
+          error:
+            left === 0
+              ? 'Too many invalid OTP attempts. This code is locked — request a new OTP.'
+              : `Invalid OTP code. ${left} attempt(s) remaining.`,
+        };
+      }
+      await client.query(
+        `UPDATE admin_action_otps SET consumed_at = NOW() WHERE challenge_id = $1`,
+        [input.challengeId]
+      );
+      await client.query('COMMIT');
+      return { ok: true };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   async logAdminAction(input: {
@@ -2473,8 +2753,56 @@ export class NeonPaymentStore implements PaymentStore {
        LIMIT $1`,
       [safeLimit]
     );
-    const orders = res.rows.map(mapOrderRow);
+    let orders = res.rows.map(mapOrderRow);
     if (orders.length === 0) return orders;
+
+    // Resolve buyer email from wallet_accounts (falling back to payment_sessions)
+    const uids = Array.from(new Set(orders.map((o) => o.uid).filter((u): u is string => Boolean(u))));
+    if (uids.length > 0) {
+      const emailByUid = new Map<string, string>();
+      try {
+        let emailRes;
+        try {
+          emailRes = await this.pool.query(
+            `SELECT
+               wa.uid,
+               COALESCE(
+                 wa.email,
+                 (
+                   SELECT ps.email FROM payment_sessions ps
+                   WHERE ps.uid = wa.uid AND ps.email IS NOT NULL
+                   ORDER BY ps.created_at DESC
+                   LIMIT 1
+                 )
+               ) AS email
+             FROM wallet_accounts wa
+             WHERE wa.uid = ANY($1::text[])`,
+            [uids]
+          );
+        } catch (err) {
+          if ((err as { code?: string } | null)?.code !== '42703') throw err;
+          emailRes = await this.pool.query(
+            `SELECT DISTINCT ON (ps.uid) ps.uid, ps.email
+             FROM payment_sessions ps
+             WHERE ps.uid = ANY($1::text[]) AND ps.email IS NOT NULL
+             ORDER BY ps.uid, ps.created_at DESC`,
+            [uids]
+          );
+        }
+        for (const row of emailRes.rows) {
+          if (typeof row.uid === 'string' && typeof row.email === 'string' && row.email.trim()) {
+            emailByUid.set(row.uid, row.email.trim());
+          }
+        }
+        orders = orders.map((o) => ({
+          ...o,
+          customerEmail: o.uid ? emailByUid.get(o.uid) ?? null : null,
+        }));
+      } catch {
+        // Keep orders readable even if optional email columns/tables are unavailable
+      }
+    }
+
     try {
       const orderIds = orders.map((o) => o.id);
       const batchRes = await this.pool.query(

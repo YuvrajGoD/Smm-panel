@@ -166,6 +166,7 @@ export function toPublicService(service: SmmService): PublicSmmService {
 
 export function toCustomerSafeOrder(order: SmmOrder): SmmOrder {
   const {
+    customerEmail: _customerEmail,
     providerName: _providerName,
     providerCurrency: _providerCurrency,
     exchangeRateToInr: _exchangeRateToInr,

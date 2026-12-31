@@ -348,6 +348,24 @@ CREATE INDEX IF NOT EXISTS idx_order_batches_active_sync
   ON order_batches (synced_at ASC NULLS FIRST, batch_id ASC)
   WHERE status IN ('dispatched', 'partial') AND provider_order_id IS NOT NULL;
 
+-- Hashed, single-use confirmation OTPs for sensitive admin/owner actions
+CREATE TABLE IF NOT EXISTS admin_action_otps (
+  challenge_id TEXT PRIMARY KEY,
+  actor_email TEXT NOT NULL,
+  purpose TEXT NOT NULL CHECK (purpose IN ('add_funds', 'refund_order', 'verify_payment', 'verify_all_payments')),
+  action_hash TEXT NOT NULL,
+  action_summary TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts > 0),
+  expires_at TIMESTAMPTZ NOT NULL,
+  consumed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_action_otps_actor_action
+  ON admin_action_otps (actor_email, purpose, action_hash, created_at DESC);
+
 DO $$
 BEGIN
   IF EXISTS (
@@ -522,9 +540,14 @@ CREATE TABLE IF NOT EXISTS admin_staff (
   email TEXT PRIMARY KEY CHECK (char_length(email) BETWEEN 3 AND 254),
   role TEXT NOT NULL DEFAULT 'staff' CHECK (role IN ('owner', 'staff')),
   active BOOLEAN NOT NULL DEFAULT TRUE,
+  otp_email TEXT,
+  permissions_json JSONB,
   added_by TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE admin_staff ADD COLUMN IF NOT EXISTS otp_email TEXT;
+ALTER TABLE admin_staff ADD COLUMN IF NOT EXISTS permissions_json JSONB;
 
 CREATE SEQUENCE IF NOT EXISTS admin_audit_logs_id_seq START WITH 1;
 
