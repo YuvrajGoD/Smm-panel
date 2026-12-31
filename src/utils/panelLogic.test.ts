@@ -119,7 +119,7 @@ test('calculateMinimumOrderCost matches exact formula across all 5 active Instag
   const expected: Record<number, { rate: number; min: number; minCost: number }> = {
     385: { rate: 750, min: 10, minCost: 7.5 },
     2067: { rate: 130, min: 50, minCost: 6.5 },
-    2068: { rate: 8, min: 1000, minCost: 8 },
+    2068: { rate: 8, min: 100, minCost: 0.8 },
     2541: { rate: 480, min: 20, minCost: 9.6 },
     2726: { rate: 72, min: 10, minCost: 0.72 },
     4036: { rate: 100, min: 5, minCost: 0.5 },
@@ -134,8 +134,8 @@ test('calculateMinimumOrderCost matches exact formula across all 5 active Instag
   }
   const viewsSvc = active.find((s) => s.id === 2068)!;
   assert.equal(toPublicService(viewsSvc).curveMinQty, 100);
-  assert.equal(validateNewOrder(viewsSvc, 'https://instagram.com/reel/abc', 999, 500).valid, false);
-  assert.equal(validateNewOrder(viewsSvc, 'https://instagram.com/reel/abc', 1000, 500).valid, true);
+  assert.equal(validateNewOrder(viewsSvc, 'https://instagram.com/reel/abc', 99, 500).valid, false);
+  assert.equal(validateNewOrder(viewsSvc, 'https://instagram.com/reel/abc', 100, 500).valid, true);
   assert.equal(calculateMinimumOrderCost(400, 100), 40);
   assert.equal(calculateMinimumOrderCost(0, 100), 0);
   assert.equal(calculateMinimumOrderCost(400, 0), 0);
@@ -876,8 +876,8 @@ test('50% off anchor pricing helpers compute crossed-out original and starting m
 
   assert.deepEqual(getServicePricingSummary(views), {
     discountPercent: 50,
-    minOrderPriceInr: 8,
-    originalMinOrderPriceInr: 16,
+    minOrderPriceInr: 0.8,
+    originalMinOrderPriceInr: 1.6,
     ratePer1kInr: 8,
     originalRatePer1kInr: 16,
   });

@@ -1745,15 +1745,39 @@ export class NeonPaymentStore implements PaymentStore {
             Boolean(svc.isActive),
           ]
         );
-        if (svc.batchMinQuantity && svc.batchMinQuantity > 0) {
-          const batchMin = Math.max(1, Math.min(svc.min, Math.floor(svc.batchMinQuantity)));
-          try {
+        const hasBatchDefaults =
+          Boolean(svc.batchMinQuantity && svc.batchMinQuantity > 0) ||
+          Boolean(svc.autoBatchEnabled);
+        if (hasBatchDefaults) {
+          const batchMin =
+            svc.batchMinQuantity && svc.batchMinQuantity > 0
+              ? Math.max(1, Math.min(svc.min, Math.floor(svc.batchMinQuantity)))
+              : null;
+          const autoBatch = Boolean(svc.autoBatchEnabled);
+          const batchSize =
+            svc.batchSize && svc.batchSize > 0 ? Math.floor(svc.batchSize) : null;
+          const batchInterval =
+            svc.batchIntervalMinutes && svc.batchIntervalMinutes > 0
+              ? Math.floor(svc.batchIntervalMinutes)
+              : null;
+          const batchJitter =
+            typeof svc.batchJitterPercent === 'number' && Number.isFinite(svc.batchJitterPercent)
+              ? Math.max(0, Math.min(40, Math.round(svc.batchJitterPercent)))
+              : 0;
+          const applyBatchDefaults = async () => {
             await this.pool.query(
               `UPDATE service_catalog
-               SET batch_min_quantity = COALESCE(batch_min_quantity, $2)
+               SET batch_min_quantity = COALESCE(batch_min_quantity, $2),
+                   auto_batch_enabled = CASE WHEN batch_size IS NULL AND $3 THEN TRUE ELSE auto_batch_enabled END,
+                   batch_size = COALESCE(batch_size, $4),
+                   batch_interval_minutes = COALESCE(batch_interval_minutes, $5),
+                   batch_jitter_percent = CASE WHEN batch_size IS NULL AND $4 IS NOT NULL THEN $6 ELSE batch_jitter_percent END
                WHERE service_id = $1`,
-              [svc.id, batchMin]
+              [svc.id, batchMin, autoBatch, batchSize, batchInterval, batchJitter]
             );
+          };
+          try {
+            await applyBatchDefaults();
           } catch (err) {
             const code = (err as { code?: string })?.code;
             if (code === '42703') {
@@ -1762,12 +1786,7 @@ export class NeonPaymentStore implements PaymentStore {
                   batchColChecked = true;
                   await this.ensureBatchSchema();
                 }
-                await this.pool.query(
-                  `UPDATE service_catalog
-                   SET batch_min_quantity = COALESCE(batch_min_quantity, $2)
-                   WHERE service_id = $1`,
-                  [svc.id, batchMin]
-                );
+                await applyBatchDefaults();
               } catch {
                 // Ignore if schema migration cannot run
               }

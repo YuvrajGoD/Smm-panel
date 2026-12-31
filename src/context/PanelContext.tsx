@@ -41,6 +41,7 @@ async function fetchWithTimeout(
 import type {
   ChildPanelOrder,
   CurrencyCode,
+  CustomerOrderGraphPoint,
   OrderNotification,
   OrderStatusHistoryItem,
   SmmOrder,
@@ -318,7 +319,13 @@ interface PanelContextValue {
   syncMyOrders: (orderId?: number, options?: { silent?: boolean }) => Promise<void>;
   fetchOrderDetails: (
     orderId: number
-  ) => Promise<{ ok: boolean; order?: SmmOrder; history?: OrderStatusHistoryItem[]; error?: string }>;
+  ) => Promise<{
+    ok: boolean;
+    order?: SmmOrder;
+    history?: OrderStatusHistoryItem[];
+    graphPoints?: CustomerOrderGraphPoint[];
+    error?: string;
+  }>;
   loginModalOpen: boolean;
   setLoginModalOpen: (open: boolean) => void;
   loginWithGoogle: (extraProfile?: {
@@ -863,7 +870,13 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const fetchOrderDetails = useCallback(
     async (
       orderId: number
-    ): Promise<{ ok: boolean; order?: SmmOrder; history?: OrderStatusHistoryItem[]; error?: string }> => {
+    ): Promise<{
+      ok: boolean;
+      order?: SmmOrder;
+      history?: OrderStatusHistoryItem[];
+      graphPoints?: CustomerOrderGraphPoint[];
+      error?: string;
+    }> => {
       const fbUser = auth.currentUser;
       if (!fbUser || !fbUser.emailVerified) {
         return { ok: false, error: 'Please sign in with Google to view order details.' };
@@ -881,13 +894,19 @@ export const PanelProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const data = (await res.json().catch(() => ({}))) as {
           order?: SmmOrder;
           history?: OrderStatusHistoryItem[];
+          graphPoints?: CustomerOrderGraphPoint[];
           error?: string;
         };
         if (!res.ok || !data.order) {
           return { ok: false, error: data.error || 'Unable to load order details.' };
         }
         setOrders((prev) => prev.map((o) => (o.id === orderId ? data.order! : o)));
-        return { ok: true, order: data.order, history: Array.isArray(data.history) ? data.history : [] };
+        return {
+          ok: true,
+          order: data.order,
+          history: Array.isArray(data.history) ? data.history : [],
+          graphPoints: Array.isArray(data.graphPoints) ? data.graphPoints : [],
+        };
       } catch {
         return { ok: false, error: 'Network error while loading order details.' };
       }

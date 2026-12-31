@@ -1,6 +1,7 @@
 import { isCatalogServiceOrderable } from '../../src/data/services.ts';
 import type { CurrencyCode, OrderBatchStatus, SmmOrder, SmmService, SupportTicket } from '../../src/types/smm.ts';
 import {
+  buildCustomerOrderGraphPoints,
   getDeliveryCurveProfile,
   isValidDeliveryCurveKey,
   planOrderBatches,
@@ -150,10 +151,13 @@ function buildValidatedOrderItem(params: {
     return { ok: false, error: 'Calculated order charge is invalid.' };
   }
 
-  const deliveryCurve =
-    !isDrip && isValidDeliveryCurveKey(params.deliveryCurveRaw)
+  const deliveryCurve = !isDrip
+    ? isValidDeliveryCurveKey(params.deliveryCurveRaw)
       ? params.deliveryCurveRaw
-      : null;
+      : service.autoBatchEnabled
+        ? 'natural'
+        : null
+    : null;
 
   return {
     ok: true,
@@ -237,16 +241,22 @@ async function dispatchOrdersToProvider(params: {
 
     if (shouldUseCurve || shouldUseLegacyBatch) {
       const curveProfile = shouldUseCurve ? getDeliveryCurveProfile(chosenCurve) : null;
+      const useServicePace =
+        shouldUseLegacyBatch || chosenCurve === 'natural';
       const planned = planOrderBatches({
         totalQuantity: order.quantity,
         curve: shouldUseCurve ? chosenCurve : undefined,
-        batchSize: shouldUseLegacyBatch ? svc!.batchSize : undefined,
-        intervalMinutes: curveProfile
-          ? curveProfile.defaultIntervalMinutes
-          : svc!.batchIntervalMinutes,
-        jitterPercent: curveProfile
-          ? curveProfile.defaultJitterPercent
-          : svc?.batchJitterPercent ?? 0,
+        batchSize: useServicePace ? svc?.batchSize ?? undefined : undefined,
+        intervalMinutes: useServicePace
+          ? svc?.batchIntervalMinutes ?? curveProfile?.defaultIntervalMinutes
+          : curveProfile
+            ? curveProfile.defaultIntervalMinutes
+            : svc!.batchIntervalMinutes,
+        jitterPercent: useServicePace
+          ? svc?.batchJitterPercent ?? curveProfile?.defaultJitterPercent ?? 0
+          : curveProfile
+            ? curveProfile.defaultJitterPercent
+            : svc?.batchJitterPercent ?? 0,
         minQuantity: minQtyForBatch,
       });
 
@@ -527,6 +537,76 @@ export async function syncBatchedOrdersProgress(params: {
   return { syncedBatches, touchedOrderIds: Array.from(touched) };
 }
 
+let backgroundBatchTickInFlight = false;
+
+export async function runBackgroundBatchTick(options?: {
+  store?: PaymentStore;
+  luvsmmConfig?: { apiKey: string; apiUrl: string } | null;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  skipped: boolean;
+  dispatchedCount: number;
+  retriedCount: number;
+  failedCount: number;
+  syncedBatches: number;
+}> {
+  if (backgroundBatchTickInFlight) {
+    return {
+      skipped: true,
+      dispatchedCount: 0,
+      retriedCount: 0,
+      failedCount: 0,
+      syncedBatches: 0,
+    };
+  }
+  if (!options?.store && isProductionDatabaseMissing()) {
+    return {
+      skipped: true,
+      dispatchedCount: 0,
+      retriedCount: 0,
+      failedCount: 0,
+      syncedBatches: 0,
+    };
+  }
+  const luvsmmCfg =
+    options?.luvsmmConfig !== undefined ? options.luvsmmConfig : getLuvSmmConfig();
+  if (!luvsmmCfg) {
+    return {
+      skipped: true,
+      dispatchedCount: 0,
+      retriedCount: 0,
+      failedCount: 0,
+      syncedBatches: 0,
+    };
+  }
+
+  backgroundBatchTickInFlight = true;
+  try {
+    const store = options?.store ?? getPaymentStore();
+    const dispatchRes = await processDueOrderBatches({
+      store,
+      luvsmmCfg,
+      fetchImpl: options?.fetchImpl,
+      limit: 25,
+    });
+    const syncRes = await syncBatchedOrdersProgress({
+      store,
+      luvsmmCfg,
+      fetchImpl: options?.fetchImpl,
+      source: 'cron_sync',
+    });
+    return {
+      skipped: false,
+      dispatchedCount: dispatchRes.dispatchedCount,
+      retriedCount: dispatchRes.retriedCount,
+      failedCount: dispatchRes.failedCount,
+      syncedBatches: syncRes.syncedBatches,
+    };
+  } finally {
+    backgroundBatchTickInFlight = false;
+  }
+}
+
 export async function syncUserOrdersWithLuvSmm(params: {
   store: PaymentStore;
   uid: string;
@@ -562,6 +642,18 @@ export async function syncUserOrdersWithLuvSmm(params: {
   }
 
   let batchSyncedCount = 0;
+  if (batchedOrderIds.size > 0) {
+    try {
+      await processDueOrderBatches({
+        store: params.store,
+        luvsmmCfg: params.luvsmmCfg,
+        fetchImpl: params.fetchImpl,
+        limit: 10,
+      });
+    } catch {
+      // Non-fatal: background scheduler and cron will retry due waves
+    }
+  }
   for (const oid of batchedOrderIds) {
     const res = await syncBatchedOrdersProgress({
       store: params.store,
@@ -700,10 +792,20 @@ export async function handleOrders(
         sendJson(res, 404, { error: 'Order not found.' });
         return;
       }
-      const history = await store.listOrderHistory(user.uid, orderId);
+      const [history, batches, svc] = await Promise.all([
+        store.listOrderHistory(user.uid, orderId),
+        store.listOrderBatches(orderId),
+        store.getCatalogService(order.serviceId),
+      ]);
+      const graphPoints = buildCustomerOrderGraphPoints({
+        order,
+        batches,
+        minWaveQuantity: svc?.batchMinQuantity ?? svc?.min ?? 100,
+      });
       sendJson(res, 200, {
         order: sanitizeOrderForCustomer(order),
         history,
+        graphPoints,
       });
     } catch {
       sendJson(res, 503, { error: 'Unable to load order details right now.' });

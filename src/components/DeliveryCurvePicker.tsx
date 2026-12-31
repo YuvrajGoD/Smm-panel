@@ -305,9 +305,14 @@ export const DeliveryCurvePicker: React.FC<DeliveryCurvePickerProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-            <div className="flex items-end gap-1.5 h-14 pt-2" aria-label="Per-wave delivery bars">
-              {previewPoints.map((pt) => {
+            <div className="flex items-end gap-1 h-14 pt-2" aria-label="Per-wave delivery bars">
+              {previewPoints.map((pt, idx) => {
                 const pct = Math.max(14, Math.round((pt.quantity / maxBarQty) * 100));
+                const showAxisLabel =
+                  previewPoints.length <= 6 ||
+                  idx === 0 ||
+                  idx === previewPoints.length - 1 ||
+                  idx === Math.floor(previewPoints.length / 2);
                 return (
                   <div key={pt.batchIndex} className="flex-1 flex flex-col items-center gap-1 min-w-0">
                     <div
@@ -315,15 +320,15 @@ export const DeliveryCurvePicker: React.FC<DeliveryCurvePickerProps> = ({
                       style={{ height: `${pct}%` }}
                       title={`Wave ${pt.batchIndex}: ${pt.quantity.toLocaleString()} (${formatOffsetLabel(pt.offsetMinutes)})`}
                     />
-                    <span className="text-[9px] font-mono text-slate-500 leading-none">
-                      {formatOffsetLabel(pt.offsetMinutes)}
+                    <span className="text-[9px] font-mono text-slate-500 leading-none h-2.5 whitespace-nowrap">
+                      {showAxisLabel ? formatOffsetLabel(pt.offsetMinutes) : ''}
                     </span>
                   </div>
                 );
               })}
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {previewPoints.map((pt) => (
+              {previewPoints.slice(0, 16).map((pt) => (
                 <span
                   key={pt.batchIndex}
                   className="px-2 py-1 rounded-md bg-slate-50 border border-slate-200 font-mono text-[10px] text-slate-700 tabular-nums"
@@ -332,6 +337,11 @@ export const DeliveryCurvePicker: React.FC<DeliveryCurvePickerProps> = ({
                   <span className="text-slate-400">({formatOffsetLabel(pt.offsetMinutes)})</span>
                 </span>
               ))}
+              {previewPoints.length > 16 && (
+                <span className="px-2 py-1 rounded-md bg-violet-50 border border-violet-200 font-mono text-[10px] text-violet-700 tabular-nums">
+                  +{previewPoints.length - 16} more waves
+                </span>
+              )}
             </div>
           </div>
         )}

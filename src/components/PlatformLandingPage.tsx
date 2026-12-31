@@ -33,11 +33,11 @@ export const PlatformLandingPage: React.FC<{ slug?: string; config?: PlatformPag
       <div className="flex flex-wrap items-center justify-between gap-4">
         <button
           type="button"
-          onClick={() => navigate('/')}
+          onClick={() => navigate(user ? '/dashboard' : '/')}
           className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-violet-700 cursor-pointer"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          <span>Back to Home</span>
+          <span>{user ? 'Back to Dashboard' : 'Back to Home'}</span>
         </button>
 
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -151,7 +151,42 @@ export const PlatformLandingPage: React.FC<{ slug?: string; config?: PlatformPag
             View All Services
           </button>
         </div>
-        <div className="overflow-x-auto">
+        <div className="md:hidden divide-y divide-slate-100">
+          {matchingServices.map((svc) => {
+            const pricing = getServicePricingSummary(svc);
+            return (
+              <button
+                key={svc.id}
+                type="button"
+                onClick={() => handleOrderAction(svc.id)}
+                className="w-full text-left p-4 flex items-center justify-between gap-3 active:bg-violet-50/70 cursor-pointer"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-mono font-bold text-violet-700">
+                    <span>#{svc.id}</span>
+                    <span className="font-sans text-emerald-700">{svc.refillLabel}</span>
+                  </div>
+                  <div className="text-sm font-bold text-slate-900 leading-snug">{svc.name}</div>
+                  <div className="text-xs text-slate-500 tabular-nums">
+                    Min {svc.min.toLocaleString()} · {formatCurrency(pricing.ratePer1kInr, currency)} / 1k
+                  </div>
+                </div>
+                <div className="shrink-0 flex items-center gap-2">
+                  <OfferPrice
+                    priceInr={pricing.minOrderPriceInr}
+                    currency={currency}
+                    size="sm"
+                    layout="stacked"
+                    align="right"
+                    priceClassName="text-violet-700"
+                  />
+                  <ArrowRight className="h-4 w-4 text-violet-600" aria-hidden="true" />
+                </div>
+              </button>
+            );
+          })}
+        </div>
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse text-sm">
             <thead>
               <tr className="bg-slate-50 text-xs font-bold text-slate-500 border-b border-slate-200">

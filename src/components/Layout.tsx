@@ -5,6 +5,7 @@ import {
   LayoutGrid,
   ListOrdered,
   Menu,
+  MessageSquare,
   Plus,
   Wallet,
   X,
@@ -72,10 +73,10 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 lg:h-16 flex items-center justify-between gap-3 sm:gap-6">
           {/* Brand Wordmark */}
           <a
-            href="/"
-            onClick={(e) => handleLink(e, '/')}
+            href={user ? '/dashboard' : '/'}
+            onClick={(e) => handleLink(e, user ? '/dashboard' : '/')}
             className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-600 rounded-lg min-h-[44px] inline-flex items-center"
-            aria-label="PulseSMM Home"
+            aria-label={user ? 'PulseSMM Dashboard' : 'PulseSMM Home'}
           >
             <BrandLogo />
           </a>
@@ -292,7 +293,11 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10 pb-10 border-b border-slate-800 text-center md:text-left">
             {/* Brand & Support */}
             <div className="space-y-4 flex flex-col items-center md:items-start">
-              <a href="/" onClick={(e) => handleLink(e, '/')} aria-label="PulseSMM Home">
+              <a
+                href={user ? '/dashboard' : '/'}
+                onClick={(e) => handleLink(e, user ? '/dashboard' : '/')}
+                aria-label={user ? 'PulseSMM Dashboard' : 'PulseSMM Home'}
+              >
                 <BrandLogo dark />
               </a>
               <p className="text-sm leading-relaxed text-slate-400 max-w-xs md:max-w-none">
@@ -309,7 +314,9 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
                   { label: 'Dashboard', href: '/dashboard' },
                   { label: 'How It Works', href: '/how-it-works' },
                   { label: 'FAQ', href: '/indian-smm-panel-faq' },
-                  { label: 'Create Account', href: '/signup' },
+                  user
+                    ? { label: 'Support Tickets', href: '/dashboard?tab=tickets' }
+                    : { label: 'Create Account', href: '/signup' },
                 ].map((link) => (
                   <li key={link.href}>
                     <a
@@ -417,29 +424,58 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
 
       {/* Native Mobile Bottom App Navigation */}
       {(() => {
-        const navItems = [
-          { label: 'Home', href: '/', icon: Home, active: pathname === '/' },
-          { label: 'Services', href: '/services', icon: LayoutGrid, active: pathname === '/services' },
-          {
-            label: 'Order',
-            href: '/dashboard?tab=new',
-            icon: Plus,
-            active: pathname === '/dashboard' && currentTab === 'new',
-            featured: true,
-          },
-          {
-            label: 'Funds',
-            href: '/dashboard?tab=funds',
-            icon: Wallet,
-            active: pathname === '/dashboard' && currentTab === 'funds',
-          },
-          {
-            label: 'Orders',
-            href: '/dashboard?tab=orders',
-            icon: ListOrdered,
-            active: pathname === '/dashboard' && currentTab === 'orders',
-          },
-        ];
+        const navItems = user
+          ? [
+              { label: 'Services', href: '/services', icon: LayoutGrid, active: pathname === '/services' },
+              {
+                label: 'Funds',
+                href: '/dashboard?tab=funds',
+                icon: Wallet,
+                active: pathname === '/dashboard' && currentTab === 'funds',
+              },
+              {
+                label: 'Order',
+                href: '/dashboard?tab=new',
+                icon: Plus,
+                active: pathname === '/dashboard' && currentTab === 'new',
+                featured: true,
+              },
+              {
+                label: 'Orders',
+                href: '/dashboard?tab=orders',
+                icon: ListOrdered,
+                active: pathname === '/dashboard' && currentTab === 'orders',
+              },
+              {
+                label: 'Support',
+                href: '/dashboard?tab=tickets',
+                icon: MessageSquare,
+                active: pathname === '/dashboard' && currentTab === 'tickets',
+              },
+            ]
+          : [
+              { label: 'Home', href: '/', icon: Home, active: pathname === '/' },
+              { label: 'Services', href: '/services', icon: LayoutGrid, active: pathname === '/services' },
+              {
+                label: 'Order',
+                href: '/dashboard?tab=new',
+                icon: Plus,
+                active: pathname === '/dashboard' && currentTab === 'new',
+                featured: true,
+              },
+              {
+                label: 'Funds',
+                href: '/dashboard?tab=funds',
+                icon: Wallet,
+                active: pathname === '/dashboard' && currentTab === 'funds',
+              },
+              {
+                label: 'Orders',
+                href: '/dashboard?tab=orders',
+                icon: ListOrdered,
+                active: pathname === '/dashboard' && currentTab === 'orders',
+              },
+            ];
         const activeIdx = navItems.findIndex((item) => item.active);
         return (
           <nav

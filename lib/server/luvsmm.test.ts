@@ -317,7 +317,7 @@ test('LuvSMM Invalid API key errors are redacted for customers, actionable for a
           action: 'create',
           serviceId: 2068,
           link: 'https://www.instagram.com/reel/Dg5Q0k_hZqY/',
-          quantity: 500,
+          quantity: 50,
         }),
       }),
       belowMinRes.res,

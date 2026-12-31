@@ -36,11 +36,11 @@ export const DELIVERY_CURVE_PROFILES: readonly DeliveryCurveProfile[] = [
     key: 'natural',
     label: 'Natural Organic',
     shortLabel: 'Natural',
-    tagline: 'Balanced waves with subtle variation',
-    durationLabel: '~1 hour',
+    tagline: 'Organic waves (~100–120) every ~10 mins',
+    durationLabel: '~100–120 / 10m',
     badge: 'Recommended',
-    weights: [0.18, 0.22, 0.19, 0.21, 0.2],
-    defaultIntervalMinutes: 15,
+    weights: [0.95, 1.08, 0.99, 1.12, 0.96, 1.11, 1.02, 1.14, 1.03],
+    defaultIntervalMinutes: 10,
     defaultJitterPercent: 15,
   },
   {
@@ -225,7 +225,51 @@ export function planOrderBatches(params: {
       ];
     }
 
-    const quantities = distributeWeightedQuantities(totalQty, profile.weights, minQty);
+    const rawBatchSize = Math.floor(params.batchSize ?? 0);
+    const shouldScaleEvenByBatchSize =
+      (params.curve === 'natural' || params.curve === 'steady_drip') &&
+      rawBatchSize > 0;
+    const maxWavesByMin = Math.max(1, Math.floor(totalQty / minQty));
+    const effectiveJitter = clampInt(
+      params.jitterPercent ?? profile.defaultJitterPercent,
+      0,
+      MAX_BATCH_JITTER_PERCENT
+    );
+    let effectiveWeights = profile.weights;
+    if (shouldScaleEvenByBatchSize) {
+      if (params.curve === 'natural' && effectiveJitter > 0) {
+        // When batchSize is close to minQty (e.g. both 100), leave ~11% headroom via exact integer math
+        // so waves vary organically (~101–122) instead of flat identical 100s.
+        const desiredBase = Math.max(minQty, rawBatchSize);
+        const targetAvgWave =
+          desiredBase <= Math.floor((minQty * 105) / 100)
+            ? Math.ceil((minQty * 111) / 100)
+            : desiredBase;
+        const waveCount = Math.min(
+          MAX_BATCHES_PER_ORDER,
+          maxWavesByMin,
+          Math.max(1, Math.floor(totalQty / targetAvgWave))
+        );
+        const naturalPattern = [0.95, 1.08, 0.99, 1.12, 0.96, 1.11, 1.02, 1.14, 1.03];
+        effectiveWeights = Array.from(
+          { length: waveCount },
+          (_, idx) => naturalPattern[idx % naturalPattern.length]
+        );
+      } else {
+        effectiveWeights = Array.from(
+          {
+            length: Math.min(
+              MAX_BATCHES_PER_ORDER,
+              maxWavesByMin,
+              Math.max(1, Math.ceil(totalQty / Math.max(minQty, rawBatchSize)))
+            ),
+          },
+          () => 1
+        );
+      }
+    }
+
+    const quantities = distributeWeightedQuantities(totalQty, effectiveWeights, minQty);
     if (quantities.length <= 1) {
       return [
         {
@@ -245,20 +289,25 @@ export function planOrderBatches(params: {
 
     // Subtle organic size variation for the 'natural' curve while keeping exact sum and minQty
     if (params.curve === 'natural' && jitterPct > 0 && quantities.length >= 2) {
-      for (let i = 0; i < quantities.length; i += 2) {
-        if (i + 1 >= quantities.length) break;
-        const a = quantities[i];
-        const b = quantities[i + 1];
-        const maxSwing = Math.min(
-          Math.floor((a * jitterPct) / 100),
-          Math.max(0, a - minQty),
-          Math.floor((b * jitterPct) / 100),
-          Math.max(0, b - minQty)
-        );
-        if (maxSwing <= 0) continue;
-        const delta = Math.round((rng() * 2 - 1) * maxSwing);
-        quantities[i] = a + delta;
-        quantities[i + 1] = b - delta;
+      const capSwingPct = Math.min(jitterPct, 20);
+      for (let pass = 0; pass < 2; pass++) {
+        const offset = pass % 2;
+        for (let i = offset; i < quantities.length - 1; i += 2) {
+          const a = quantities[i];
+          const b = quantities[i + 1];
+          const deltaRange = Math.min(
+            Math.floor((a * capSwingPct) / 100),
+            Math.floor((b * capSwingPct) / 100)
+          );
+          if (deltaRange <= 0) continue;
+          const desired = Math.round((rng() * 2 - 1) * deltaRange);
+          const minDelta = Math.max(-(a - minQty), -(deltaRange));
+          const maxDelta = Math.min(b - minQty, deltaRange);
+          if (minDelta > maxDelta) continue;
+          const delta = Math.max(minDelta, Math.min(maxDelta, desired));
+          quantities[i] = a + delta;
+          quantities[i + 1] = b - delta;
+        }
       }
     }
 
@@ -417,6 +466,7 @@ export function buildCurvePreviewPoints(params: {
   curve: DeliveryCurveKey;
   totalQuantity: number;
   minQuantity?: number | null;
+  batchSize?: number | null;
   intervalMinutes?: number | null;
   jitterPercent?: number | null;
 }): CurvePreviewPoint[] {
@@ -425,6 +475,7 @@ export function buildCurvePreviewPoints(params: {
   const planned = planOrderBatches({
     totalQuantity: safeTotal,
     curve: params.curve,
+    batchSize: params.batchSize,
     minQuantity: params.minQuantity,
     intervalMinutes: params.intervalMinutes,
     jitterPercent: params.jitterPercent,
@@ -448,4 +499,204 @@ export function formatOffsetLabel(offsetMinutes: number): string {
   if (offsetMinutes < 60) return `+${offsetMinutes}m`;
   const hrs = offsetMinutes / 60;
   return Number.isInteger(hrs) ? `+${hrs}h` : `+${hrs.toFixed(1)}h`;
+}
+
+export interface OrderGraphSourceBatch {
+  batchIndex: number;
+  totalBatches: number;
+  quantity: number;
+  scheduledAt: string;
+  status: string;
+  remains: number;
+  completedQuantity: number;
+}
+
+export interface OrderGraphPoint {
+  waveIndex: number;
+  totalWaves: number;
+  targetQuantity: number;
+  cumulativeTarget: number;
+  completedQuantity: number;
+  cumulativeCompleted: number;
+  scheduledAt: string;
+  offsetMinutes: number;
+  status: 'scheduled' | 'delivering' | 'completed' | 'partial' | 'failed' | 'cancelled';
+}
+
+function mapBatchStatusToCustomer(
+  rawStatus: string,
+  orderStatus: string
+): OrderGraphPoint['status'] {
+  if (orderStatus === 'Completed' && rawStatus !== 'cancelled' && rawStatus !== 'failed') {
+    return 'completed';
+  }
+  switch (rawStatus) {
+    case 'completed':
+      return 'completed';
+    case 'dispatching':
+    case 'dispatched':
+      return 'delivering';
+    case 'partial':
+      return 'partial';
+    case 'failed':
+      return 'failed';
+    case 'cancelled':
+      return 'cancelled';
+    default:
+      return 'scheduled';
+  }
+}
+
+/**
+ * Builds a customer-safe delivery growth graph timeline for any order.
+ * Never includes provider IDs, costs, profits, or internal error details.
+ * Guarantees that completed orders trace the exact chosen curve shape up to 100%.
+ */
+export function buildCustomerOrderGraphPoints(params: {
+  order: {
+    quantity: number;
+    remains: number;
+    completedQuantity?: number;
+    status: string;
+    createdAt: string;
+    deliveryCurve?: DeliveryCurveKey | null;
+  };
+  batches?: OrderGraphSourceBatch[];
+  minWaveQuantity?: number | null;
+}): OrderGraphPoint[] {
+  const { order } = params;
+  const totalQty = Math.max(1, Math.floor(order.quantity || 1));
+  const orderCreatedMs = Date.parse(order.createdAt) || Date.now();
+  const isOrderCompleted = order.status === 'Completed';
+  const isOrderFailed = order.status === 'Failed';
+  const isOrderCancelled = order.status === 'Cancelled';
+
+  if (params.batches && params.batches.length > 0) {
+    const sorted = [...params.batches].sort((a, b) => a.batchIndex - b.batchIndex);
+    const baseMs = Date.parse(sorted[0].scheduledAt) || orderCreatedMs;
+    const totalWaves = sorted.length;
+    let cumulativeTarget = 0;
+    let cumulativeCompleted = 0;
+
+    return sorted.map((b, idx) => {
+      const targetQuantity = Math.max(0, Math.floor(b.quantity));
+      cumulativeTarget += targetQuantity;
+
+      const status = mapBatchStatusToCustomer(b.status, order.status);
+      let completedQuantity = 0;
+      if (status === 'completed' || isOrderCompleted) {
+        completedQuantity =
+          status === 'cancelled' || status === 'failed'
+            ? Math.max(0, Math.min(targetQuantity, Math.floor(b.completedQuantity || 0)))
+            : targetQuantity;
+      } else if (status === 'delivering' || status === 'partial') {
+        const reported = Math.floor(b.completedQuantity || 0);
+        const fromRemains = Math.max(0, targetQuantity - Math.max(0, Math.floor(b.remains || 0)));
+        completedQuantity = Math.max(0, Math.min(targetQuantity, Math.max(reported, fromRemains)));
+      }
+      cumulativeCompleted += completedQuantity;
+
+      const schedMs = Date.parse(b.scheduledAt) || baseMs;
+      const offsetMinutes = idx === 0 ? 0 : Math.max(0, Math.round((schedMs - baseMs) / 60_000));
+
+      return {
+        waveIndex: idx + 1,
+        totalWaves,
+        targetQuantity,
+        cumulativeTarget,
+        completedQuantity,
+        cumulativeCompleted,
+        scheduledAt: b.scheduledAt,
+        offsetMinutes,
+        status,
+      };
+    });
+  }
+
+  // Fallback for direct orders or historical orders without batch rows
+  const curveKey: DeliveryCurveKey = isValidDeliveryCurveKey(order.deliveryCurve)
+    ? order.deliveryCurve
+    : 'direct';
+  const totalCompleted = isOrderCompleted
+    ? totalQty
+    : isOrderFailed || isOrderCancelled
+      ? Math.max(0, Math.min(totalQty, Math.floor(order.completedQuantity ?? 0)))
+      : Math.max(
+          0,
+          Math.min(
+            totalQty,
+            typeof order.completedQuantity === 'number' && order.completedQuantity > 0
+              ? Math.floor(order.completedQuantity)
+              : totalQty - Math.max(0, Math.floor(order.remains || 0))
+          )
+        );
+
+  if (curveKey === 'direct') {
+    const status: OrderGraphPoint['status'] = isOrderCompleted
+      ? 'completed'
+      : isOrderFailed
+        ? 'failed'
+        : isOrderCancelled
+          ? 'cancelled'
+          : order.status === 'Partial'
+            ? 'partial'
+            : totalCompleted > 0 || order.status === 'In Progress' || order.status === 'Processing'
+              ? 'delivering'
+              : 'scheduled';
+    return [
+      {
+        waveIndex: 1,
+        totalWaves: 1,
+        targetQuantity: totalQty,
+        cumulativeTarget: totalQty,
+        completedQuantity: totalCompleted,
+        cumulativeCompleted: totalCompleted,
+        scheduledAt: new Date(orderCreatedMs).toISOString(),
+        offsetMinutes: 0,
+        status,
+      },
+    ];
+  }
+
+  const preview = buildCurvePreviewPoints({
+    curve: curveKey,
+    totalQuantity: totalQty,
+    minQuantity: params.minWaveQuantity && params.minWaveQuantity > 0 ? params.minWaveQuantity : 100,
+  });
+  let remainingDelivered = totalCompleted;
+  let cumulativeCompleted = 0;
+
+  return preview.map((pt, idx) => {
+    const completedQuantity = isOrderCompleted
+      ? pt.quantity
+      : Math.max(0, Math.min(pt.quantity, remainingDelivered));
+    remainingDelivered = Math.max(0, remainingDelivered - completedQuantity);
+    cumulativeCompleted += completedQuantity;
+
+    const status: OrderGraphPoint['status'] = isOrderCompleted
+      ? 'completed'
+      : isOrderFailed && completedQuantity === 0
+        ? 'failed'
+        : isOrderCancelled && completedQuantity === 0
+          ? 'cancelled'
+          : completedQuantity >= pt.quantity
+            ? 'completed'
+            : completedQuantity > 0
+              ? 'delivering'
+              : idx === 0 && (order.status === 'In Progress' || order.status === 'Processing')
+                ? 'delivering'
+                : 'scheduled';
+
+    return {
+      waveIndex: pt.batchIndex,
+      totalWaves: preview.length,
+      targetQuantity: pt.quantity,
+      cumulativeTarget: pt.cumulativeQuantity,
+      completedQuantity,
+      cumulativeCompleted,
+      scheduledAt: new Date(orderCreatedMs + pt.offsetMinutes * 60_000).toISOString(),
+      offsetMinutes: pt.offsetMinutes,
+      status,
+    };
+  });
 }

@@ -147,6 +147,18 @@ export interface OrderBatchRecord {
   updatedAt: string;
 }
 
+export interface CustomerOrderGraphPoint {
+  waveIndex: number;
+  totalWaves: number;
+  targetQuantity: number;
+  cumulativeTarget: number;
+  completedQuantity: number;
+  cumulativeCompleted: number;
+  scheduledAt: string;
+  offsetMinutes: number;
+  status: 'scheduled' | 'delivering' | 'completed' | 'partial' | 'failed' | 'cancelled';
+}
+
 export interface SmmOrder {
   id: number;
   uid?: string;

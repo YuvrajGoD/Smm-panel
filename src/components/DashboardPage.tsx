@@ -1,5 +1,7 @@
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  Activity,
   AlertCircle,
   Check,
   ChevronDown,
@@ -9,7 +11,6 @@ import {
   EyeOff,
   Globe,
   KeyRound,
-  Layers,
   LifeBuoy,
   ListOrdered,
   Loader2,
@@ -19,6 +20,7 @@ import {
   PlusCircle,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldCheck,
   Wallet,
   X,
@@ -29,9 +31,16 @@ import { GoogleSignInButton } from './GoogleSignInButton';
 import { AddFundsPanel } from './AddFundsPanel';
 import { AnimatedInteger, InstagramLogo, MoneyAmount, PlatformMark } from './BrandIcons';
 import { DeliveryCurvePicker } from './DeliveryCurvePicker';
+import { OrderGrowthGraph } from './OrderGrowthGraph';
 import { OfferPrice } from './OfferPrice';
-import { OrganicRatioAdvisor } from './OrganicRatioAdvisor';
-import type { CurrencyCode, OrderStatus, OrderStatusHistoryItem, SmmOrder, SupportTicket } from '../types/smm';
+import type {
+  CurrencyCode,
+  CustomerOrderGraphPoint,
+  OrderStatus,
+  OrderStatusHistoryItem,
+  SmmOrder,
+  SupportTicket,
+} from '../types/smm';
 import { getDeliveryCurveProfile, type DeliveryCurveKey } from '../utils/batchPlanner';
 import {
   calculateCompareAtOriginalPrice,
@@ -45,22 +54,20 @@ import {
   getEffectiveMinQuantity,
   getServicePricingSummary,
   maskApiKey,
-  parseMassOrderLines,
   type TicketTabBucket,
   validateNewOrder,
 } from '../utils/panelLogic';
 import { safeHttpsUrl } from '../utils/paymentLogic';
 
-type DashTab = 'new' | 'mass' | 'orders' | 'funds' | 'tickets' | 'child' | 'account';
-const VALID_TABS = new Set<DashTab>(['new', 'mass', 'orders', 'funds', 'tickets', 'child', 'account']);
+type DashTab = 'new' | 'orders' | 'funds' | 'tickets' | 'child' | 'account';
+const VALID_TABS = new Set<DashTab>(['new', 'orders', 'funds', 'tickets', 'child', 'account']);
 const TAB_ORDER: Record<DashTab, number> = {
   new: 0,
   funds: 1,
   orders: 2,
-  mass: 3,
-  tickets: 4,
-  child: 5,
-  account: 6,
+  tickets: 3,
+  child: 4,
+  account: 5,
 };
 
 const SIGNED_OUT_TAB_META: Record<
@@ -82,14 +89,8 @@ const SIGNED_OUT_TAB_META: Record<
   orders: {
     badge: 'Orders History',
     title: 'Track Your Live Orders',
-    subtitle: 'Sign in with Google to view delivery progress, refill warranty, and complete order history.',
+    subtitle: 'Sign in with Google to view delivery progress, growth graph, refill warranty, and complete order history.',
     icon: ListOrdered,
-  },
-  mass: {
-    badge: 'Mass Order',
-    title: 'Submit Bulk Orders',
-    subtitle: 'Sign in with Google to queue multiple Instagram orders in one fast batch.',
-    icon: Layers,
   },
   tickets: {
     badge: 'Support',
@@ -114,7 +115,6 @@ const SIGNED_OUT_TAB_META: Record<
 const DASHBOARD_COOLDOWN_KEYS = [
   'api_key_regenerate',
   'new_order',
-  'mass_order',
   'order_refill',
   'order_cancel',
   'ticket_create',
@@ -157,7 +157,6 @@ export const DashboardPage: React.FC = () => {
     navigate,
     logout,
     placeOrder,
-    placeMassOrders,
     requestRefill,
     regenerateApiKey,
     createTicket,
@@ -227,17 +226,13 @@ export const DashboardPage: React.FC = () => {
   const [orderError, setOrderError] = useState('');
   const [submittingOrder, setSubmittingOrder] = useState(false);
 
-  // Mass Order State
-  const [massText, setMassText] = useState('');
-  const [submittingMass, setSubmittingMass] = useState(false);
-  const massParsed = useMemo(() => parseMassOrderLines(massText, catalogServices), [massText, catalogServices]);
-
   // Orders Filter & Tracking Modal
   const [statusFilter, setStatusFilter] = useState<'All' | OrderStatus>('All');
   const [orderSearch, setOrderSearch] = useState('');
   const [actingOrderId, setActingOrderId] = useState<number | null>(null);
   const [detailOrder, setDetailOrder] = useState<SmmOrder | null>(null);
   const [detailHistory, setDetailHistory] = useState<OrderStatusHistoryItem[]>([]);
+  const [detailGraphPoints, setDetailGraphPoints] = useState<CustomerOrderGraphPoint[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
 
@@ -269,6 +264,7 @@ export const DashboardPage: React.FC = () => {
   const [apiKeyJustRotated, setApiKeyJustRotated] = useState(false);
   const [rotatingApiKey, setRotatingApiKey] = useState(false);
   const [servicePickerOpen, setServicePickerOpen] = useState(false);
+  const [serviceSearch, setServiceSearch] = useState('');
   const servicePickerRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const lastAutoSyncRef = useRef<number>(0);
@@ -280,6 +276,17 @@ export const DashboardPage: React.FC = () => {
     [orders]
   );
 
+  const filteredPickerServices = useMemo(() => {
+    const q = serviceSearch.trim().toLowerCase();
+    if (!q) return catalogServices;
+    return catalogServices.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        String(s.id).includes(q) ||
+        s.category.toLowerCase().includes(q)
+    );
+  }, [catalogServices, serviceSearch]);
+
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) {
@@ -289,8 +296,13 @@ export const DashboardPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!servicePickerOpen) return;
+    if (!servicePickerOpen) {
+      setServiceSearch('');
+      return;
+    }
     const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-service-picker-sheet="true"]')) return;
       if (servicePickerRef.current && !servicePickerRef.current.contains(e.target as Node)) {
         setServicePickerOpen(false);
       }
@@ -376,7 +388,6 @@ export const DashboardPage: React.FC = () => {
 
   const authGoogleCooldown = getRemaining('auth_google');
   const orderCooldown = getRemaining('new_order');
-  const massCooldown = getRemaining('mass_order');
   const refillCooldown = getRemaining('order_refill');
   const ticketCooldown = getRemaining('ticket_create');
   const replyCooldown = getRemaining('ticket_reply');
@@ -545,41 +556,6 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
-  const handleMassSubmit = async () => {
-    const validLines = massParsed.lines.filter((l) => !l.error);
-    if (validLines.length === 0) {
-      toast('Fix malformed lines before submitting.', 'error');
-      return;
-    }
-    const items = validLines
-      .map((line) => {
-        const svc = catalogServices.find((s) => s.id === line.serviceId);
-        return svc ? { service: svc, link: line.link, quantity: line.quantity } : null;
-      })
-      .filter((item): item is NonNullable<typeof item> => item !== null);
-    if (items.length === 0) {
-      toast('No valid services found in batch.', 'error');
-      return;
-    }
-    const check = consume('mass_order');
-    if (!check.allowed) {
-      toast(check.message || 'Please wait before placing another mass batch.', 'error');
-      return;
-    }
-    setSubmittingMass(true);
-    try {
-      const res = await placeMassOrders(items);
-      if (!res.ok) {
-        toast(res.error || 'Insufficient balance for mass order batch.', 'error');
-        return;
-      }
-      setMassText('');
-      selectTab('orders');
-    } finally {
-      setSubmittingMass(false);
-    }
-  };
-
   const deferredOrderSearch = useDeferredValue(orderSearch);
   const visibleOrders = useMemo(
     () =>
@@ -667,6 +643,7 @@ export const DashboardPage: React.FC = () => {
   const handleOpenOrderDetails = async (order: SmmOrder, skipAutoSync = false) => {
     setDetailOrder(order);
     setDetailHistory([]);
+    setDetailGraphPoints([]);
     setDetailError('');
     setDetailLoading(true);
     try {
@@ -680,6 +657,7 @@ export const DashboardPage: React.FC = () => {
       if (res.ok && res.order) {
         setDetailOrder(res.order);
         setDetailHistory(res.history ?? []);
+        setDetailGraphPoints(res.graphPoints ?? []);
       } else {
         setDetailError(res.error || 'Could not load order tracking history.');
       }
@@ -1076,7 +1054,6 @@ export const DashboardPage: React.FC = () => {
               { id: 'new', label: 'New Order', shortLabel: 'Order', icon: PlusCircle },
               { id: 'funds', label: 'Add Funds', shortLabel: 'Funds', icon: Wallet },
               { id: 'orders', label: 'Orders History', shortLabel: 'Orders', icon: ListOrdered },
-              { id: 'mass', label: 'Mass Order', shortLabel: 'Mass', icon: Layers },
               { id: 'tickets', label: 'Support Tickets', shortLabel: 'Support', icon: MessageSquare },
               { id: 'child', label: 'Child Panel', shortLabel: 'Panel', icon: Globe },
               { id: 'account', label: 'API & Account', shortLabel: 'API', icon: KeyRound },
@@ -1206,95 +1183,226 @@ export const DashboardPage: React.FC = () => {
                     </div>
                   </button>
 
-                  {/* Collapsible Visual Service Card Picker (Bottom Sheet on mobile, Dropdown on desktop) */}
+                  {/* Desktop Dropdown */}
                   {servicePickerOpen && (
-                    <>
-                      <div
-                        className="anim-backdrop-enter sm:hidden fixed inset-0 z-40 bg-slate-950/60"
-                        aria-hidden="true"
-                        onClick={() => setServicePickerOpen(false)}
-                      />
-                      <div
-                        role="listbox"
-                        aria-label="Instagram services"
-                        className="anim-sheet-up fixed inset-x-3 bottom-20 z-50 sm:anim-panel-enter sm:absolute sm:inset-x-0 sm:bottom-auto sm:top-full sm:mt-2 sm:z-30 rounded-3xl sm:rounded-2xl border border-violet-200/90 bg-white shadow-2xl shadow-slate-950/25 p-3 sm:p-2.5 space-y-2 max-h-[66vh] overflow-y-auto overscroll-contain"
-                      >
-                        <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-slate-200 sm:hidden" aria-hidden="true" />
-                        <div className="px-2 pt-0.5 pb-1 flex items-center justify-between text-[11px] font-bold text-slate-500">
-                          <span>{catalogServices.length} Active Instagram Services · 50% OFF</span>
-                          <button
-                            type="button"
-                            onClick={() => setServicePickerOpen(false)}
-                            className="min-h-[44px] inline-flex items-center text-violet-700 hover:underline cursor-pointer px-3"
-                          >
-                            Close
-                          </button>
-                        </div>
-                        {catalogServices.map((s) => {
-                          const active = s.id === selectedService.id;
-                          const sMin = getEffectiveMinQuantity(s);
-                          const sPricing = getServicePricingSummary(s);
-                          return (
-                            <button
-                              key={s.id}
-                              type="button"
-                              role="option"
-                              aria-selected={active}
-                              onClick={() => {
-                                setServiceId(s.id);
-                                setQuantityValue(sMin);
-                                setServicePickerOpen(false);
-                              }}
-                              className={`anim-press w-full text-left rounded-2xl border p-3.5 flex flex-col justify-between gap-2 cursor-pointer ${
-                                active
-                                  ? 'border-violet-500 bg-gradient-to-br from-violet-50 via-white to-fuchsia-50/40 ring-2 ring-violet-500/20 shadow-xs'
-                                  : 'border-slate-200/90 bg-slate-50/70 hover:bg-white hover:border-violet-300'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-violet-700">
-                                  <InstagramLogo size={16} title="" />
-                                  <span>#{s.id}</span>
-                                  {active && (
-                                    <span className="ml-1 inline-flex items-center justify-center h-4 w-4 rounded-full bg-violet-600 text-white">
-                                      <Check className="h-2.5 w-2.5" aria-hidden="true" />
-                                    </span>
-                                  )}
-                                </span>
-                                <OfferPrice
-                                  priceInr={sPricing.minOrderPriceInr}
-                                  currency={currency}
-                                  size="sm"
-                                  layout="inline"
-                                  align="right"
-                                  suffix={`min ${s.min.toLocaleString()}`}
-                                  priceClassName="text-violet-700"
-                                />
-                              </div>
-                              <div className="text-xs sm:text-sm font-bold text-slate-900 leading-snug">
-                                {s.name}
-                              </div>
-                              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 tabular-nums pt-1 border-t border-slate-200/60">
-                                <span>
-                                  Rate:{' '}
-                                  <span className="line-through text-slate-400">
-                                    {formatCurrency(sPricing.originalRatePer1kInr, currency)}
-                                  </span>{' '}
-                                  <strong className="text-slate-900">
-                                    {formatCurrency(sPricing.ratePer1kInr, currency)}
-                                  </strong>{' '}
-                                  / 1k
-                                </span>
-                                <span className="font-semibold text-violet-700">
-                                  {active ? 'Selected' : 'Select'}
-                                </span>
-                              </div>
-                            </button>
-                          );
-                        })}
+                    <div
+                      role="listbox"
+                      aria-label="Instagram services"
+                      className="hidden sm:block anim-panel-enter sm:absolute sm:inset-x-0 sm:top-full sm:mt-2 sm:z-30 rounded-2xl border border-violet-200/90 bg-white shadow-2xl shadow-slate-950/20 p-2.5 space-y-2 max-h-[60vh] overflow-y-auto overscroll-contain"
+                    >
+                      <div className="px-2 pt-0.5 pb-1 flex items-center justify-between text-[11px] font-bold text-slate-500">
+                        <span>{catalogServices.length} Active Instagram Services · 50% OFF</span>
+                        <button
+                          type="button"
+                          onClick={() => setServicePickerOpen(false)}
+                          className="text-violet-700 hover:underline cursor-pointer px-2 py-1"
+                        >
+                          Close
+                        </button>
                       </div>
-                    </>
+                      {catalogServices.map((s) => {
+                        const active = s.id === selectedService.id;
+                        const sMin = getEffectiveMinQuantity(s);
+                        const sPricing = getServicePricingSummary(s);
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            role="option"
+                            aria-selected={active}
+                            onClick={() => {
+                              setServiceId(s.id);
+                              setQuantityValue(sMin);
+                              setServicePickerOpen(false);
+                            }}
+                            className={`anim-press w-full text-left rounded-2xl border p-3.5 flex flex-col justify-between gap-2 cursor-pointer ${
+                              active
+                                ? 'border-violet-500 bg-gradient-to-br from-violet-50 via-white to-fuchsia-50/40 ring-2 ring-violet-500/20 shadow-xs'
+                                : 'border-slate-200/90 bg-slate-50/70 hover:bg-white hover:border-violet-300'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-violet-700">
+                                <InstagramLogo size={16} title="" />
+                                <span>#{s.id}</span>
+                                {active && (
+                                  <span className="ml-1 inline-flex items-center justify-center h-4 w-4 rounded-full bg-violet-600 text-white">
+                                    <Check className="h-2.5 w-2.5" aria-hidden="true" />
+                                  </span>
+                                )}
+                              </span>
+                              <OfferPrice
+                                priceInr={sPricing.minOrderPriceInr}
+                                currency={currency}
+                                size="sm"
+                                layout="inline"
+                                align="right"
+                                suffix={`min ${s.min.toLocaleString()}`}
+                                priceClassName="text-violet-700"
+                              />
+                            </div>
+                            <div className="text-sm font-bold text-slate-900 leading-snug">
+                              {s.name}
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 tabular-nums pt-1 border-t border-slate-200/60">
+                              <span>
+                                Rate:{' '}
+                                <span className="line-through text-slate-400">
+                                  {formatCurrency(sPricing.originalRatePer1kInr, currency)}
+                                </span>{' '}
+                                <strong className="text-slate-900">
+                                  {formatCurrency(sPricing.ratePer1kInr, currency)}
+                                </strong>{' '}
+                                / 1k
+                              </span>
+                              <span className="font-semibold text-violet-700">
+                                {active ? 'Selected' : 'Select'}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
+
+                  {/* Mobile Edge-to-Edge Portaled Bottom Sheet */}
+                  {servicePickerOpen &&
+                    typeof document !== 'undefined' &&
+                    createPortal(
+                      <div
+                        className="sm:hidden fixed inset-0 z-50 flex items-end bg-slate-950/60 backdrop-blur-[2px] anim-backdrop-enter"
+                        onClick={() => setServicePickerOpen(false)}
+                      >
+                        <div
+                          role="listbox"
+                          aria-label="Choose Instagram service"
+                          data-service-picker-sheet="true"
+                          onClick={(e) => e.stopPropagation()}
+                          className="anim-sheet-up w-full rounded-t-3xl bg-white border-t border-slate-200 shadow-2xl flex flex-col max-h-[85vh] overflow-hidden"
+                        >
+                          <div className="shrink-0 px-4 pt-2.5 pb-3 border-b border-slate-100 bg-white space-y-3">
+                            <div className="mx-auto h-1.5 w-12 rounded-full bg-slate-200" aria-hidden="true" />
+                            <div className="flex items-center justify-between gap-3">
+                              <div>
+                                <h3 className="text-base font-extrabold text-slate-900">Choose Service</h3>
+                                <p className="text-xs text-slate-500">
+                                  {catalogServices.length} Instagram services · 50% OFF active
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setServicePickerOpen(false)}
+                                aria-label="Close service picker"
+                                className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                              >
+                                <X className="h-5 w-5" aria-hidden="true" />
+                              </button>
+                            </div>
+                            <div className="relative">
+                              <Search className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+                              <input
+                                type="search"
+                                value={serviceSearch}
+                                onChange={(e) => setServiceSearch(e.target.value)}
+                                placeholder="Search by name, #ID, or category..."
+                                className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-9 py-2 text-sm text-slate-900 focus:outline-none focus:border-violet-500 focus:bg-white"
+                              />
+                              {serviceSearch && (
+                                <button
+                                  type="button"
+                                  onClick={() => setServiceSearch('')}
+                                  aria-label="Clear search"
+                                  className="absolute right-1.5 top-1/2 -translate-y-1/2 h-9 w-9 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                                >
+                                  <X className="h-4 w-4" aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex-1 overflow-y-auto overscroll-contain p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-2.5">
+                            {filteredPickerServices.length === 0 ? (
+                              <div className="py-10 text-center space-y-2">
+                                <p className="text-sm font-semibold text-slate-600">No matching services found</p>
+                                <button
+                                  type="button"
+                                  onClick={() => setServiceSearch('')}
+                                  className="min-h-[44px] px-4 rounded-xl bg-violet-50 text-violet-700 text-sm font-bold cursor-pointer"
+                                >
+                                  Show all services
+                                </button>
+                              </div>
+                            ) : (
+                              filteredPickerServices.map((s) => {
+                                const active = s.id === selectedService.id;
+                                const sMin = getEffectiveMinQuantity(s);
+                                const sPricing = getServicePricingSummary(s);
+                                return (
+                                  <button
+                                    key={s.id}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={active}
+                                    onClick={() => {
+                                      setServiceId(s.id);
+                                      setQuantityValue(sMin);
+                                      setServicePickerOpen(false);
+                                    }}
+                                    className={`anim-press w-full min-h-[76px] text-left rounded-2xl border p-4 flex flex-col justify-between gap-2.5 cursor-pointer ${
+                                      active
+                                        ? 'border-violet-500 bg-gradient-to-br from-violet-50 via-white to-fuchsia-50/40 ring-2 ring-violet-500/20 shadow-sm'
+                                        : 'border-slate-200 bg-slate-50/70 active:bg-violet-50/40'
+                                    }`}
+                                  >
+                                    <div className="flex items-start justify-between gap-3">
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5 text-xs font-mono font-bold text-violet-700">
+                                          <InstagramLogo size={16} title="" />
+                                          <span>#{s.id}</span>
+                                          <span aria-hidden="true" className="text-slate-300">·</span>
+                                          <span className="font-sans font-semibold text-slate-500">{s.avgTime}</span>
+                                          {active && (
+                                            <span className="ml-1 inline-flex items-center justify-center h-4 w-4 rounded-full bg-violet-600 text-white">
+                                              <Check className="h-2.5 w-2.5" aria-hidden="true" />
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-sm font-bold text-slate-900 leading-snug mt-1">
+                                          {s.name}
+                                        </div>
+                                      </div>
+                                      <div className="shrink-0 text-right">
+                                        <div className="text-[11px] font-semibold text-slate-500">Starts at</div>
+                                        <OfferPrice
+                                          priceInr={sPricing.minOrderPriceInr}
+                                          currency={currency}
+                                          size="sm"
+                                          layout="stacked"
+                                          align="right"
+                                          priceClassName="text-violet-700"
+                                        />
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2 text-xs text-slate-600 tabular-nums pt-2 border-t border-slate-200/70">
+                                      <span>
+                                        <span className="font-semibold text-slate-800">
+                                          {formatCurrency(sPricing.ratePer1kInr, currency)}
+                                        </span>{' '}
+                                        / 1k · Min {s.min.toLocaleString()}
+                                      </span>
+                                      <span className="font-bold text-violet-700">
+                                        {active ? 'Selected' : 'Tap to select'}
+                                      </span>
+                                    </div>
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
+                      </div>,
+                      document.body
+                    )}
                 </div>
 
                 {/* Highly Visible Minimum Order Cost Summary */}
@@ -1513,36 +1621,6 @@ export const DashboardPage: React.FC = () => {
                   />
                 )}
 
-                <OrganicRatioAdvisor
-                  selectedService={selectedService}
-                  quantity={orderQty}
-                  catalogServices={catalogServices}
-                  currency={currency}
-                  onSelectCompanion={(nextServiceId, recommendedQty) => {
-                    const targetSvc = catalogServices.find((s) => s.id === nextServiceId);
-                    if (!targetSvc) return;
-                    const safeMin = getEffectiveMinQuantity(targetSvc);
-                    const nextQty = Math.max(safeMin, Math.min(targetSvc.max, recommendedQty));
-                    setServiceId(nextServiceId);
-                    setOrderQty(nextQty);
-                    setOrderQtyRaw(String(nextQty));
-                    setOrderError('');
-                    toast(`Loaded ${nextQty.toLocaleString()} × ${targetSvc.name}`, 'info');
-                  }}
-                  onLoadMassBundle={(bundle) => {
-                    const targetLink = orderLink.trim() || 'https://www.instagram.com/reel/YOUR_REEL_CODE/';
-                    const lines = bundle.map((item) => `${item.serviceId} | ${targetLink} | ${item.quantity}`);
-                    setMassText(lines.join('\n'));
-                    selectTab('mass', { scroll: true });
-                    toast(
-                      orderLink.trim()
-                        ? `Loaded ${bundle.length}-part organic mix for your link into Mass Order.`
-                        : 'Loaded full organic mix — replace YOUR_REEL_CODE with your Instagram link.',
-                      'info'
-                    );
-                  }}
-                />
-
                 <button
                   type="submit"
                   disabled={submittingOrder || orderCooldown > 0 || qtyInvalid || insufficientForOrder}
@@ -1630,71 +1708,6 @@ export const DashboardPage: React.FC = () => {
               </div>
             </div>
             )
-          )}
-
-          {/* MASS ORDER */}
-          {tab === 'mass' && (
-            <div className="space-y-5">
-              <div>
-                <h2 className="text-xl font-extrabold text-slate-900">Mass Order Submission</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  One order per line using exact format: <code className="font-mono font-bold text-violet-700">service_id | link | quantity</code>
-                </p>
-              </div>
-
-              <textarea
-                rows={7}
-                value={massText}
-                onChange={(e) => setMassText(e.target.value)}
-                aria-label="Mass order lines"
-                className="w-full p-4 rounded-xl border border-slate-200 font-mono text-base sm:text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-violet-500"
-              />
-
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-slate-50 p-4 border border-slate-200">
-                <div className="flex items-center gap-6 text-xs">
-                  <span>Valid lines: <strong className="text-emerald-700 tabular-nums">{massParsed.validCount}</strong></span>
-                  <span>Errors: <strong className="text-red-700 tabular-nums">{massParsed.errorCount}</strong></span>
-                  <span>Total: <strong className="font-mono text-violet-700 tabular-nums">{formatCurrency(massParsed.totalChargeInr, currency)}</strong></span>
-                </div>
-                <button
-                  type="button"
-                  disabled={submittingMass || massCooldown > 0}
-                  onClick={() => void handleMassSubmit()}
-                  className="anim-press min-h-[44px] w-full sm:w-auto px-5 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed tabular-nums"
-                >
-                  {submittingMass
-                    ? 'Submitting Batch...'
-                    : formatCooldownLabel(`Place ${massParsed.validCount} Valid Orders`, massCooldown)}
-                </button>
-              </div>
-              {massCooldown > 0 && (
-                <p className="text-[11px] text-amber-700 tabular-nums">
-                  Mass order cooldown active — wait {massCooldown}s before submitting another batch.
-                </p>
-              )}
-
-              {massParsed.lines.length > 0 && (
-                <div className="space-y-2 text-xs">
-                  {massParsed.lines.map((line) => (
-                    <div
-                      key={line.lineNumber}
-                      className={`px-3.5 py-2 rounded-lg border flex items-center justify-between gap-3 ${
-                        line.error ? 'bg-red-50 border-red-200 text-red-700' : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                      }`}
-                    >
-                      <span className="truncate font-mono">
-                        Line {line.lineNumber}: {line.error ? line.error : `#${line.serviceId} · ${line.quantity.toLocaleString()} qty`}
-                      </span>
-                      {!line.error && (
-                        <span className="font-mono font-bold tabular-nums shrink-0">
-                          {formatCurrency(line.chargeInr, currency)}
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
           )}
 
           {/* ORDERS HISTORY */}
@@ -1829,10 +1842,10 @@ export const DashboardPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void handleOpenOrderDetails(o)}
-                          className="anim-press min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-slate-100 text-slate-800 text-xs font-bold hover:bg-slate-200 cursor-pointer"
+                          className="anim-press min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-violet-50 border border-violet-200 text-violet-700 text-xs font-bold hover:bg-violet-100 cursor-pointer"
                         >
-                          <Eye className="h-3.5 w-3.5" />
-                          <span>Details</span>
+                          <Activity className="h-3.5 w-3.5" />
+                          <span>View Graph</span>
                         </button>
                         <button
                           type="button"
@@ -1985,10 +1998,10 @@ export const DashboardPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => void handleOpenOrderDetails(o)}
-                            className="anim-press inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-100 text-slate-700 font-bold hover:bg-slate-200 cursor-pointer"
+                            className="anim-press inline-flex items-center gap-1 px-2.5 py-1 rounded bg-violet-50 border border-violet-200 text-violet-700 font-bold hover:bg-violet-100 cursor-pointer"
                           >
-                            <Eye className="h-3 w-3" />
-                            <span>Details</span>
+                            <Activity className="h-3 w-3" />
+                            <span>Graph &amp; Details</span>
                           </button>
                           <button
                             type="button"
@@ -2677,6 +2690,13 @@ export const DashboardPage: React.FC = () => {
                     </div>
                   )}
                 </div>
+
+                {/* Live / Completed Order Growth Graph */}
+                <OrderGrowthGraph
+                  order={detailOrder}
+                  points={detailGraphPoints}
+                  loading={detailLoading && detailGraphPoints.length === 0}
+                />
 
                 {/* Sync / Failure Notice */}
                 {(detailOrder.failureReason || detailOrder.lastSyncError || detailOrder.lastSyncedAt) && (

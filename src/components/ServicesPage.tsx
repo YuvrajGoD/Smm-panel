@@ -13,7 +13,6 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { usePanel } from '../context/PanelContext';
@@ -30,7 +29,6 @@ import {
 } from '../utils/panelLogic';
 import { InstagramLogo, PlatformMark } from './BrandIcons';
 import { OfferPrice } from './OfferPrice';
-import { OrganicRatioAdvisor } from './OrganicRatioAdvisor';
 
 export const ServicesPage: React.FC = () => {
   const { user, currency, detectedCountry, isManualCurrency, setCurrency, resetCurrencyToAuto, navigate, setLoginModalOpen, toast, catalogServices } = usePanel();
@@ -43,13 +41,13 @@ export const ServicesPage: React.FC = () => {
   const [showFilters, setShowFilters] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [activeService, setActiveService] = useState<SmmService | null>(null);
+  const [sheetQty, setSheetQty] = useState<number>(100);
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
-  const [showOrganicGuide, setShowOrganicGuide] = useState(false);
-  const [guideViewsQty, setGuideViewsQty] = useState<number>(1000);
-  const viewsBaseService = useMemo(
-    () => catalogServices.find((s) => s.id === 2068) ?? catalogServices[0],
-    [catalogServices]
-  );
+
+  const openServiceDetails = (svc: SmmService) => {
+    setActiveService(svc);
+    setSheetQty(Math.max(1, svc.min));
+  };
   const starterPriceInr = useMemo(
     () => getLowestStarterPriceInr(catalogServices),
     [catalogServices]
@@ -106,12 +104,12 @@ export const ServicesPage: React.FC = () => {
     toast(`Copied Service ID #${id}`, 'info');
   };
 
-  const handleOrderClick = (svcId: number) => {
+  const handleOrderClick = (svcId: number, qty?: number) => {
     if (!user) {
       setLoginModalOpen(true);
       return;
     }
-    navigate(`/dashboard?tab=new&service=${svcId}`);
+    navigate(qty && qty > 0 ? `/dashboard?tab=new&service=${svcId}&qty=${qty}` : `/dashboard?tab=new&service=${svcId}`);
   };
 
   return (
@@ -185,19 +183,6 @@ export const ServicesPage: React.FC = () => {
             <span className="font-bold text-slate-800 truncate">Active Catalog</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowOrganicGuide((v) => !v)}
-              aria-expanded={showOrganicGuide}
-              className={`anim-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer whitespace-nowrap ${
-                showOrganicGuide
-                  ? 'border-violet-300 bg-violet-50 text-violet-700'
-                  : 'border-slate-200 bg-white text-slate-700 hover:border-violet-300'
-              }`}
-            >
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Organic Ratio Guide</span>
-            </button>
             <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
               <button
                 type="button"
@@ -329,67 +314,6 @@ export const ServicesPage: React.FC = () => {
           </div>
         </div>
 
-        {viewsBaseService && !showOrganicGuide && (
-          <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-            <div className="flex items-start sm:items-center gap-2 text-slate-700 min-w-0">
-              <Sparkles className="h-3.5 w-3.5 text-violet-600 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
-              <span className="leading-snug">
-                <strong className="text-slate-900">Organic Mix Tip:</strong> For{' '}
-                <strong className="tabular-nums">1,000</strong> Views ({formatCurrency(viewsBaseService.ratePer1kInr, currency, currency === 'INR' ? 0 : 2)}), pair{' '}
-                <strong className="tabular-nums">~60</strong> Likes +{' '}
-                <strong className="tabular-nums">~10</strong> Reposts +{' '}
-                <strong className="tabular-nums">10</strong> Comments to look 100% real.
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowOrganicGuide(true)}
-              className="self-start sm:self-auto shrink-0 text-xs font-bold text-violet-700 hover:underline cursor-pointer"
-            >
-              Open Ratio Calculator →
-            </button>
-          </div>
-        )}
-
-        {showOrganicGuide && viewsBaseService && (
-          <div className="pt-2 border-t border-slate-100 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-bold text-slate-800">
-                Planning views? Adjust Views target to see how many Likes, Reposts &amp; Comments look 100% real:
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {[1000, 2500, 5000, 10000, 25000].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setGuideViewsQty(preset)}
-                    className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold border tabular-nums cursor-pointer ${
-                      guideViewsQty === preset
-                        ? 'bg-violet-600 border-violet-600 text-white'
-                        : 'bg-white border-slate-200 text-slate-700 hover:border-violet-300'
-                    }`}
-                  >
-                    {preset >= 1000 ? `${preset / 1000}K Views` : preset}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <OrganicRatioAdvisor
-              selectedService={viewsBaseService}
-              quantity={guideViewsQty}
-              catalogServices={catalogServices}
-              currency={currency}
-              onSelectCompanion={(svcId, qty) => {
-                if (!user) {
-                  setLoginModalOpen(true);
-                  return;
-                }
-                navigate(`/dashboard?tab=new&service=${svcId}&qty=${qty}`);
-              }}
-            />
-          </div>
-        )}
-
         {showFilters && (
           <div className="flex flex-wrap items-center gap-5 pt-2 border-t border-slate-100 text-xs font-semibold text-slate-700">
             <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -493,14 +417,27 @@ export const ServicesPage: React.FC = () => {
                       return (
                       <article
                         key={svc.id}
-                        className="anim-card-lift rounded-2xl border border-slate-200/90 bg-white p-5 flex flex-col justify-between gap-4 hover:border-violet-300"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => openServiceDetails(svc)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openServiceDetails(svc);
+                          }
+                        }}
+                        aria-label={`View details and pricing for ${svc.name}`}
+                        className="anim-card-lift rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5 flex flex-col justify-between gap-3.5 sm:gap-4 hover:border-violet-300 active:scale-[0.99] transition-transform cursor-pointer"
                       >
-                        <div className="space-y-3">
+                        <div className="space-y-2.5 sm:space-y-3">
                           <div className="flex items-center justify-between gap-2 text-xs">
                             <button
                               type="button"
-                              onClick={() => copyId(svc.id)}
-                              className="inline-flex items-center gap-1 min-h-[36px] px-1 -ml-1 font-mono font-bold text-violet-700 hover:underline cursor-pointer"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                copyId(svc.id);
+                              }}
+                              className="inline-flex items-center gap-1.5 min-h-[40px] px-1.5 -ml-1.5 font-mono font-bold text-violet-700 hover:underline cursor-pointer"
                               title="Copy Service ID"
                             >
                               <span>#{svc.id}</span>
@@ -511,7 +448,7 @@ export const ServicesPage: React.FC = () => {
                             </span>
                           </div>
 
-                          <h3 className="text-sm sm:text-[15px] font-bold text-slate-900 leading-snug">
+                          <h3 className="text-[15px] font-bold text-slate-900 leading-snug">
                             {svc.name}
                           </h3>
 
@@ -526,18 +463,15 @@ export const ServicesPage: React.FC = () => {
                             </span>
                           </div>
 
-                          <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
+                          <div className="flex items-center justify-between text-xs text-slate-500 pt-0.5">
                             <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
                               <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>{svc.refillLabel}</span>
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => setActiveService(svc)}
-                              className="min-h-[36px] px-2 -mr-2 font-bold text-violet-700 hover:underline cursor-pointer"
-                            >
-                              Details
-                            </button>
+                            <span className="inline-flex items-center gap-0.5 font-bold text-violet-700">
+                              <span>Tap for info</span>
+                              <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                            </span>
                           </div>
                         </div>
 
@@ -566,7 +500,10 @@ export const ServicesPage: React.FC = () => {
                           </div>
                           <button
                             type="button"
-                            onClick={() => handleOrderClick(svc.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOrderClick(svc.id);
+                            }}
                             className={`anim-press min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 ${
                               user
                                 ? 'bg-slate-900 text-white hover:bg-violet-600'
@@ -601,11 +538,18 @@ export const ServicesPage: React.FC = () => {
                         {group.items.map((svc) => {
                           const pricing = getServicePricingSummary(svc);
                           return (
-                          <tr key={svc.id} className="hover:bg-violet-50/40 transition-colors">
+                          <tr
+                            key={svc.id}
+                            onClick={() => openServiceDetails(svc)}
+                            className="hover:bg-violet-50/40 transition-colors cursor-pointer"
+                          >
                             <td className="py-3.5 px-5 font-mono text-xs font-bold text-violet-700 tabular-nums">
                               <button
                                 type="button"
-                                onClick={() => copyId(svc.id)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  copyId(svc.id);
+                                }}
                                 className="inline-flex items-center gap-1 hover:underline cursor-pointer"
                                 title="Copy Service ID"
                               >
@@ -622,7 +566,10 @@ export const ServicesPage: React.FC = () => {
                                 <span aria-hidden="true">·</span>
                                 <button
                                   type="button"
-                                  onClick={() => setActiveService(svc)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openServiceDetails(svc);
+                                  }}
                                   className="font-semibold text-violet-700 hover:underline cursor-pointer"
                                 >
                                   Read Description
@@ -659,7 +606,10 @@ export const ServicesPage: React.FC = () => {
                             <td className="py-3.5 px-5 text-right">
                               <button
                                 type="button"
-                                onClick={() => handleOrderClick(svc.id)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOrderClick(svc.id);
+                                }}
                                 className={`anim-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
                                   user
                                     ? 'bg-violet-600 text-white hover:bg-violet-700'
@@ -683,7 +633,7 @@ export const ServicesPage: React.FC = () => {
         </div>
       )}
 
-      {/* Service Description Modal */}
+      {/* Service Bottom Sheet (Mobile-First) / Modal (Desktop) */}
       {activeService && typeof document !== 'undefined' && createPortal(
         <div
           className="anim-backdrop-enter fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 lg:backdrop-blur-xs p-0 sm:p-4"
@@ -692,45 +642,68 @@ export const ServicesPage: React.FC = () => {
           aria-labelledby="svc-modal-title"
           onClick={() => setActiveService(null)}
         >
-          <div
-            className="anim-modal-enter w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 sm:px-6 py-4 border-b border-slate-100 flex items-start justify-between gap-4 sticky top-0 bg-white">
-              <div className="flex items-start gap-3">
-                <PlatformMark platform={activeService.platform} size={32} className="mt-0.5" />
-                <div>
-                  <div className="text-xs font-mono font-bold text-violet-700">
-                    Service #{activeService.id} · {activeService.platform}
-                  </div>
-                  <h3 id="svc-modal-title" className="text-base sm:text-lg font-extrabold text-slate-900 mt-0.5">
-                    {activeService.name}
-                  </h3>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveService(null)}
-                className="h-11 w-11 inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 cursor-pointer shrink-0"
-                aria-label="Close description modal"
+          {(() => {
+            const modalPricing = getServicePricingSummary(activeService);
+            const clampedQty = Math.max(
+              activeService.min,
+              Math.min(activeService.max, Number.isFinite(sheetQty) ? Math.floor(sheetQty) : activeService.min)
+            );
+            const selectedTotalInr = Number(((clampedQty / 1000) * activeService.ratePer1kInr).toFixed(4));
+            const rawPresets = [
+              activeService.min,
+              activeService.min * 5,
+              activeService.min * 10,
+              1000,
+              5000,
+            ];
+            const quickQtys = Array.from(
+              new Set(rawPresets.filter((q) => q >= activeService.min && q <= activeService.max))
+            ).slice(0, 4);
+
+            return (
+              <div
+                className="anim-sheet-up sm:anim-modal-enter w-full max-w-lg max-h-[88vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
               >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="p-6 space-y-5">
-              <p className="text-sm text-slate-600 leading-relaxed">{activeService.description}</p>
-              {(() => {
-                const modalPricing = getServicePricingSummary(activeService);
-                return (
-                  <>
-                    <div className="rounded-2xl bg-violet-50 border border-violet-200 px-4 py-3.5 flex items-center justify-between gap-3">
+                {/* Mobile Drag Handle */}
+                <div className="sm:hidden pt-2.5 pb-1 flex justify-center bg-white shrink-0" aria-hidden="true">
+                  <div className="h-1.5 w-10 rounded-full bg-slate-200" />
+                </div>
+
+                {/* Sticky Header */}
+                <div className="px-4 sm:px-6 pt-2 pb-3.5 sm:py-4 border-b border-slate-100 flex items-start justify-between gap-3 bg-white shrink-0">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <PlatformMark platform={activeService.platform} size={34} className="mt-0.5 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-mono font-bold text-violet-700">
+                        Service #{activeService.id} · {activeService.platform} ·{' '}
+                        <span className="text-emerald-700">{modalPricing.discountPercent}% OFF</span>
+                      </div>
+                      <h3 id="svc-modal-title" className="text-base sm:text-lg font-extrabold text-slate-900 mt-0.5 leading-snug">
+                        {activeService.name}
+                      </h3>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveService(null)}
+                    className="h-11 w-11 inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 cursor-pointer shrink-0 -mr-1"
+                    aria-label="Close service sheet"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+
+                {/* Scrollable Comfort Body */}
+                <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4">
+                  <p className="text-sm text-slate-600 leading-relaxed">{activeService.description}</p>
+
+                  {/* Quick Quantity Picker + Live Estimate */}
+                  <div className="rounded-2xl bg-violet-50 border border-violet-200 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-3">
                       <div>
-                        <div className="text-[11px] font-bold text-violet-700">
-                          Starting Order ({activeService.min.toLocaleString()} min) ·{' '}
-                          <span className="text-emerald-700">{modalPricing.discountPercent}% OFF</span>
-                        </div>
-                        <div className="text-xs text-slate-600 tabular-nums mt-0.5">
-                          Rate:{' '}
+                        <div className="text-xs font-bold text-violet-800">Choose Quantity</div>
+                        <div className="text-[11px] text-slate-600 tabular-nums mt-0.5">
                           <span className="line-through text-slate-400">
                             {formatCurrency(calculateCompareAtOriginalPrice(activeService.ratePer1kInr), currency)}
                           </span>{' '}
@@ -740,94 +713,94 @@ export const ServicesPage: React.FC = () => {
                           / 1,000
                         </div>
                       </div>
-                      <OfferPrice
-                        priceInr={modalPricing.minOrderPriceInr}
-                        currency={currency}
-                        size="lg"
-                        layout="stacked"
-                        align="right"
-                        showPercentLabel={false}
-                        priceClassName="text-violet-800"
-                      />
+                      <div className="text-right">
+                        <div className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                          {clampedQty.toLocaleString()} qty total
+                        </div>
+                        <OfferPrice
+                          priceInr={selectedTotalInr}
+                          currency={currency}
+                          size="lg"
+                          layout="inline"
+                          align="right"
+                          showPercentLabel={false}
+                          priceClassName="text-violet-800"
+                        />
+                      </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-3 text-xs">
-                      <div className="rounded-xl bg-slate-50 p-3">
-                        <div className="text-slate-500">Price / 1,000</div>
-                        <div className="mt-0.5">
-                          <OfferPrice
-                            priceInr={modalPricing.ratePer1kInr}
-                            currency={currency}
-                            size="md"
-                            showPercentLabel={false}
-                            priceClassName="text-violet-700"
-                          />
-                        </div>
+
+                    {quickQtys.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {quickQtys.map((q) => {
+                          const selected = clampedQty === q;
+                          return (
+                            <button
+                              key={q}
+                              type="button"
+                              onClick={() => setSheetQty(q)}
+                              className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold border tabular-nums cursor-pointer transition-colors ${
+                                selected
+                                  ? 'bg-violet-600 border-violet-600 text-white shadow-xs'
+                                  : 'bg-white border-violet-200 text-slate-800 hover:border-violet-400'
+                              }`}
+                            >
+                              {q.toLocaleString()}
+                            </button>
+                          );
+                        })}
                       </div>
-                      <div className="rounded-xl bg-slate-50 p-3">
-                        <div className="text-slate-500">Min / Max Order</div>
-                        <div className="font-mono font-bold text-slate-900 text-sm mt-0.5 tabular-nums">
-                          {activeService.min.toLocaleString()} / {activeService.max.toLocaleString()}
-                        </div>
+                    )}
+                  </div>
+
+                  {/* Clean 2-Column Delivery Specs */}
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="rounded-xl bg-slate-50 border border-slate-100 p-3">
+                      <div className="text-slate-500">Min / Max Order</div>
+                      <div className="font-mono font-bold text-slate-900 text-sm mt-0.5 tabular-nums">
+                        {activeService.min.toLocaleString()} – {activeService.max.toLocaleString()}
                       </div>
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <div className="text-slate-500">Start Time</div>
-                  <div className="font-bold text-slate-900 mt-0.5">{activeService.startTime}</div>
-                </div>
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <div className="text-slate-500">Delivery Speed</div>
-                  <div className="font-bold text-slate-900 mt-0.5">{activeService.speed}</div>
-                </div>
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <div className="text-slate-500">Refill Warranty</div>
-                  <div className="font-bold text-emerald-700 mt-0.5">{activeService.refillLabel}</div>
-                </div>
-                  <div className="rounded-xl bg-slate-50 p-3">
-                    <div className="text-slate-500">Cancel Support</div>
-                    <div className="font-bold text-slate-900 mt-0.5">
-                      Submit a Support Ticket for review
+                    </div>
+                    <div className="rounded-xl bg-slate-50 border border-slate-100 p-3">
+                      <div className="text-slate-500">Start Time</div>
+                      <div className="font-bold text-slate-900 text-sm mt-0.5">{activeService.startTime}</div>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 border border-slate-100 p-3">
+                      <div className="text-slate-500">Delivery Speed</div>
+                      <div className="font-bold text-slate-900 text-sm mt-0.5">{activeService.speed}</div>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 border border-slate-100 p-3">
+                      <div className="text-slate-500">Refill Warranty</div>
+                      <div className="font-bold text-emerald-700 text-sm mt-0.5">{activeService.refillLabel}</div>
                     </div>
                   </div>
                 </div>
-                  </>
-                );
-              })()}
-              <OrganicRatioAdvisor
-                selectedService={activeService}
-                quantity={activeService.min}
-                catalogServices={catalogServices}
-                currency={currency}
-                compact
-                onSelectCompanion={(svcId, qty) => {
-                  setActiveService(null);
-                  if (!user) {
-                    setLoginModalOpen(true);
-                    return;
-                  }
-                  navigate(`/dashboard?tab=new&service=${svcId}&qty=${qty}`);
-                }}
-              />
-              <div className="flex items-center justify-end gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveService(null)}
-                  className="px-4 py-2.5 rounded-lg border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const id = activeService.id;
-                    setActiveService(null);
-                    handleOrderClick(id);
-                  }}
-                  className="px-5 py-2.5 rounded-lg bg-violet-600 text-white text-sm font-bold hover:bg-violet-700 cursor-pointer"
-                >
-                  {user ? 'Order This Service' : 'Sign In to Order'}
-                </button>
+
+                {/* Sticky Thumb-Zone Bottom CTA Bar */}
+                <div className="shrink-0 border-t border-slate-200 bg-white px-4 sm:px-6 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                      {clampedQty.toLocaleString()} qty
+                    </div>
+                    <div className="text-base sm:text-lg font-extrabold text-slate-900 money-font tabular-nums truncate">
+                      {formatCurrency(selectedTotalInr, currency)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const id = activeService.id;
+                      setActiveService(null);
+                      handleOrderClick(id, clampedQty);
+                    }}
+                    className="anim-press min-h-[48px] flex-1 sm:flex-initial sm:min-w-[190px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-violet-600 text-white text-sm font-bold hover:bg-violet-700 cursor-pointer shadow-sm"
+                  >
+                    <span>{user ? 'Order Now' : 'Sign In to Order'}</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
-            </div>
-          </div>
+            );
+          })()}
         </div>,
         document.body
       )}

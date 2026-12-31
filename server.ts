@@ -16,6 +16,7 @@ import {
   handleChildPanels,
   handleOrders,
   handleTickets,
+  runBackgroundBatchTick,
 } from './lib/server/commerceHandlers.ts';
 import { handleAdmin } from './lib/server/adminHandlers.ts';
 import {
@@ -310,6 +311,17 @@ async function startServer() {
 
   app.listen(port, '0.0.0.0', () => {
     console.log(`PulseSMM server listening on http://localhost:${port}`);
+    if (process.env.DISABLE_BATCH_SCHEDULER !== 'true') {
+      const tick = () => {
+        void runBackgroundBatchTick().catch((err) => {
+          console.error('[batch-scheduler] tick error:', err instanceof Error ? err.message : 'unknown');
+        });
+      };
+      const initialTimer = setTimeout(tick, 10_000);
+      initialTimer.unref?.();
+      const intervalTimer = setInterval(tick, 60_000);
+      intervalTimer.unref?.();
+    }
   });
 }
 

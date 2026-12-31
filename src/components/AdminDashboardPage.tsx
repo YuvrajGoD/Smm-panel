@@ -322,6 +322,17 @@ export const AdminDashboardPage: React.FC = () => {
   const [adjustIdempotencyKey, setAdjustIdempotencyKey] = useState(() => generateIdempotencyKey('cust'));
   const [adjustConfirmed, setAdjustConfirmed] = useState(false);
   const [adjustingWallet, setAdjustingWallet] = useState(false);
+  const [confirmFundsModal, setConfirmFundsModal] = useState<{
+    uid: string;
+    email: string | null;
+    currentBalanceInr: number | null;
+    amountInr: number;
+    reason: string;
+    orderId: number | null;
+    ticketId: number | null;
+    idempotencyKey: string;
+    doubleChecked: boolean;
+  } | null>(null);
 
   // Inline Manual Adjustment Modal (from Orders, Tickets, or QR Sessions)
   const [adjModal, setAdjModal] = useState<{
@@ -333,6 +344,7 @@ export const AdminDashboardPage: React.FC = () => {
     reason: string;
     idempotencyKey: string;
     confirmed: boolean;
+    step: 'form' | 'confirm';
     submitting: boolean;
   } | null>(null);
 
@@ -969,6 +981,10 @@ export const AdminDashboardPage: React.FC = () => {
     suggestedAmount?: string;
     reason?: string;
   }) => {
+    if ((overview?.role ?? adminRole ?? 'staff') !== 'owner') {
+      toast('Only the primary owner can add or adjust customer funds.', 'error');
+      return;
+    }
     setAdjModal({
       uid: opts.uid,
       orderId: opts.orderId,
@@ -980,6 +996,7 @@ export const AdminDashboardPage: React.FC = () => {
         opts.sessionId ? `qr_${opts.sessionId.slice(-8)}` : opts.orderId ? `ord${opts.orderId}` : 'man'
       ),
       confirmed: false,
+      step: 'form',
       submitting: false,
     });
   };
@@ -987,6 +1004,10 @@ export const AdminDashboardPage: React.FC = () => {
   const handleSubmitAdjModal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adjModal) return;
+    if ((overview?.role ?? adminRole ?? 'staff') !== 'owner') {
+      toast('Only the primary owner can add or adjust customer funds.', 'error');
+      return;
+    }
     const amount = Number(adjModal.amount);
     const reason = adjModal.reason.trim();
     if (!Number.isFinite(amount) || amount === 0) {
@@ -999,6 +1020,10 @@ export const AdminDashboardPage: React.FC = () => {
     }
     if (!adjModal.confirmed) {
       toast('Tick the confirmation box before applying a manual wallet adjustment.', 'error');
+      return;
+    }
+    if (adjModal.step === 'form') {
+      setAdjModal((prev) => (prev ? { ...prev, step: 'confirm' } : null));
       return;
     }
     const currentSessionId = adjModal.sessionId;
@@ -1016,6 +1041,7 @@ export const AdminDashboardPage: React.FC = () => {
             ticketId: adjModal.ticketId ?? null,
             sessionId: currentSessionId ?? null,
             idempotencyKey: adjModal.idempotencyKey,
+            confirmed: true,
           }),
         }
       );
@@ -1062,9 +1088,13 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
-  // Customer Wallet Adjust
-  const handleAdjustWallet = async (e: React.FormEvent) => {
+  // Customer Wallet Add Funds / Adjust (Owner-only with explicit 2-step confirmation)
+  const handleAdjustWallet = (e: React.FormEvent) => {
     e.preventDefault();
+    if ((overview?.role ?? adminRole ?? 'staff') !== 'owner') {
+      toast('Only the primary owner can add funds to customer accounts.', 'error');
+      return;
+    }
     const uid = adjustUid.trim();
     const amount = Number(adjustAmount);
     const reason = adjustReason.trim();
@@ -1072,12 +1102,12 @@ export const AdminDashboardPage: React.FC = () => {
       toast('Select or enter a customer UID.', 'error');
       return;
     }
-    if (!Number.isFinite(amount) || amount === 0) {
-      toast('Enter a non-zero INR amount (negative to debit).', 'error');
+    if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 50_000) {
+      toast('Enter a non-zero INR amount between -₹50,000 and +₹50,000.', 'error');
       return;
     }
     if (reason.length < 3) {
-      toast('Enter an audit reason (minimum 3 characters).', 'error');
+      toast('Enter a clear reason (minimum 3 characters).', 'error');
       return;
     }
     if (adjustIdempotencyKey.trim().length < 8) {
@@ -1085,23 +1115,44 @@ export const AdminDashboardPage: React.FC = () => {
       return;
     }
     if (!adjustConfirmed) {
-      toast('Please confirm this manual wallet adjustment before submitting.', 'error');
+      toast('Tick the confirmation checkbox before continuing.', 'error');
       return;
     }
+    const matchedCustomer = customers.find((c) => c.uid === uid) ?? null;
+    setConfirmFundsModal({
+      uid,
+      email: matchedCustomer?.email ?? null,
+      currentBalanceInr: matchedCustomer ? matchedCustomer.balanceInr : null,
+      amountInr: amount,
+      reason,
+      orderId: adjustOrderId.trim() ? Number(adjustOrderId) : null,
+      ticketId: adjustTicketId.trim() ? Number(adjustTicketId) : null,
+      idempotencyKey: adjustIdempotencyKey.trim(),
+      doubleChecked: false,
+    });
+  };
+
+  const handleConfirmFundsTransfer = async () => {
+    if (!confirmFundsModal || !confirmFundsModal.doubleChecked) return;
     setAdjustingWallet(true);
     try {
       const res = await adminFetch<{ ok: boolean; balanceInr: number }>('customers', {
         method: 'POST',
         body: JSON.stringify({
-          uid,
-          amountInr: amount,
-          reason,
-          orderId: adjustOrderId.trim() ? Number(adjustOrderId) : null,
-          ticketId: adjustTicketId.trim() ? Number(adjustTicketId) : null,
-          idempotencyKey: adjustIdempotencyKey.trim(),
+          uid: confirmFundsModal.uid,
+          amountInr: confirmFundsModal.amountInr,
+          reason: confirmFundsModal.reason,
+          orderId: confirmFundsModal.orderId,
+          ticketId: confirmFundsModal.ticketId,
+          idempotencyKey: confirmFundsModal.idempotencyKey,
+          confirmed: true,
         }),
       });
-      toast(`Manual adjustment applied. New balance: ${formatInr(res.balanceInr)}.`, 'success');
+      toast(
+        `${confirmFundsModal.amountInr >= 0 ? 'Funds added' : 'Adjustment applied'}. New balance: ${formatInr(res.balanceInr)}.`,
+        'success'
+      );
+      setConfirmFundsModal(null);
       setAdjustAmount('');
       setAdjustReason('');
       setAdjustOrderId('');
@@ -1110,7 +1161,7 @@ export const AdminDashboardPage: React.FC = () => {
       setAdjustIdempotencyKey(generateIdempotencyKey('cust'));
       await loadTabData('customers');
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Wallet adjustment failed.', 'error');
+      toast(err instanceof Error ? err.message : 'Unable to add funds to customer wallet.', 'error');
     } finally {
       setAdjustingWallet(false);
     }
@@ -1846,6 +1897,7 @@ export const AdminDashboardPage: React.FC = () => {
 
   const activeTabLabel = ADMIN_TABS.find((t) => t.id === tab)?.label ?? 'Overview';
   const effectiveRole = overview?.role ?? adminRole ?? 'staff';
+  const isOwner = effectiveRole === 'owner';
   const webhookUrl = `${overview?.canonicalAppUrl ?? 'https://smm-panel-beta-tan.vercel.app'}/api/payments/famgateway/webhook`;
 
   return (
@@ -2746,7 +2798,7 @@ export const AdminDashboardPage: React.FC = () => {
                               >
                                 Edit
                               </button>
-                              {o.uid && (
+                              {isOwner && o.uid && (
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -2877,7 +2929,11 @@ export const AdminDashboardPage: React.FC = () => {
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                     <div>
                       <h2 className="text-base font-bold text-slate-900">Customer Accounts</h2>
-                      <p className="text-xs text-slate-500">Click any account to pre-fill manual credit/debit adjustment.</p>
+                      <p className="text-xs text-slate-500">
+                        {isOwner
+                          ? 'Click any customer or press Add Funds to credit their wallet.'
+                          : 'View-only customer balances. Only the owner can add or adjust funds.'}
+                      </p>
                     </div>
                     <div className="relative w-full sm:w-64">
                       <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -2902,15 +2958,23 @@ export const AdminDashboardPage: React.FC = () => {
                             <th className="py-2 pr-3 text-right">Balance</th>
                             <th className="py-2 pr-3 text-right">Spent</th>
                             <th className="py-2 pr-3 text-right">Orders</th>
-                            <th className="py-2 text-right">Updated</th>
+                            <th className="py-2 pr-3 text-right">Updated</th>
+                            {isOwner && <th className="py-2 text-right">Action</th>}
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {filteredCustomers.map((c) => (
+                          {filteredCustomers.map((c) => {
+                            const selected = isOwner && adjustUid.trim() === c.uid;
+                            return (
                             <tr
                               key={c.uid}
-                              onClick={() => setAdjustUid(c.uid)}
-                              className="hover:bg-violet-50/50 cursor-pointer"
+                              onClick={() => {
+                                if (isOwner) {
+                                  setAdjustUid(c.uid);
+                                  setAdjustConfirmed(false);
+                                }
+                              }}
+                              className={`${isOwner ? 'hover:bg-violet-50/50 cursor-pointer' : ''} ${selected ? 'bg-violet-50/70' : ''}`}
                             >
                               <td className="py-2.5 pr-3">
                                 <div className="font-semibold text-slate-900">{c.email || 'Email not recorded'}</div>
@@ -2925,24 +2989,82 @@ export const AdminDashboardPage: React.FC = () => {
                               <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-slate-600">
                                 {c.totalOrders}
                               </td>
-                              <td className="py-2.5 text-right font-mono text-[11px] text-slate-500">
+                              <td className="py-2.5 pr-3 text-right font-mono text-[11px] text-slate-500">
                                 {formatDateTime(c.updatedAt)}
                               </td>
+                              {isOwner && (
+                                <td className="py-2.5 text-right whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setAdjustUid(c.uid);
+                                      if (!adjustReason.trim()) setAdjustReason('Owner manual fund deposit');
+                                      setAdjustConfirmed(false);
+                                      setAdjustIdempotencyKey(generateIdempotencyKey('cust'));
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold hover:bg-emerald-100 cursor-pointer"
+                                  >
+                                    <Plus className="h-3 w-3" />
+                                    <span>Add Funds</span>
+                                  </button>
+                                </td>
+                              )}
                             </tr>
-                          ))}
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
                   )}
                 </div>
 
-                <form onSubmit={handleAdjustWallet} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5">
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900">Manual Wallet Adjustment</h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      No auto-refunds exist. Every adjustment requires an idempotency key, reason, and explicit confirmation, logged in <span className="font-mono">manual_adjustments</span>.
-                    </p>
+                {!isOwner ? (
+                  <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3 text-center">
+                    <span className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-100 text-slate-600 mx-auto">
+                      <Lock className="h-5 w-5" />
+                    </span>
+                    <div className="space-y-1">
+                      <h2 className="text-base font-bold text-slate-900">Owner Only Feature</h2>
+                      <p className="text-xs text-slate-500 leading-relaxed">
+                        Only the primary panel owner can add or adjust funds in customer wallets. Your staff account has read-only access to customer balances and adjustment history.
+                      </p>
+                    </div>
                   </div>
+                ) : (
+                <form onSubmit={handleAdjustWallet} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
+                        <Wallet className="h-4 w-4 text-emerald-600" />
+                        <span>Add Funds to Customer</span>
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Owner-only. You&apos;ll be asked to confirm again before any money is added to the account.
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold shrink-0">
+                      <ShieldCheck className="h-3 w-3" />
+                      Owner
+                    </span>
+                  </div>
+
+                  {(() => {
+                    const matched = customers.find((c) => c.uid === adjustUid.trim());
+                    return matched ? (
+                      <div className="rounded-xl bg-violet-50 border border-violet-200 px-3 py-2.5 text-xs flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-violet-950 truncate">{matched.email || 'Email not recorded'}</div>
+                          <div className="font-mono text-[10px] text-violet-700 truncate">{matched.uid}</div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-[10px] text-violet-700 font-semibold">Current</div>
+                          <div className="font-mono font-extrabold text-violet-950">{formatInr(matched.balanceInr)}</div>
+                        </div>
+                      </div>
+                    ) : null;
+                  })()}
+
                   <label className="block space-y-1 text-xs">
                     <span className="font-semibold text-slate-700">Customer Firebase UID</span>
                     <input
@@ -2954,6 +3076,38 @@ export const AdminDashboardPage: React.FC = () => {
                       className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono text-xs"
                     />
                   </label>
+
+                  <div className="space-y-1.5 text-xs">
+                    <label className="block space-y-1">
+                      <span className="font-semibold text-slate-700">Amount to Add (INR)</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        required
+                        value={adjustAmount}
+                        onChange={(e) => setAdjustAmount(e.target.value)}
+                        placeholder="e.g. 250 (or -100 to deduct)"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono text-xs"
+                      />
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[50, 100, 250, 500, 1000].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setAdjustAmount(String(preset))}
+                          className={`px-2.5 py-1 rounded-md border font-mono text-[11px] font-bold cursor-pointer ${
+                            adjustAmount === String(preset)
+                              ? 'border-emerald-500 bg-emerald-50 text-emerald-800'
+                              : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-300'
+                          }`}
+                        >
+                          +₹{preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-2 gap-2.5 text-xs">
                     <label className="block space-y-1">
                       <span className="font-semibold text-slate-700">Order ID (opt.)</span>
@@ -2976,18 +3130,7 @@ export const AdminDashboardPage: React.FC = () => {
                       />
                     </label>
                   </div>
-                  <label className="block space-y-1 text-xs">
-                    <span className="font-semibold text-slate-700">Adjustment Amount (INR)</span>
-                    <input
-                      type="number"
-                      step="0.01"
-                      required
-                      value={adjustAmount}
-                      onChange={(e) => setAdjustAmount(e.target.value)}
-                      placeholder="e.g. 250 or -100"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono text-xs"
-                    />
-                  </label>
+
                   <label className="block space-y-1 text-xs">
                     <span className="font-semibold text-slate-700">Audit Reason</span>
                     <textarea
@@ -2995,10 +3138,11 @@ export const AdminDashboardPage: React.FC = () => {
                       required
                       value={adjustReason}
                       onChange={(e) => setAdjustReason(e.target.value)}
-                      placeholder="Manual UPI reconciliation / verified support resolution..."
+                      placeholder="Owner deposit credit / UPI reconciliation / support resolution..."
                       className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs"
                     />
                   </label>
+
                   <label className="block space-y-1 text-xs">
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-slate-700">Idempotency Key (prevents duplicates)</span>
@@ -3018,6 +3162,7 @@ export const AdminDashboardPage: React.FC = () => {
                       className="w-full px-3 py-1.5 rounded-lg border border-slate-200 font-mono text-[11px]"
                     />
                   </label>
+
                   <label className="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-[11px] text-amber-900 cursor-pointer">
                     <input
                       type="checkbox"
@@ -3025,16 +3170,18 @@ export const AdminDashboardPage: React.FC = () => {
                       onChange={(e) => setAdjustConfirmed(e.target.checked)}
                       className="mt-0.5"
                     />
-                    <span>I confirm this manual wallet credit/debit is authorized and verified against the support ticket or payment reference.</span>
+                    <span>I verified this customer account and authorized this wallet credit/adjustment.</span>
                   </label>
+
                   <button
                     type="submit"
                     disabled={adjustingWallet || !adjustConfirmed}
-                    className="w-full py-2.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                    className="w-full py-2.5 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                   >
-                    {adjustingWallet ? 'Applying Adjustment...' : 'Apply Confirmed Manual Adjustment'}
+                    {adjustingWallet ? 'Adding Funds...' : 'Review & Add Funds'}
                   </button>
                 </form>
+                )}
               </div>
 
               {/* Manual Adjustments Audit Table */}
@@ -3571,6 +3718,7 @@ export const AdminDashboardPage: React.FC = () => {
                                   />
                                   <span>Verify</span>
                                 </button>
+                                {isOwner && (
                                 <button
                                   type="button"
                                   disabled={cancellingSessionId === s.sessionId}
@@ -3586,6 +3734,7 @@ export const AdminDashboardPage: React.FC = () => {
                                 >
                                   Manual Credit
                                 </button>
+                                )}
                                 <button
                                   type="button"
                                   disabled={
@@ -3783,7 +3932,7 @@ export const AdminDashboardPage: React.FC = () => {
                                     </span>
                                   </button>
                                 )}
-                              {selectedTicket.uid && (
+                              {isOwner && selectedTicket.uid && (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -5044,6 +5193,141 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
       )}
 
+      {/* Owner-Only Add Funds Second-Step Confirmation Modal */}
+      {confirmFundsModal && (() => {
+        const isCredit = confirmFundsModal.amountInr >= 0;
+        const projectedBalance =
+          confirmFundsModal.currentBalanceInr !== null
+            ? Number((confirmFundsModal.currentBalanceInr + confirmFundsModal.amountInr).toFixed(2))
+            : null;
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirm-funds-modal-title"
+          >
+            <div className="w-full max-w-md rounded-2xl bg-white border border-amber-300 shadow-2xl p-6 space-y-4 text-xs">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 id="confirm-funds-modal-title" className="text-base font-extrabold text-slate-900">
+                      {isCredit ? 'Are you sure you want to add funds?' : 'Are you sure you want to adjust funds?'}
+                    </h3>
+                    <p className="text-slate-500 mt-0.5">
+                      Please double-check the customer account and amount before confirming.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={adjustingWallet}
+                  onClick={() => setConfirmFundsModal(null)}
+                  aria-label="Close confirmation dialog"
+                  className="text-slate-400 hover:text-slate-900 disabled:opacity-50 cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Customer Email</span>
+                  <span className="font-semibold text-slate-900 truncate">
+                    {confirmFundsModal.email || 'Not on file'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Customer UID</span>
+                  <span className="font-mono text-[11px] text-slate-800 truncate">{confirmFundsModal.uid}</span>
+                </div>
+                {confirmFundsModal.currentBalanceInr !== null && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500">Current Balance</span>
+                    <span className="font-mono font-semibold text-slate-800">
+                      {formatInr(confirmFundsModal.currentBalanceInr)}
+                    </span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 border-t border-slate-200 pt-2">
+                  <span className="font-semibold text-slate-700">
+                    {isCredit ? 'Amount to Add' : 'Amount to Deduct'}
+                  </span>
+                  <span
+                    className={`font-mono text-sm font-extrabold ${isCredit ? 'text-emerald-700' : 'text-rose-700'}`}
+                  >
+                    {isCredit ? '+' : ''}
+                    {formatInr(confirmFundsModal.amountInr)}
+                  </span>
+                </div>
+                {projectedBalance !== null && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-700">New Balance After Transfer</span>
+                    <span className="font-mono text-sm font-extrabold text-slate-900">
+                      {formatInr(projectedBalance)}
+                    </span>
+                  </div>
+                )}
+                <div className="border-t border-slate-200 pt-2">
+                  <span className="text-slate-500 block mb-0.5">Reason</span>
+                  <p className="text-slate-800 font-medium break-words">{confirmFundsModal.reason}</p>
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2 rounded-xl bg-amber-50 border border-amber-200 p-3 text-[11px] text-amber-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirmFundsModal.doubleChecked}
+                  onChange={(e) =>
+                    setConfirmFundsModal((prev) => (prev ? { ...prev, doubleChecked: e.target.checked } : null))
+                  }
+                  className="mt-0.5"
+                />
+                <span>
+                  Yes, I am the owner and I really want to {isCredit ? 'add' : 'deduct'}{' '}
+                  <strong>{formatInr(Math.abs(confirmFundsModal.amountInr))}</strong>{' '}
+                  {isCredit ? 'to' : 'from'} <strong>{confirmFundsModal.email || confirmFundsModal.uid}</strong>. This
+                  action is permanently logged.
+                </span>
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={adjustingWallet}
+                  onClick={() => setConfirmFundsModal(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                >
+                  No, Go Back
+                </button>
+                <button
+                  type="button"
+                  disabled={adjustingWallet || !confirmFundsModal.doubleChecked}
+                  onClick={handleConfirmFundsTransfer}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {adjustingWallet ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>Applying...</span>
+                    </>
+                  ) : (
+                    <span>
+                      {isCredit
+                        ? `Yes, Add ${formatInr(confirmFundsModal.amountInr)}`
+                        : `Yes, Deduct ${formatInr(Math.abs(confirmFundsModal.amountInr))}`}
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Explicit Manual Wallet Adjustment Modal */}
       {adjModal && (
         <div
@@ -5057,7 +5341,9 @@ export const AdminDashboardPage: React.FC = () => {
           >
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
               <div>
-                <h3 className="text-base font-extrabold text-slate-900">Manual Wallet Adjustment</h3>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  {adjModal.step === 'confirm' ? 'Are you sure you want to apply funds?' : 'Manual Wallet Adjustment'}
+                </h3>
                 <p className="text-slate-500 font-mono text-[11px] mt-0.5">
                   UID: {adjModal.uid}
                   {adjModal.orderId ? ` · Order #${adjModal.orderId}` : ''}
@@ -5067,69 +5353,117 @@ export const AdminDashboardPage: React.FC = () => {
               </div>
               <button
                 type="button"
+                disabled={adjModal.submitting}
                 onClick={() => setAdjModal(null)}
                 aria-label="Close adjustment modal"
-                className="text-slate-500 hover:text-slate-900 cursor-pointer"
+                className="text-slate-500 hover:text-slate-900 disabled:opacity-50 cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <label className="block space-y-1">
-              <span className="font-semibold text-slate-700">Amount (INR, negative to debit)</span>
-              <input
-                type="number"
-                step="0.01"
-                required
-                value={adjModal.amount}
-                onChange={(e) => setAdjModal((prev) => (prev ? { ...prev, amount: e.target.value } : null))}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono"
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="font-semibold text-slate-700">Audit Reason (required)</span>
-              <textarea
-                rows={2}
-                required
-                value={adjModal.reason}
-                onChange={(e) => setAdjModal((prev) => (prev ? { ...prev, reason: e.target.value } : null))}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200"
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="font-semibold text-slate-700">Idempotency Key</span>
-              <input
-                type="text"
-                required
-                value={adjModal.idempotencyKey}
-                onChange={(e) => setAdjModal((prev) => (prev ? { ...prev, idempotencyKey: e.target.value } : null))}
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 font-mono text-[11px]"
-              />
-            </label>
-            <label className="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-[11px] text-amber-900 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={adjModal.confirmed}
-                onChange={(e) => setAdjModal((prev) => (prev ? { ...prev, confirmed: e.target.checked } : null))}
-                className="mt-0.5"
-              />
-              <span>I confirm this manual adjustment is verified and authorized. Automatic refunds are disabled.</span>
-            </label>
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setAdjModal(null)}
-                className="px-4 py-2 rounded-lg border border-slate-200 font-semibold text-slate-700 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={adjModal.submitting || !adjModal.confirmed}
-                className="px-4 py-2 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-              >
-                {adjModal.submitting ? 'Applying...' : 'Confirm & Apply'}
-              </button>
-            </div>
+            {adjModal.step === 'form' ? (
+              <>
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-700">Amount (INR, negative to debit)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    value={adjModal.amount}
+                    onChange={(e) => setAdjModal((prev) => (prev ? { ...prev, amount: e.target.value } : null))}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-700">Audit Reason (required)</span>
+                  <textarea
+                    rows={2}
+                    required
+                    value={adjModal.reason}
+                    onChange={(e) => setAdjModal((prev) => (prev ? { ...prev, reason: e.target.value } : null))}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-700">Idempotency Key</span>
+                  <input
+                    type="text"
+                    required
+                    value={adjModal.idempotencyKey}
+                    onChange={(e) => setAdjModal((prev) => (prev ? { ...prev, idempotencyKey: e.target.value } : null))}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-[11px] text-amber-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={adjModal.confirmed}
+                    onChange={(e) => setAdjModal((prev) => (prev ? { ...prev, confirmed: e.target.checked } : null))}
+                    className="mt-0.5"
+                  />
+                  <span>I confirm this manual adjustment is verified and authorized. Automatic refunds are disabled.</span>
+                </label>
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setAdjModal(null)}
+                    className="px-4 py-2 rounded-lg border border-slate-200 font-semibold text-slate-700 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={adjModal.submitting || !adjModal.confirmed}
+                    className="px-4 py-2 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    Continue to Confirm
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 space-y-2 text-[11px] text-amber-950">
+                  <div className="flex items-center gap-2 font-bold text-amber-900">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span>Final Owner Double-Check</span>
+                  </div>
+                  <p>
+                    You are about to{' '}
+                    <strong>{Number(adjModal.amount) >= 0 ? 'credit' : 'debit'}</strong>{' '}
+                    <strong className="font-mono">{formatInr(Math.abs(Number(adjModal.amount) || 0))}</strong>{' '}
+                    {Number(adjModal.amount) >= 0 ? 'to' : 'from'} customer UID{' '}
+                    <span className="font-mono font-semibold">{adjModal.uid}</span>.
+                  </p>
+                  <p className="text-amber-900">
+                    <strong>Reason:</strong> {adjModal.reason}
+                  </p>
+                </div>
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={adjModal.submitting}
+                    onClick={() => setAdjModal((prev) => (prev ? { ...prev, step: 'form' } : null))}
+                    className="px-4 py-2 rounded-lg border border-slate-200 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                  >
+                    No, Go Back
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={adjModal.submitting || !adjModal.confirmed}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {adjModal.submitting ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Applying...</span>
+                      </>
+                    ) : (
+                      <span>Yes, Really Apply Funds</span>
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
           </form>
         </div>
       )}

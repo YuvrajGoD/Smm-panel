@@ -78,7 +78,17 @@ const RouteLoadingSkeleton: React.FC = () => (
   </div>
 );
 
-function getNavIndex(pathname: string, tab: string | null): number {
+function getNavIndex(pathname: string, tab: string | null, isSignedIn: boolean): number {
+  if (isSignedIn) {
+    if (pathname === '/services') return 0;
+    if (pathname === '/dashboard' || pathname === '/' || pathname === '') {
+      if (tab === 'funds') return 1;
+      if (tab === 'orders') return 3;
+      if (tab === 'tickets') return 4;
+      return 2;
+    }
+    return 5;
+  }
   if (pathname === '/' || pathname === '') return 0;
   if (pathname === '/services') return 1;
   if (pathname === '/dashboard') {
@@ -90,12 +100,19 @@ function getNavIndex(pathname: string, tab: string | null): number {
 }
 
 const PageRouter: React.FC = () => {
-  const { pathname, searchParams } = usePanel();
+  const { pathname, searchParams, user, navigate } = usePanel();
+  const isHomePath = pathname === '/' || pathname === '';
   const currentTab = pathname === '/dashboard' ? searchParams.get('tab') || 'new' : null;
-  const navIndex = getNavIndex(pathname, currentTab);
+  const navIndex = getNavIndex(pathname, currentTab, Boolean(user));
   const prevPathRef = React.useRef<string>(pathname || '/');
   const prevIndexRef = React.useRef<number>(navIndex);
   const animClassRef = React.useRef<string>('anim-page-enter');
+
+  React.useEffect(() => {
+    if (user && isHomePath) {
+      navigate('/dashboard');
+    }
+  }, [user, isHomePath, navigate]);
 
   if (prevPathRef.current !== (pathname || '/')) {
     animClassRef.current =
@@ -111,7 +128,7 @@ const PageRouter: React.FC = () => {
   }
 
   const renderPage = () => {
-    if (pathname === '/' || pathname === '') return <HomePage />;
+    if (isHomePath) return user ? <DashboardPage /> : <HomePage />;
     if (pathname === '/services') return <ServicesPage />;
     if (pathname === '/api') return <ApiDocsPage />;
     if (pathname === '/signup') return <SignupPage />;
@@ -140,7 +157,7 @@ const PageRouter: React.FC = () => {
     if (pathname === '/pakistan-smm-panel') return <RegionalPage region="pakistan" />;
     if (pathname === '/smm-paneli') return <RegionalPage region="turkey" />;
 
-    return <HomePage />;
+    return user ? <DashboardPage /> : <HomePage />;
   };
 
   return (

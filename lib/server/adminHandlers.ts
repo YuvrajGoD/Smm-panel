@@ -520,7 +520,16 @@ export async function handleAdmin(
     }
 
     if (route === 'refunds' && req.method === 'POST') {
+      if (auth.admin.role !== 'owner') {
+        auditLog('admin_owner_only_blocked', { route: 'refunds', actorEmail: auth.admin.email });
+        sendJson(res, 403, { error: 'Only the primary owner can add or adjust customer wallet funds.' });
+        return;
+      }
       const body = await readJsonBody(req);
+      if (body?.confirmed === false) {
+        sendJson(res, 400, { error: 'Explicit confirmation is required before crediting a customer wallet.' });
+        return;
+      }
       const orderId = Number(body?.orderId);
       const idempotencyKey = typeof body?.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
       const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
@@ -581,7 +590,16 @@ export async function handleAdmin(
         sendJson(res, 200, { customers });
         return;
       }
+      if (auth.admin.role !== 'owner') {
+        auditLog('admin_owner_only_blocked', { route: 'customers', actorEmail: auth.admin.email });
+        sendJson(res, 403, { error: 'Only the primary owner can add or adjust customer wallet funds.' });
+        return;
+      }
       const body = await readJsonBody(req);
+      if (body?.confirmed === false) {
+        sendJson(res, 400, { error: 'Explicit confirmation is required before adding or adjusting customer funds.' });
+        return;
+      }
       const uid = typeof body?.uid === 'string' ? body.uid.trim() : '';
       const amountInr = Number(body?.amountInr);
       const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';

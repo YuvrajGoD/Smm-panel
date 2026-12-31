@@ -6,7 +6,7 @@ import { BLOG_ARTICLES } from '../data/siteContent';
 const TOPICS = ['All articles', 'Instagram', 'Reselling', 'Payments'] as const;
 
 export const BlogIndexPage: React.FC = () => {
-  const { navigate } = usePanel();
+  const { navigate, user } = usePanel();
   const [topic, setTopic] = useState<(typeof TOPICS)[number]>('All articles');
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<'newest' | 'oldest'>('newest');
@@ -32,8 +32,12 @@ export const BlogIndexPage: React.FC = () => {
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-8">
       <div>
         <div className="text-xs font-semibold text-slate-500 mb-2">
-          <button type="button" onClick={() => navigate('/')} className="hover:text-violet-700 cursor-pointer">
-            Home
+          <button
+            type="button"
+            onClick={() => navigate(user ? '/dashboard' : '/')}
+            className="hover:text-violet-700 cursor-pointer"
+          >
+            {user ? 'Dashboard' : 'Home'}
           </button>{' '}
           / Blog
         </div>

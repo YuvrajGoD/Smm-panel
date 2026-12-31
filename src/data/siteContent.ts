@@ -461,7 +461,7 @@ export const API_ENDPOINTS: ApiActionDoc[] = [
     "type": "Default",
     "category": "Instagram Organic Views & Campaigns | PROVIDER",
     "rate": "40.00",
-    "min": "1000",
+    "min": "100",
     "max": "1000000",
     "refill": true,
     "cancel": false

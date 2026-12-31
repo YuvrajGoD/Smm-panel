@@ -586,14 +586,14 @@ test('1k storefront minimum splits cleanly using batchMinQuantity and direct cur
   assert.equal((await store.listOrderBatches(directOrderId)).length, 0);
 });
 
-test('live catalog #2068 Instagram Organic Views enforces 1,000 minimum and splits 1k orders via batchMinQuantity=100', async () => {
+test('live catalog #2068 Instagram Organic Views enforces 100 min and sends 100-view waves every ~10 mins even without explicit deliveryCurve', async () => {
   const store = new EphemeralSerializedStore();
   const session = makeSession(500);
   await store.saveSession(session);
   await store.applyServerVerifiedCreditAtomic({
     sessionId: session.sessionId,
     gatewayOrderId: session.externalOrderId!,
-    transactionReference: 'UTR_2068_1K',
+    transactionReference: 'UTR_2068_100MIN',
     verifiedAmountPaise: session.amountPaise,
     currency: 'INR',
     source: 'webhook',
@@ -601,13 +601,18 @@ test('live catalog #2068 Instagram Organic Views enforces 1,000 minimum and spli
 
   const svc2068 = await store.getCatalogService(2068);
   assert.ok(svc2068);
-  assert.equal(svc2068.min, 1000);
+  assert.equal(svc2068.min, 100);
   assert.equal(svc2068.batchMinQuantity, 100);
+  assert.equal(svc2068.autoBatchEnabled, true);
+  assert.equal(svc2068.batchSize, 100);
+  assert.equal(svc2068.batchIntervalMinutes, 10);
 
   let nextProvId = 9000;
+  const sentQuantities: number[] = [];
   const fakeFetch: typeof fetch = async (_url, init) => {
     const params = new URLSearchParams(String(init?.body ?? ''));
     if (params.get('action') === 'add') {
+      sentQuantities.push(Number(params.get('quantity') ?? '0'));
       return new Response(JSON.stringify({ order: String(++nextProvId) }), { status: 200 });
     }
     return new Response(JSON.stringify({}), { status: 200 });
@@ -622,7 +627,7 @@ test('live catalog #2068 Instagram Organic Views enforces 1,000 minimum and spli
         action: 'create',
         serviceId: 2068,
         link: 'https://instagram.com/reel/min-check',
-        quantity: 999,
+        quantity: 99,
       },
     }),
     tooSmallRes.res,
@@ -634,8 +639,32 @@ test('live catalog #2068 Instagram Organic Views enforces 1,000 minimum and spli
     }
   );
   assert.equal(tooSmallRes.statusCode, 400);
-  assert.match(String(tooSmallRes.jsonBody.error ?? ''), /1,000/);
+  assert.match(String(tooSmallRes.jsonBody.error ?? ''), /100/);
 
+  const min100Res = makeRes();
+  await handleOrders(
+    makeReq({
+      method: 'POST',
+      body: {
+        action: 'create',
+        serviceId: 2068,
+        link: 'https://instagram.com/reel/min-100-ok',
+        quantity: 100,
+      },
+    }),
+    min100Res.res,
+    {
+      store,
+      verifyUser: async () => ({ uid: 'user_batch_1', email: 'batch@example.com' }),
+      fetchImpl: fakeFetch,
+      luvsmmConfig: luvsmmCfg,
+    }
+  );
+  assert.equal(min100Res.statusCode, 200);
+  assert.equal(sentQuantities[sentQuantities.length - 1], 100);
+
+  // 1) Explicit natural curve on 1,000 views -> 9 organic waves (~100–130, NOT flat 100s), spaced ~10m apart, only wave #1 sent now
+  const beforeCount = sentQuantities.length;
   const okRes = makeRes();
   await handleOrders(
     makeReq({
@@ -657,8 +686,129 @@ test('live catalog #2068 Instagram Organic Views enforces 1,000 minimum and spli
     }
   );
   assert.equal(okRes.statusCode, 200);
+  assert.equal(sentQuantities.length, beforeCount + 1);
+  assert.ok(sentQuantities[beforeCount] >= 100 && sentQuantities[beforeCount] <= 145);
   const orderId = Number((okRes.jsonBody.order as Record<string, unknown>).id);
   const batches = await store.listOrderBatches(orderId);
-  assert.equal(batches.length, 5);
+  assert.equal(batches.length, 9);
   assert.equal(batches.reduce((sum, b) => sum + b.quantity, 0), 1000);
+  assert.ok(batches.every((b) => b.quantity >= 100 && b.quantity <= 145));
+  assert.ok(new Set(batches.map((b) => b.quantity)).size >= 2, 'waves should vary organically instead of flat 100s');
+  assert.equal(batches[0].status, 'dispatched');
+  assert.ok(batches.slice(1).every((b) => b.status === 'scheduled'));
+  for (let i = 1; i < batches.length; i++) {
+    const gapMin = (new Date(batches[i].scheduledAt).getTime() - new Date(batches[i - 1].scheduledAt).getTime()) / 60_000;
+    assert.ok(gapMin >= 8 && gapMin <= 12.5, `expected ~10m gap, got ${gapMin}`);
+  }
+
+  // 1b) Customer details endpoint returns safe graphPoints with zero internal/provider leakage
+  const detailsRes = makeRes();
+  await handleOrders(
+    makeReq({
+      method: 'POST',
+      body: { action: 'details', orderId },
+    }),
+    detailsRes.res,
+    {
+      store,
+      verifyUser: async () => ({ uid: 'user_batch_1', email: 'batch@example.com' }),
+      fetchImpl: fakeFetch,
+      luvsmmConfig: luvsmmCfg,
+    }
+  );
+  assert.equal(detailsRes.statusCode, 200);
+  const graphPoints = detailsRes.jsonBody.graphPoints as Array<Record<string, unknown>>;
+  assert.equal(graphPoints.length, 9);
+  assert.equal(graphPoints[graphPoints.length - 1].cumulativeTarget, 1000);
+  assert.equal('providerOrderId' in graphPoints[0], false);
+  assert.equal('providerCostPaise' in graphPoints[0], false);
+  assert.equal('batchId' in graphPoints[0], false);
+  assert.equal('lastError' in graphPoints[0], false);
+
+  // 2) Omitted deliveryCurve STILL auto-batches organically into 9 waves around ~100–130
+  const noCurveBefore = sentQuantities.length;
+  const noCurveRes = makeRes();
+  await handleOrders(
+    makeReq({
+      method: 'POST',
+      body: {
+        action: 'create',
+        serviceId: 2068,
+        link: 'https://instagram.com/reel/no-curve-auto',
+        quantity: 1000,
+      },
+    }),
+    noCurveRes.res,
+    {
+      store,
+      verifyUser: async () => ({ uid: 'user_batch_1', email: 'batch@example.com' }),
+      fetchImpl: fakeFetch,
+      luvsmmConfig: luvsmmCfg,
+    }
+  );
+  assert.equal(noCurveRes.statusCode, 200);
+  assert.equal((noCurveRes.jsonBody.order as Record<string, unknown>).deliveryCurve, 'natural');
+  assert.equal(sentQuantities.length, noCurveBefore + 1);
+  assert.ok(sentQuantities[noCurveBefore] >= 100 && sentQuantities[noCurveBefore] <= 145);
+  const noCurveOrderId = Number((noCurveRes.jsonBody.order as Record<string, unknown>).id);
+  const noCurveBatches = await store.listOrderBatches(noCurveOrderId);
+  assert.equal(noCurveBatches.length, 9);
+  assert.equal(noCurveBatches.reduce((sum, b) => sum + b.quantity, 0), 1000);
+  assert.ok(noCurveBatches.every((b) => b.quantity >= 100));
+
+  // 3) 2,000 views scales cleanly to 18 organic waves around ~100–135
+  const twoKRes = makeRes();
+  await handleOrders(
+    makeReq({
+      method: 'POST',
+      body: {
+        action: 'create',
+        serviceId: 2068,
+        link: 'https://instagram.com/reel/two-k-waves',
+        quantity: 2000,
+        deliveryCurve: 'natural',
+      },
+    }),
+    twoKRes.res,
+    {
+      store,
+      verifyUser: async () => ({ uid: 'user_batch_1', email: 'batch@example.com' }),
+      fetchImpl: fakeFetch,
+      luvsmmConfig: luvsmmCfg,
+    }
+  );
+  assert.equal(twoKRes.statusCode, 200);
+  const twoKOrderId = Number((twoKRes.jsonBody.order as Record<string, unknown>).id);
+  const twoKBatches = await store.listOrderBatches(twoKOrderId);
+  assert.equal(twoKBatches.length, 18);
+  assert.equal(twoKBatches.reduce((sum, b) => sum + b.quantity, 0), 2000);
+  assert.ok(twoKBatches.every((b) => b.quantity >= 100 && b.quantity <= 145));
+
+  // 4) Explicit direct override still sends all 1,000 immediately
+  const directBefore = sentQuantities.length;
+  const directRes = makeRes();
+  await handleOrders(
+    makeReq({
+      method: 'POST',
+      body: {
+        action: 'create',
+        serviceId: 2068,
+        link: 'https://instagram.com/reel/explicit-direct',
+        quantity: 1000,
+        deliveryCurve: 'direct',
+      },
+    }),
+    directRes.res,
+    {
+      store,
+      verifyUser: async () => ({ uid: 'user_batch_1', email: 'batch@example.com' }),
+      fetchImpl: fakeFetch,
+      luvsmmConfig: luvsmmCfg,
+    }
+  );
+  assert.equal(directRes.statusCode, 200);
+  assert.equal(sentQuantities.length, directBefore + 1);
+  assert.equal(sentQuantities[directBefore], 1000);
+  const directOrderId = Number((directRes.jsonBody.order as Record<string, unknown>).id);
+  assert.equal((await store.listOrderBatches(directOrderId)).length, 0);
 });

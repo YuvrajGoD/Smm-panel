@@ -562,6 +562,124 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
     const aliceNotifs = await store.listNotifications('user_alice');
     assert.ok(aliceNotifs.some((n) => n.kind === 'manual_adjustment'));
 
+    // 3b) Owner-only RBAC & confirmation guard on adding/adjusting customer funds
+    const staffEmail = 'staff-helper@example.com';
+    const staffVerify = async () => ({ uid: 'staff_uid', email: staffEmail });
+    await store.upsertAdminStaff({
+      email: staffEmail,
+      role: 'staff',
+      active: true,
+      addedBy: 'yuvrajfack@gmail.com',
+    });
+
+    const staffCustRes = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          uid: 'user_alice',
+          amountInr: 100,
+          reason: 'Unauthorized staff attempt',
+          idempotencyKey: 'adj-staff-block-001',
+          confirmed: true,
+        }),
+      }),
+      staffCustRes.res,
+      'customers',
+      { store, verifyUser: staffVerify }
+    );
+    assert.equal(staffCustRes.statusCode, 403);
+
+    const staffRefundRes = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          orderId: 1,
+          amountInr: 10,
+          reason: 'Unauthorized staff refund attempt',
+          idempotencyKey: 'ref-staff-block-001',
+          confirmed: true,
+        }),
+      }),
+      staffRefundRes.res,
+      'refunds',
+      { store, verifyUser: staffVerify }
+    );
+    assert.equal(staffRefundRes.statusCode, 403);
+
+    const unconfirmedCustRes = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          uid: 'user_alice',
+          amountInr: 50,
+          reason: 'Missing confirmation test',
+          idempotencyKey: 'adj-unconfirmed-001',
+          confirmed: false,
+        }),
+      }),
+      unconfirmedCustRes.res,
+      'customers',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(unconfirmedCustRes.statusCode, 400);
+
+    const unconfirmedRefundRes = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          orderId: 1,
+          amountInr: 10,
+          reason: 'Missing refund confirmation test',
+          idempotencyKey: 'ref-unconfirmed-001',
+          confirmed: false,
+        }),
+      }),
+      unconfirmedRefundRes.res,
+      'refunds',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(unconfirmedRefundRes.statusCode, 400);
+
+    // Owner confirmed:true credit works cleanly, then reverse back so financial metrics check below stays unchanged
+    const ownerCreditOk = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          uid: 'user_alice',
+          amountInr: 25,
+          reason: 'Owner confirmed credit test',
+          idempotencyKey: 'adj-owner-ok-001',
+          confirmed: true,
+        }),
+      }),
+      ownerCreditOk.res,
+      'customers',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(ownerCreditOk.statusCode, 200);
+    const ownerCreditRev = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          uid: 'user_alice',
+          amountInr: -25,
+          reason: 'Reverse owner credit test',
+          idempotencyKey: 'adj-owner-rev-001',
+          confirmed: true,
+        }),
+      }),
+      ownerCreditRev.res,
+      'customers',
+      { store, verifyUser: ownerVerify }
+    );
+    assert.equal(ownerCreditRev.statusCode, 200);
+
     // 4) Record business expenses & verify all 11+ financial metrics
     const exp1 = makeRes();
     await handleAdmin(
@@ -602,7 +720,7 @@ test('[MOCKED POOL] Public catalog privacy, manual adjustment idempotency, inter
     const ov = await store.getAdminOverviewStats();
     assert.equal(ov.totalDepositsInr, 2000);
     assert.equal(ov.promoBonusesInr, 60);
-    assert.equal(ov.manualAdjustmentCreditsInr, 15);
+    assert.equal(ov.manualAdjustmentCreditsInr, 40);
     assert.equal(ov.manualAdjustmentsNetInr, 15);
     assert.equal(ov.gatewayFeesInr, 10);
     assert.equal(ov.providerTopupsInr, 500);
