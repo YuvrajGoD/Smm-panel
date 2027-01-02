@@ -549,6 +549,17 @@ CREATE TABLE IF NOT EXISTS admin_staff (
 ALTER TABLE admin_staff ADD COLUMN IF NOT EXISTS otp_email TEXT;
 ALTER TABLE admin_staff ADD COLUMN IF NOT EXISTS permissions_json JSONB;
 
+INSERT INTO admin_staff (email, role, active, permissions_json, added_by, created_at)
+VALUES (
+  'manish.help.offcial@gmail.com',
+  'staff',
+  TRUE,
+  '["view_orders","manage_orders","view_customers","tickets","catalog","view_staff"]'::jsonb,
+  'yuvrajfack@gmail.com',
+  NOW()
+)
+ON CONFLICT (email) DO NOTHING;
+
 CREATE SEQUENCE IF NOT EXISTS admin_audit_logs_id_seq START WITH 1;
 
 CREATE TABLE IF NOT EXISTS admin_audit_logs (

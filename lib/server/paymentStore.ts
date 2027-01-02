@@ -28,7 +28,10 @@ import type {
   WalletTransactionEntry,
 } from '../../src/types/smm.ts';
 import type { PlannedBatch } from '../../src/utils/batchPlanner.ts';
-import type { AdminPermission } from '../../src/utils/adminPermissions.ts';
+import {
+  DEFAULT_ADMIN_STAFF,
+  type AdminPermission,
+} from '../../src/utils/adminPermissions.ts';
 import {
   timingSafeHexEqual,
   type AdminOtpChallengeRecord,
@@ -485,7 +488,20 @@ export class EphemeralSerializedStore implements PaymentStore {
   private readonly manualAdjustments: ManualAdjustmentRecord[] = [];
   private readonly adjustmentKeys = new Set<string>();
   private readonly businessExpenses: BusinessExpenseRecord[] = [];
-  private readonly staffByEmail = new Map<string, AdminStaffMember>();
+  private readonly staffByEmail = new Map<string, AdminStaffMember>(
+    DEFAULT_ADMIN_STAFF.map((seed) => [
+      seed.email.trim().toLowerCase(),
+      {
+        email: seed.email.trim().toLowerCase(),
+        role: seed.role,
+        active: seed.active,
+        otpEmail: null,
+        permissions: [...seed.permissions],
+        addedBy: seed.addedBy,
+        createdAt: new Date().toISOString(),
+      },
+    ])
+  );
   private readonly adminOtps = new Map<string, AdminOtpChallengeRecord>();
   private readonly auditLogs: AdminAuditLog[] = [];
   private readonly locks = new Map<string, Promise<unknown>>();

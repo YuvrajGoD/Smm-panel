@@ -1251,6 +1251,25 @@ export function createMockPgPool(
       return { rows, rowCount: rows.length };
     }
 
+    if (sql.startsWith('INSERT INTO admin_staff') && sql.includes('ON CONFLICT (email) DO NOTHING')) {
+      const [email, role, active, permissionsJson, addedBy] = values;
+      const key = String(email);
+      if (!db.adminStaff.has(key)) {
+        const row = {
+          email: key,
+          role: String(role),
+          active: Boolean(active),
+          otp_email: null,
+          permissions_json: permissionsJson ? JSON.parse(String(permissionsJson)) : null,
+          added_by: String(addedBy),
+          created_at: new Date(),
+        };
+        db.adminStaff.set(key, row);
+        return { rows: [{ ...row }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+
     if (sql.startsWith('INSERT INTO admin_staff')) {
       const [email, role, active, otpEmail, permissionsJson, addedBy, otpEmailProvided, permissionsProvided] = values;
       const existing = db.adminStaff.get(String(email));

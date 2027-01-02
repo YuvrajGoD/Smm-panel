@@ -568,6 +568,9 @@ export const AdminDashboardPage: React.FC = () => {
   const loadTabData = useCallback(
     async (targetTab: AdminTab) => {
       if (sessionState !== 'authorized') return;
+      if (!canAccessAdminTab({ role: sessionRole, permissions: sessionPermissions }, targetTab)) {
+        return;
+      }
       setLoadingTab(true);
       setLoadError('');
       try {
@@ -651,7 +654,7 @@ export const AdminDashboardPage: React.FC = () => {
         setLoadingTab(false);
       }
     },
-    [adminFetch, sessionState, toast]
+    [adminFetch, sessionPermissions, sessionRole, sessionState, toast]
   );
 
   useEffect(() => {

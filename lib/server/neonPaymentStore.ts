@@ -30,6 +30,7 @@ import type {
 } from '../../src/types/smm.ts';
 import type { PlannedBatch } from '../../src/utils/batchPlanner.ts';
 import {
+  DEFAULT_ADMIN_STAFF,
   sanitizeAdminPermissions,
   type AdminPermission,
 } from '../../src/utils/adminPermissions.ts';
@@ -2275,6 +2276,20 @@ export class NeonPaymentStore implements PaymentStore {
         await this.pool.query(
           `ALTER TABLE admin_staff ADD COLUMN IF NOT EXISTS permissions_json JSONB`
         );
+        for (const seed of DEFAULT_ADMIN_STAFF) {
+          await this.pool.query(
+            `INSERT INTO admin_staff (email, role, active, permissions_json, added_by, created_at)
+             VALUES ($1, $2, $3, $4::jsonb, $5, NOW())
+             ON CONFLICT (email) DO NOTHING`,
+            [
+              seed.email.trim().toLowerCase(),
+              seed.role,
+              seed.active,
+              JSON.stringify(sanitizeAdminPermissions(seed.permissions)),
+              seed.addedBy,
+            ]
+          );
+        }
         this.staffSchemaReady = true;
       })().finally(() => {
         this.staffSchemaPromise = null;

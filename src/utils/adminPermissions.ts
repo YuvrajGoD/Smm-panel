@@ -148,9 +148,46 @@ export const ADMIN_ROLE_PRESETS: AdminRolePreset[] = [
     permissions: ['view_orders', 'manage_orders', 'tickets'],
   },
   {
+    id: 'operations_no_finance',
+    label: 'Operations (No Funds/Deposits)',
+    permissions: [
+      'view_orders',
+      'manage_orders',
+      'view_customers',
+      'tickets',
+      'catalog',
+      'view_staff',
+    ],
+  },
+  {
     id: 'full_staff',
     label: 'Full Staff Access',
     permissions: [...ALL_STAFF_PERMISSIONS],
+  },
+];
+
+export interface DefaultAdminStaffSeed {
+  email: string;
+  role: 'staff';
+  active: boolean;
+  permissions: AdminPermission[];
+  addedBy: string;
+}
+
+export const DEFAULT_ADMIN_STAFF: DefaultAdminStaffSeed[] = [
+  {
+    email: 'manish.help.offcial@gmail.com',
+    role: 'staff',
+    active: true,
+    permissions: [
+      'view_orders',
+      'manage_orders',
+      'view_customers',
+      'tickets',
+      'catalog',
+      'view_staff',
+    ],
+    addedBy: 'yuvrajfack@gmail.com',
   },
 ];
 

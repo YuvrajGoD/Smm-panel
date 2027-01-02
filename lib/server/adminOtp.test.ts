@@ -702,3 +702,84 @@ test('admin RBAC & OTP Gmail: owner configures custom otpEmail and per-admin per
     else process.env.NODE_ENV = prevNodeEnv;
   }
 });
+
+test('pre-seeded staff manish.help.offcial@gmail.com has non-owner full access except deposits/sales and add_funds', async () => {
+  clearRateLimitsForTests();
+  const prevOwner = process.env.ADMIN_OWNER_EMAIL;
+  process.env.ADMIN_OWNER_EMAIL = 'yuvrajfack@gmail.com';
+  const store = new EphemeralSerializedStore();
+  const manishVerify = async () => ({
+    uid: 'manish-uid',
+    email: 'manish.help.offcial@gmail.com',
+  });
+
+  try {
+    const sessionRes = makeRes();
+    await handleAdmin(makeReq({ method: 'GET' }), sessionRes.res, 'session', {
+      store,
+      verifyUser: manishVerify,
+    });
+    assert.equal(sessionRes.statusCode, 200);
+    assert.equal(sessionRes.body.role, 'staff');
+    assert.deepEqual(sessionRes.body.permissions, [
+      'view_orders',
+      'manage_orders',
+      'view_customers',
+      'tickets',
+      'catalog',
+      'view_staff',
+    ]);
+
+    for (const route of ['orders', 'customers', 'tickets', 'inquiries', 'catalog', 'staff', 'audit-logs']) {
+      const okRes = makeRes();
+      await handleAdmin(makeReq({ method: 'GET' }), okRes.res, route, {
+        store,
+        verifyUser: manishVerify,
+      });
+      assert.equal(okRes.statusCode, 200, `Expected 200 for route=${route}, got ${okRes.statusCode}`);
+    }
+
+    for (const blockedRoute of ['overview', 'expenses', 'payments']) {
+      const blockedRes = makeRes();
+      await handleAdmin(makeReq({ method: 'GET' }), blockedRes.res, blockedRoute, {
+        store,
+        verifyUser: manishVerify,
+      });
+      assert.equal(blockedRes.statusCode, 403, `Expected 403 for route=${blockedRoute}`);
+    }
+
+    const addFundsOtpRes = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({
+          purpose: 'add_funds',
+          uid: 'cust-1',
+          amount: 50,
+          direction: 'credit',
+          reason: 'Should be blocked',
+        }),
+      }),
+      addFundsOtpRes.res,
+      'otp',
+      { store, verifyUser: manishVerify }
+    );
+    assert.equal(addFundsOtpRes.statusCode, 403);
+
+    const manageStaffRes = makeRes();
+    await handleAdmin(
+      makeReq({
+        method: 'POST',
+        rawBody: JSON.stringify({ email: 'another@example.com', active: true }),
+      }),
+      manageStaffRes.res,
+      'staff',
+      { store, verifyUser: manishVerify }
+    );
+    assert.equal(manageStaffRes.statusCode, 403);
+  } finally {
+    if (prevOwner === undefined) delete process.env.ADMIN_OWNER_EMAIL;
+    else process.env.ADMIN_OWNER_EMAIL = prevOwner;
+  }
+});
+

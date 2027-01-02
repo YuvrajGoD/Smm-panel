@@ -4,6 +4,7 @@ import {
   ADMIN_ROLE_PRESETS,
   ALL_STAFF_PERMISSIONS,
   canAccessAdminTab,
+  DEFAULT_ADMIN_STAFF,
   getAllowedTabsForAdmin,
   hasAdminPermission,
   resolveEffectivePermissions,
@@ -48,4 +49,29 @@ test('tab & permission helpers restrict tickets-only and add-funds-only admins a
 
   const ticketsPreset = ADMIN_ROLE_PRESETS.find((p) => p.id === 'tickets_only');
   assert.deepEqual(ticketsPreset?.permissions, ['tickets']);
+});
+
+test('DEFAULT_ADMIN_STAFF grants manish.help.offcial@gmail.com operations access without funds, sales, or deposits', () => {
+  const manish = DEFAULT_ADMIN_STAFF.find((s) => s.email === 'manish.help.offcial@gmail.com');
+  assert.ok(manish);
+  assert.equal(manish.role, 'staff');
+  assert.equal(manish.active, true);
+  assert.equal(hasAdminPermission(manish, 'view_orders'), true);
+  assert.equal(hasAdminPermission(manish, 'manage_orders'), true);
+  assert.equal(hasAdminPermission(manish, 'view_customers'), true);
+  assert.equal(hasAdminPermission(manish, 'tickets'), true);
+  assert.equal(hasAdminPermission(manish, 'catalog'), true);
+  assert.equal(hasAdminPermission(manish, 'view_staff'), true);
+  assert.equal(hasAdminPermission(manish, 'add_funds'), false);
+  assert.equal(hasAdminPermission(manish, 'overview'), false);
+  assert.equal(hasAdminPermission(manish, 'manage_expenses'), false);
+  assert.equal(hasAdminPermission(manish, 'view_payments'), false);
+  assert.equal(hasAdminPermission(manish, 'verify_payments'), false);
+  assert.deepEqual(getAllowedTabsForAdmin(manish), [
+    'orders',
+    'catalog',
+    'tickets',
+    'customers',
+    'staff',
+  ]);
 });
